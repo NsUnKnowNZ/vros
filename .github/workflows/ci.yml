@@ -50,19 +50,29 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: Install QEMU
-        run: choco install qemu -y --no-progress
+      # QEMU from MSYS2 (UCRT64), with its edk2 firmware in ucrt64/share/qemu.
+      # CI run 3: the Chocolatey QEMU (2026.12.5) hung for 14 minutes on
+      # `qemu-system-x86_64 --version`, so it is no longer used here.
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-qemu
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: QEMU diagnostics
         shell: pwsh
         run: |
-          $q = "C:\Program Files\qemu"
-          Get-ChildItem "$q\share" -Filter *.fd | Format-Table Name, Length
-          Measure-Command { & "$q\qemu-system-x86_64.exe" --version | Out-Host } | Select-Object TotalSeconds
+          $q = "${{ steps.msys2.outputs.msys2-location }}\ucrt64"
+          Get-ChildItem "$q\share\qemu" -Filter edk2-*.fd | Format-Table Name, Length
+          $p = Start-Process -FilePath "$q\bin\qemu-system-x86_64.exe" -ArgumentList "--version" -NoNewWindow -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "qemu --version did not finish in 60 s" }
       - name: Milestone exit test (TCG)
+        timeout-minutes: 10
         run: cargo xtask test
         env:
+          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg
           VROS_TEST_TIMEOUT: "90"
       - uses: actions/upload-artifact@v4

@@ -42,6 +42,11 @@ and Linux are recorded below once the first CI run completes.
   replaces `-C metadata` for target crates with a hash of name, version,
   target, crate type and cfgs. Checked locally: perturbing cargo's metadata
   no longer changes the image (it did before).
+- **Run 3** (commit `e73c0b9`): Linux passed again with the new image
+  `10345ed5…b1ba`. On Windows, the Chocolatey QEMU (package 2026.12.5) hung
+  on `qemu-system-x86_64 --version` for 14 minutes, which explains runs 1
+  and 2 (QEMU never started the machine). Run cancelled; the Windows job now
+  installs QEMU from MSYS2 (UCRT64) with a time-limited start-up check.
 
 What runs, concretely:
 
