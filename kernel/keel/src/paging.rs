@@ -57,8 +57,9 @@ fn table_mut(_space: &mut AddressSpace, phys: u64) -> &mut [u64; 512] {
     // SAFETY: `phys` is a page-table page of `_space` (reached by walking from
     // its PML4), typed kernel memory reachable through the direct map. The
     // returned borrow is tied to `&mut AddressSpace`, so no other reference to
-    // the table exists while it lives (one CPU, tables not shared in M1 except
-    // the kernel half, which is only modified during `init`).
+    // the table exists while it lives. User spaces are only changed through
+    // `&mut UserSpace` (the kernel keeps each behind a lock); the shared
+    // kernel half is only modified during `init`.
     unsafe { &mut *ptr }
 }
 
@@ -88,13 +89,6 @@ impl AddressSpace {
         let pml4 = space.pml4;
         table_mut(&mut space, pml4)[256..].copy_from_slice(&upper);
         Ok(space)
-    }
-
-    /// The space whose PML4 is in CR3 right now.
-    pub(crate) fn current() -> Self {
-        Self {
-            pml4: crate::arch::read_cr3() & ADDR_MASK,
-        }
     }
 
     fn walk_create(&mut self, virt: u64, depth: usize, user: bool) -> Result<&mut u64, MapError> {
@@ -191,14 +185,108 @@ impl AddressSpace {
         None
     }
 
+    /// Removes the 4 KiB mapping at `virt`, returning the physical page it
+    /// pointed to. The caller must flush TLBs before reusing that page.
+    pub(crate) fn unmap_4k(&mut self, virt: u64) -> Option<u64> {
+        let mut table = self.pml4;
+        for level in 0..3 {
+            let shift = 39 - 9 * level;
+            let entry = table_ref(self, table)[((virt >> shift) & 0x1FF) as usize];
+            if entry & PRESENT == 0 || entry & HUGE != 0 {
+                return None;
+            }
+            table = entry & ADDR_MASK;
+        }
+        let index = ((virt >> 12) & 0x1FF) as usize;
+        let slot = &mut table_mut(self, table)[index];
+        if *slot & PRESENT == 0 {
+            return None;
+        }
+        let phys = *slot & ADDR_MASK;
+        *slot = 0;
+        Some(phys)
+    }
+
+    /// Changes the permission bits (`WRITABLE`, `NO_EXECUTE`) of the 4 KiB
+    /// mapping at `virt`. Returns whether a mapping was there.
+    pub(crate) fn protect_4k(&mut self, virt: u64, bits: u64) -> bool {
+        let mut table = self.pml4;
+        for level in 0..3 {
+            let shift = 39 - 9 * level;
+            let entry = table_ref(self, table)[((virt >> shift) & 0x1FF) as usize];
+            if entry & PRESENT == 0 || entry & HUGE != 0 {
+                return false;
+            }
+            table = entry & ADDR_MASK;
+        }
+        let nx = NX_MASK.load(Ordering::Relaxed);
+        let slot = &mut table_mut(self, table)[((virt >> 12) & 0x1FF) as usize];
+        if *slot & PRESENT == 0 {
+            return false;
+        }
+        let keep = *slot & !(WRITABLE | NO_EXECUTE);
+        *slot = keep | (bits & WRITABLE) | (bits & NO_EXECUTE & nx);
+        true
+    }
+
+    /// Clears the lower (user) half and returns the page-table pages that
+    /// held it, for the caller to free once no CPU can still use them.
+    pub(crate) fn take_user_tables(&mut self) -> alloc::vec::Vec<u64> {
+        let mut tables = alloc::vec::Vec::new();
+        let pml4 = self.pml4;
+        for i in 0..256 {
+            let e4 = table_ref(self, pml4)[i];
+            if e4 & PRESENT == 0 {
+                continue;
+            }
+            let pdpt = e4 & ADDR_MASK;
+            for j in 0..512 {
+                let e3 = table_ref(self, pdpt)[j];
+                if e3 & PRESENT == 0 || e3 & HUGE != 0 {
+                    continue;
+                }
+                let pd = e3 & ADDR_MASK;
+                for k in 0..512 {
+                    let e2 = table_ref(self, pd)[k];
+                    if e2 & PRESENT != 0 && e2 & HUGE == 0 {
+                        tables.push(e2 & ADDR_MASK);
+                    }
+                }
+                tables.push(pd);
+            }
+            tables.push(pdpt);
+            table_mut(self, pml4)[i] = 0;
+        }
+        tables
+    }
+
+    /// The PML4's physical address.
+    pub(crate) fn root(&self) -> u64 {
+        self.pml4
+    }
+
     /// Loads this space into CR3.
     pub(crate) fn activate(&self) {
+        let generation = crate::tlb::generation();
         // SAFETY: every `AddressSpace` maps the kernel half identically: either
         // it is the kernel's (built in `init`) or it copied the kernel's upper
         // entries (`new_user`). So the code, stack and data in use stay mapped.
         unsafe {
             core::arch::asm!("mov cr3, {}", in(reg) self.pml4, options(nostack, preserves_flags))
         };
+        crate::tlb::note_flushed(generation);
+    }
+
+    /// The space with PML4 at `pml4` (only to load it).
+    pub(crate) fn from_root(pml4: u64) -> Self {
+        Self { pml4 }
+    }
+
+    /// The kernel's own space (no user half).
+    pub(crate) fn kernel() -> Self {
+        Self {
+            pml4: KERNEL_PML4.load(Ordering::Relaxed),
+        }
     }
 }
 

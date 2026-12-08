@@ -2,6 +2,7 @@
 //! record of recently denied calls (ARCHITECTURE.md §5, §6.1, §7).
 
 use crate::account::Account;
+use crate::memory::{MemoryObject, Vm};
 use crate::object::{Handle, HandleTable, Object};
 use crate::sched::{self, Start, Thread};
 use crate::wait::{Signals, signal};
@@ -13,7 +14,7 @@ use vros_abi::{Denial, Error, ProcessRecord, rights, startup, state};
 use vros_bootinfo::BootInfo;
 use vros_elf::{Elf, flags};
 use vros_keel::sync::SpinLock;
-use vros_keel::user::{Perms, UserSpace};
+use vros_keel::user::Perms;
 
 /// Where the first thread's user stack ends (exclusive) and how big it is.
 const USER_STACK_TOP: u64 = 0x0000_7FFF_FFFF_0000;
@@ -30,7 +31,7 @@ pub struct Process {
     /// Name, zero padded.
     pub name: [u8; 16],
     account: SpinLock<Arc<Account>>,
-    space: SpinLock<UserSpace>,
+    vm: SpinLock<Vm>,
     handles: SpinLock<HandleTable>,
     denials: SpinLock<VecDeque<Denial>>,
     /// Denials ever recorded (the ring keeps the last [`DENIALS_KEPT`]).
@@ -47,7 +48,7 @@ static TABLE: SpinLock<Vec<Arc<Process>>> = SpinLock::new(Vec::new());
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 
 impl Process {
-    fn new(name: &str, parent: u64, account: Arc<Account>, space: UserSpace) -> Arc<Self> {
+    fn new(name: &str, parent: u64, account: Arc<Account>, vm: Vm) -> Arc<Self> {
         let mut padded = [0; 16];
         let n = name.len().min(16);
         padded[..n].copy_from_slice(&name.as_bytes()[..n]);
@@ -57,7 +58,7 @@ impl Process {
             parent,
             name: padded,
             account: SpinLock::new(account),
-            space: SpinLock::new(space),
+            vm: SpinLock::new(vm),
             handles: SpinLock::new(HandleTable::new()),
             denials: SpinLock::new(VecDeque::new()),
             denial_count: AtomicU64::new(0),
@@ -78,7 +79,13 @@ impl Process {
 
     /// Makes the process's address space the active one on this CPU.
     pub fn activate(&self) {
-        self.space.lock().activate();
+        self.vm.lock().activate();
+    }
+
+    /// The process's address space, locked. Kernel copies to and from user
+    /// memory go through it (the process must be the current one).
+    pub fn vm(&self) -> vros_keel::sync::SpinGuard<'_, Vm> {
+        self.vm.lock()
     }
 
     /// Whether the process has exited.
@@ -154,6 +161,7 @@ impl Process {
         }
         let handles = self.handles.lock().drain();
         drop(handles);
+        self.vm.lock().clear();
         self.account().processes.fetch_sub(1, Ordering::Relaxed);
         self.signals.set(signal::TERMINATED);
     }
@@ -237,7 +245,8 @@ pub fn load_init(
     let image = vros_keel::user::boot_file(info, info.init_phys, info.init_len)
         .ok_or("init image is not in boot memory")?;
     let elf = Elf::parse(image).map_err(|_| "init is not a valid ELF executable")?;
-    let mut space = UserSpace::new().map_err(|_| "out of memory")?;
+    let mut vm = Vm::new().map_err(|_| "out of memory")?;
+    let fail = |_| "init segment cannot be loaded (overlap, W+X, bad address, or out of memory)";
     for seg in elf.segments() {
         let seg = seg.map_err(|_| "init has a malformed segment")?;
         let start = seg.vaddr & !0xFFF;
@@ -246,25 +255,21 @@ pub fn load_init(
             write: seg.flags & flags::W != 0,
             exec: seg.flags & flags::X != 0,
         };
-        space
-            .map_zeroed(start, (end - start) / 4096, perms)
-            .map_err(|_| "init segment cannot be mapped (overlap, W+X, or bad address)")?;
-        space
-            .write(seg.vaddr, seg.data)
-            .map_err(|_| "cannot copy init segment")?;
+        let mo = MemoryObject::new(account.clone(), end - start).map_err(fail)?;
+        mo.write(seg.vaddr - start, seg.data).map_err(fail)?;
+        vm.map(mo, 0, end - start, perms, perms, Some(start))
+            .map_err(fail)?;
     }
     let stack_base = USER_STACK_TOP - USER_STACK_PAGES * 4096;
-    space
-        .map_zeroed(
-            stack_base,
-            USER_STACK_PAGES,
-            Perms {
-                write: true,
-                exec: false,
-            },
-        )
-        .map_err(|_| "cannot map init stack")?;
-    let p = Process::new("init", 0, account, space);
+    let rw = Perms {
+        write: true,
+        exec: false,
+    };
+    let stack = MemoryObject::new(account.clone(), USER_STACK_PAGES * 4096)
+        .map_err(|_| "no memory for init's stack")?;
+    vm.map(stack, 0, USER_STACK_PAGES * 4096, rw, rw, Some(stack_base))
+        .map_err(|_| "cannot map init's stack")?;
+    let p = Process::new("init", 0, account, vm);
     // Process entry ABI: rsp ≡ 8 (mod 16) at the entry point, as if it had
     // been called, so `_start` can be an ordinary `extern "C"` function.
     let t = p
@@ -278,4 +283,51 @@ pub fn load_init(
 /// Snapshot of the process table as ABI records.
 pub fn records() -> Vec<ProcessRecord> {
     TABLE.lock().iter().map(|p| p.record()).collect()
+}
+
+/// Names of the exceptions user code can raise, for the kill message.
+fn exception_name(vector: u8) -> &'static str {
+    match vector {
+        0 => "divide error",
+        3 => "breakpoint",
+        6 => "invalid opcode",
+        13 => "general protection fault",
+        14 => "page fault",
+        17 => "alignment check",
+        19 => "SIMD exception",
+        _ => "exception",
+    }
+}
+
+/// Handles an exception raised by user code: brings in a demand-zero page
+/// if the access is allowed, otherwise ends the thread (`process_kill` of
+/// the whole process arrives with M2 step 7).
+pub fn on_user_fault(f: vros_keel::interrupts::UserFault) {
+    let t = sched::current();
+    let Some(p) = t.process.clone() else {
+        // Kernel threads never run user code.
+        sched::exit_current(-1);
+    };
+    if f.vector == 14 && f.error & 1 == 0 {
+        let write = f.error & 2 != 0;
+        let exec = f.error & 16 != 0;
+        if p.vm().fault(f.addr, write, exec) {
+            return;
+        }
+    }
+    crate::kprintln!(
+        "kernel: {} (pid {}) thread {}: {} at rip {:#x} (address {:#x}, error {:#x}); thread ended",
+        p.record().name_str(),
+        p.pid,
+        t.id,
+        exception_name(f.vector),
+        f.rip,
+        f.addr,
+        f.error
+    );
+    let code = -i64::from(f.vector) - 1000;
+    p.set_exit_code(code);
+    drop((t, p));
+    vros_keel::interrupts::enable();
+    sched::exit_current(code)
 }

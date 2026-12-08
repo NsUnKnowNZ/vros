@@ -41,6 +41,7 @@ normal test image.
 | 3. Handles and rights (generation-checked values, duplicate with fewer rights, denials ring) | kernel `handles::stale_value_rejected`; user `caps::*` (7): every refused call (bad handle, missing right, escalation, wrong type, closed handle) appears in the process's denials ring with matching call, handle and error (9 of 9) |
 | 4. Threads and scheduler on one CPU (context switch, Fair class, tickless one-shot timer, idle `HLT`, events, wait sets, timers) | kernel `sched::*`, `wait::*`, `waitset::*` (5); user `threads::create_start_exit`, `time::timer_fires_on_time`, `wait::waitset_reports_ready`, `sched::fair_share_between_equal_threads`: two spinning threads on one CPU for 300 ms got 148 and 154 ms of CPU (ratio 1.04) |
 | 5. SMP (MADT via the safe `vros-acpi` reader, INIT-SIPI-SIPI trampoline in `keel`, per-CPU queues, wake placement on the least loaded CPU, idle CPUs steal queued threads, wake IPIs) | `kernel: smp: 4 of 4 CPUs online` on the 4-vCPU run (checked by `cargo xtask test`); kernel `smp::threads_run_in_parallel`: one kernel thread per CPU spins until all have arrived, which only succeeds if they run at once. All other tests pass on 1 and 4 vCPUs, three runs in a row |
+| 6. Memory objects and mappings (commit charged to the account at create/grow, demand-zero pages through the user page-fault hook, `vm_map` / `vm_unmap` / `vm_protect` on whole mappings, rights cap mapping permissions, W^X, TLB shootdown with IPI `0xF1` and deferred freeing) | user `memory::over_commit_refused` (60 GiB object refused with `OutOfMemory`, recorded as a denial), `memory::rights_limit_mappings`, `memory::mapped_writes_reach_object`, `memory::unmapped_access_ends_thread`: a thread on CPU 3 keeps reading a mapping that the main thread unmaps; its next read faults and the kernel ends only that thread (`page fault at rip … (address 0x100000000000, error 0x4); thread ended`). Passes on 1 and 4 vCPUs locally (TCG) |
 
 Measured under TCG (not the KVM targets of the exit criterion): kernel
 event round trip 34–49 µs; 5 ms sleep worst case 6.5–7.2 ms; user timer
@@ -49,7 +50,15 @@ lateness 0.6–2.6 ms over 5 ms deadlines; boot-time 10 ms sleep 12.8–13.8 ms.
 Changed along the way: M1 exit criterion 3 counted 100 Hz periodic ticks;
 the timer is one-shot now, so that check measures a 10 ms sleep instead
 (ROADMAP.md M1, item 3). `keel`'s `unsafe` budget went from 90 to 150 lines
-(context switch, per-CPU state, SMP start-up); 116 are used.
+(context switch, per-CPU state, SMP start-up, user page access); 128 are used.
+
+First runs on CI found two problems that TCG hides. Under KVM the TSC-deadline
+timer was re-armed for a deadline already past whenever the running thread's
+slice had ended but the switch was still pending, which raised an endless
+storm of timer interrupts and hung the 4-vCPU run; the timer is now armed
+for the slice end only while no switch is pending. The fair-share test also
+fails on both CI hosts (1.49 and 1.63 CPU ratio between the two spinners)
+while it passes locally (1.03); still being investigated.
 
 ### CI history
 
@@ -138,8 +147,9 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   (ARCHITECTURE.md §4.2) comes with M2/M3.
 - **Boot image** is the single `INIT` file; the boot archive with the
   supervisor, drivers and manifest comes with M4.
-- Page tables of exited processes are not freed yet, and there is no TLB
-  shootdown yet (M2 step 6, with `vm_unmap`).
+- **Mappings** are removed or re-protected only whole (`vm_unmap` and
+  `vm_protect` on part of a mapping are refused); splitting comes when a
+  user needs it.
 - **ACPI**: only the MADT is read (to find CPUs).
 - `process_list` is a temporary system call, replaced by `object_inspect` in M2.
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps

@@ -53,7 +53,7 @@ pub(crate) fn note_flushed(generation: u64) {
 }
 
 /// The current generation, read before a CR3 load that counts as a flush.
-pub(crate) fn generation() -> u64 {
+pub fn generation() -> u64 {
     REQUESTED.load(Ordering::Acquire)
 }
 
@@ -74,16 +74,17 @@ pub(crate) fn request() -> u64 {
 
 /// Whether every started CPU has flushed since `generation` was requested.
 pub fn flushed(generation: u64) -> bool {
-    APIC.iter()
-        .zip(&DONE)
-        .all(|(apic, done)| apic.load(Ordering::Acquire) == 0 || done.load(Ordering::Acquire) >= generation)
+    APIC.iter().zip(&DONE).all(|(apic, done)| {
+        apic.load(Ordering::Acquire) == 0 || done.load(Ordering::Acquire) >= generation
+    })
 }
 
 /// Keeps `held` alive until every CPU has flushed after a new request.
-pub(crate) fn release_after_flush(held: Held) {
+pub(crate) fn release_after_flush(held: Held) -> u64 {
     let generation = request();
     DEFERRED.lock().push_back((generation, held));
     reclaim();
+    generation
 }
 
 /// Drops deferred items whose flush has completed everywhere.

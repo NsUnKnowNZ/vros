@@ -6,6 +6,7 @@
 //! does not answer to the old value.
 
 use crate::account::Account;
+use crate::memory::MemoryObject;
 use crate::process::Process;
 use crate::sched::Thread;
 use crate::wait::Signals;
@@ -70,6 +71,8 @@ pub enum Object {
     WaitSet(Arc<WaitSet>),
     /// A timer.
     Timer(Arc<Timer>),
+    /// A memory object.
+    Memory(Arc<MemoryObject>),
 }
 
 impl Object {
@@ -82,6 +85,7 @@ impl Object {
             Object::Event(_) => object_type::EVENT,
             Object::WaitSet(_) => object_type::WAITSET,
             Object::Timer(_) => object_type::TIMER,
+            Object::Memory(_) => object_type::MEMORY,
         }
     }
 
@@ -93,7 +97,7 @@ impl Object {
             Object::Event(e) => Some(&e.signals),
             Object::WaitSet(w) => Some(&w.signals),
             Object::Timer(t) => Some(&t.signals),
-            Object::Account(_) => None,
+            Object::Account(_) | Object::Memory(_) => None,
         }
     }
 }
@@ -108,6 +112,9 @@ pub fn default_rights(object: &Object) -> u32 {
         Object::Event(_) => rights::WAIT | rights::SIGNAL,
         Object::WaitSet(_) => rights::WAIT | rights::WRITE,
         Object::Timer(_) => rights::WAIT | rights::WRITE,
+        // No EXECUTE: only executables the kernel loaded may be mapped
+        // executable, so a process cannot write code and then run it.
+        Object::Memory(_) => rights::READ | rights::WRITE | rights::MAP,
     }
 }
 

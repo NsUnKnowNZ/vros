@@ -17,6 +17,7 @@ mod account;
 mod console;
 mod ktest;
 mod log;
+mod memory;
 mod object;
 mod process;
 mod sched;
@@ -76,6 +77,16 @@ fn main(boot_info: u64) -> ! {
 
     let timer = interrupts::start_timer();
     let root = Account::root();
+    // System-wide commit limit: free memory now, less a reserve for the
+    // kernel's own allocations (page tables, stacks, heap): 1/16, at least
+    // 16 MiB.
+    let free = vros_keel::frames::stats().free * vros_keel::frames::FRAME_SIZE;
+    let reserve = (free / 16).max(16 << 20);
+    root.set_limits(account::Limits {
+        memory_commit: free.saturating_sub(reserve).max(1),
+        ..account::Limits::NONE
+    });
+    interrupts::set_user_fault_hook(process::on_user_fault);
     if sched::init_cpu("kmain", root.clone()).is_err() {
         fail(format_args!("kernel: FATAL: no memory for the idle thread"));
     }

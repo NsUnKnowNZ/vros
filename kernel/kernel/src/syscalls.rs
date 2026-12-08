@@ -7,15 +7,17 @@
 
 use crate::kprintln;
 use crate::log::{self, Source};
+use crate::memory::MemoryObject;
 use crate::object::{self, Event, Handle, Object, Timer};
 use crate::process::{self, Process};
 use crate::sched::{self, Thread};
 use crate::waitset::WaitSet;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use vros_abi::{Denial, Error, ProcessRecord, WaitResult, nr, rights, signal, topic};
+use vros_abi::{Denial, Error, ProcessRecord, WaitResult, nr, perm, rights, signal, topic};
 use vros_keel::syscall::Call;
-use vros_keel::{clock, cpu, qemu, serial, user};
+use vros_keel::user::Perms;
+use vros_keel::{clock, cpu, qemu, serial};
 
 /// Longest text accepted by one `log_write`.
 const MAX_LOG_WRITE: usize = 4096;
@@ -110,6 +112,7 @@ macro_rules! typed_get {
 }
 
 typed_get! {
+    memory => Memory(MemoryObject),
     thread => Thread(Thread),
     event => Event(Event),
     waitset => WaitSet(WaitSet),
@@ -137,9 +140,9 @@ fn dispatch(call: Call) -> Result<usize, Error> {
     };
     let [a0, a1, a2, a3, _a4] = call.args;
     let result = match call.nr as usize {
-        nr::LOG_WRITE => log_write(a0, a1),
+        nr::LOG_WRITE => log_write(&cx, a0, a1),
         nr::CLOCK_GET => Ok(clock::now_ns() as usize),
-        nr::PROCESS_LIST => process_list(a0, a1),
+        nr::PROCESS_LIST => process_list(&cx, a0, a1),
         nr::PROCESS_EXIT => process_exit(cx, a0 as i64),
         nr::HANDLE_CLOSE => handle_close(&cx, a0),
         nr::HANDLE_DUPLICATE => handle_duplicate(&cx, a0, a1),
@@ -166,6 +169,15 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::TIMER_CREATE => cx.add(Object::Timer(Timer::new())),
         nr::TIMER_SET => timer_set(&cx, a0, a1, a2),
         nr::OBJECT_INSPECT => object_inspect(&cx, a0, a1, a2, a3),
+        nr::MO_CREATE => {
+            MemoryObject::new(cx.process.account(), a0).and_then(|mo| cx.add(Object::Memory(mo)))
+        }
+        nr::MO_RESIZE => cx.memory(a0, rights::WRITE)?.resize(a1).map(|()| 0),
+        nr::MO_READ => mo_read(&cx, a0, a1, a2, a3),
+        nr::MO_WRITE => mo_write(&cx, a0, a1, a2, a3),
+        nr::VM_MAP => vm_map(&cx, a0, a1, a2, a3),
+        nr::VM_UNMAP => vm_unmap(&cx, a0, a1),
+        nr::VM_PROTECT => vm_protect(&cx, a0, a1, a2),
         _ => Err(Error::UnknownCall),
     };
     if let Err(e @ (Error::LimitReached | Error::OutOfMemory)) = result {
@@ -180,19 +192,19 @@ fn deadline(ns: u64) -> Option<u64> {
     (ns != 0).then(|| clock::tsc_at_ns(ns))
 }
 
-fn log_write(ptr: u64, len: u64) -> Result<usize, Error> {
+fn log_write(cx: &Cx, ptr: u64, len: u64) -> Result<usize, Error> {
     let len = usize::try_from(len).map_err(|_| Error::InvalidArgument)?;
     if len > MAX_LOG_WRITE {
         return Err(Error::InvalidArgument);
     }
     let mut buf = [0u8; MAX_LOG_WRITE];
-    user::read(ptr, &mut buf[..len]).map_err(|_| Error::BadAddress)?;
+    cx.process.vm().read(ptr, &mut buf[..len])?;
     let text = core::str::from_utf8(&buf[..len]).map_err(|_| Error::NotUtf8)?;
     log::write(Source::User, format_args!("{text}"));
     Ok(len)
 }
 
-fn process_list(ptr: u64, capacity: u64) -> Result<usize, Error> {
+fn process_list(cx: &Cx, ptr: u64, capacity: u64) -> Result<usize, Error> {
     let capacity = usize::try_from(capacity)
         .map_err(|_| Error::InvalidArgument)?
         .min(MAX_RECORDS);
@@ -206,7 +218,9 @@ fn process_list(ptr: u64, capacity: u64) -> Result<usize, Error> {
     {
         record.encode(chunk);
     }
-    user::write(ptr, &bytes[..count * ProcessRecord::SIZE]).map_err(|_| Error::BadAddress)?;
+    cx.process
+        .vm()
+        .write(ptr, &bytes[..count * ProcessRecord::SIZE])?;
     Ok(records.len())
 }
 
@@ -306,7 +320,7 @@ fn waitset_wait(cx: &Cx, ws: u64, buf: u64, cap: u64, deadline_ns: u64) -> Resul
         r.encode(&mut chunk);
         bytes.extend_from_slice(&chunk);
     }
-    user::write(buf, &bytes).map_err(|_| Error::BadAddress)?;
+    cx.process.vm().write(buf, &bytes)?;
     Ok(results.len())
 }
 
@@ -377,6 +391,78 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
     };
     let cap = usize::try_from(cap).map_err(|_| Error::InvalidArgument)?;
     let len = bytes.len().min(cap).min(MAX_INSPECT);
-    user::write(buf, &bytes[..len]).map_err(|_| Error::BadAddress)?;
+    cx.process.vm().write(buf, &bytes[..len])?;
     Ok(bytes.len())
+}
+
+/// Most bytes one `mo_read` / `mo_write` copies.
+const MAX_MO_COPY: usize = 64 * 1024;
+
+fn mo_read(cx: &Cx, h: u64, offset: u64, buf: u64, len: u64) -> Result<usize, Error> {
+    let mo = cx.memory(h, rights::READ)?;
+    let len = usize::try_from(len)
+        .ok()
+        .filter(|&l| l <= MAX_MO_COPY)
+        .ok_or(Error::InvalidArgument)?;
+    let mut bytes = alloc::vec![0u8; len];
+    mo.read(offset, &mut bytes)?;
+    cx.process.vm().write(buf, &bytes)?;
+    Ok(len)
+}
+
+fn mo_write(cx: &Cx, h: u64, offset: u64, buf: u64, len: u64) -> Result<usize, Error> {
+    let mo = cx.memory(h, rights::WRITE)?;
+    let len = usize::try_from(len)
+        .ok()
+        .filter(|&l| l <= MAX_MO_COPY)
+        .ok_or(Error::InvalidArgument)?;
+    let mut bytes = alloc::vec![0u8; len];
+    cx.process.vm().read(buf, &mut bytes)?;
+    mo.write(offset, &bytes)?;
+    Ok(len)
+}
+
+fn perms(bits: u64) -> Result<Perms, Error> {
+    if bits & !(perm::READ | perm::WRITE | perm::EXECUTE) != 0 || bits & perm::READ == 0 {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(Perms {
+        write: bits & perm::WRITE != 0,
+        exec: bits & perm::EXECUTE != 0,
+    })
+}
+
+fn vm_map(cx: &Cx, h: u64, offset: u64, len: u64, bits: u64) -> Result<usize, Error> {
+    let wanted = perms(bits)?;
+    let needed = rights::MAP
+        | rights::READ
+        | if wanted.write { rights::WRITE } else { 0 }
+        | if wanted.exec { rights::EXECUTE } else { 0 };
+    let mo = cx.memory(h, needed)?;
+    // Later `vm_protect` may go up to what the handle allowed.
+    let held = cx.get(h, needed)?.rights;
+    let max = Perms {
+        write: held & rights::WRITE != 0,
+        exec: held & rights::EXECUTE != 0,
+    };
+    cx.process
+        .vm()
+        .map(mo, offset, len, wanted, max, None)
+        .map(|addr| addr as usize)
+}
+
+fn vm_unmap(cx: &Cx, addr: u64, len: u64) -> Result<usize, Error> {
+    let generation = cx.process.vm().unmap(addr, len)?;
+    // When this returns, no thread of the process can reach the old pages,
+    // so the range can be reused at once.
+    vros_keel::tlb::wait(generation);
+    Ok(0)
+}
+
+fn vm_protect(cx: &Cx, addr: u64, len: u64, bits: u64) -> Result<usize, Error> {
+    let wanted = perms(bits)?;
+    let generation = cx.process.vm().protect(addr, len, wanted)?;
+    // Other CPUs may still hold the old permissions until they flush.
+    vros_keel::tlb::wait(generation);
+    Ok(0)
 }

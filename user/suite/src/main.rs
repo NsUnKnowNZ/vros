@@ -9,7 +9,9 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use vros_rt::sys::{self, Handle, ThreadStack};
-use vros_rt::{Denial, Error, WaitResult, clock_ns, nr, println, rights, signal, startup, topic};
+use vros_rt::{
+    Denial, Error, WaitResult, clock_ns, nr, perm, println, rights, signal, startup, topic,
+};
 
 vros_rt::entry!(main);
 
@@ -54,7 +56,11 @@ const TESTS: &[Test] = &[
     ("caps::no_right_escalation", no_escalation),
     ("caps::wrong_type_refused", wrong_type),
     ("caps::closed_handle_refused", closed_handle),
+    ("memory::over_commit_refused", over_commit),
+    ("memory::rights_limit_mappings", mapping_rights),
     ("caps::every_denial_recorded", denials_recorded),
+    ("memory::mapped_writes_reach_object", mapped_writes),
+    ("memory::unmapped_access_ends_thread", unmapped_access),
     ("threads::create_start_exit", threads_run),
     ("time::timer_fires_on_time", timer_on_time),
     ("wait::waitset_reports_ready", waitset_ready),
@@ -203,6 +209,136 @@ fn denials_recorded(cx: &mut Ctx) -> Outcome {
     Ok(())
 }
 
+fn over_commit(cx: &mut Ctx) -> Outcome {
+    // 60 GiB: within the size limit, far beyond any test machine's memory.
+    cx.denied(
+        sys::mo_create(60 << 30),
+        nr::MO_CREATE,
+        0,
+        Error::OutOfMemory,
+    )
+}
+
+fn mapping_rights(cx: &mut Ctx) -> Outcome {
+    let mo = ok_or(sys::mo_create(4096), "mo_create failed")?;
+    let (kind, r) = ok_or(sys::handle_info(mo), "handle_info failed")?;
+    if kind != vros_rt::object_type::MEMORY || r & rights::EXECUTE != 0 {
+        return Err("a new memory object came with EXECUTE");
+    }
+    cx.denied(
+        sys::vm_map(mo, 0, 4096, perm::READ | perm::EXECUTE),
+        nr::VM_MAP,
+        mo,
+        Error::AccessDenied,
+    )?;
+    let ro = ok_or(
+        sys::handle_duplicate(mo, rights::READ | rights::MAP),
+        "duplicate failed",
+    )?;
+    cx.denied(
+        sys::vm_map(ro, 0, 4096, perm::READ | perm::WRITE),
+        nr::VM_MAP,
+        ro,
+        Error::AccessDenied,
+    )?;
+    let mut m = ok_or(sys::vm_map(ro, 0, 4096, perm::READ), "read-only map failed")?;
+    if m.protect(perm::READ | perm::WRITE) != Err(Error::AccessDenied) {
+        return Err("read-only mapping could be made writable");
+    }
+    if m.bytes()[0] != 0 {
+        return Err("fresh memory is not zero");
+    }
+    ok_or(m.unmap(), "unmap failed")?;
+    ok_or(sys::handle_close(ro), "close failed")?;
+    ok_or(sys::handle_close(mo), "close failed")
+}
+
+fn mapped_writes(_: &mut Ctx) -> Outcome {
+    let mo = ok_or(sys::mo_create(3 * 4096), "mo_create failed")?;
+    let mut m = ok_or(
+        sys::vm_map(mo, 0, 3 * 4096, perm::READ | perm::WRITE),
+        "map failed",
+    )?;
+    m.bytes_mut()[0] = 0xA5;
+    m.bytes_mut()[4100] = 0x5A;
+    let mut b = [0u8; 2];
+    ok_or(sys::mo_read(mo, 0, &mut b[..1]), "mo_read failed")?;
+    ok_or(sys::mo_read(mo, 4100, &mut b[1..]), "mo_read failed")?;
+    if b != [0xA5, 0x5A] {
+        return Err("writes through a mapping did not reach the object");
+    }
+    ok_or(sys::mo_write(mo, 8200, b"vros"), "mo_write failed")?;
+    if &m.bytes()[8200..8204] != b"vros" {
+        return Err("mo_write is not visible through the mapping");
+    }
+    // A second mapping of the same object shares its pages.
+    let other = ok_or(sys::vm_map(mo, 4096, 4096, perm::READ), "second map failed")?;
+    if other.bytes()[4] != 0x5A {
+        return Err("second mapping does not share the object's pages");
+    }
+    ok_or(other.unmap(), "unmap failed")?;
+    ok_or(m.unmap(), "unmap failed")?;
+    if sys::mo_resize(mo, 4096).is_err() {
+        return Err("unmapped object cannot shrink");
+    }
+    ok_or(sys::handle_close(mo), "close failed")
+}
+
+static VICTIM_ADDR: AtomicU64 = AtomicU64::new(0);
+static VICTIM_READS: AtomicU64 = AtomicU64::new(0);
+static UNMAPPED: AtomicBool = AtomicBool::new(false);
+static VICTIM_SURVIVED: AtomicBool = AtomicBool::new(false);
+
+/// Maps a page and keeps reading it (so its CPU holds the translation)
+/// until told the page is gone; one more read must then fault.
+extern "C" fn victim(_: usize) -> ! {
+    let Ok(mo) = sys::mo_create(4096) else {
+        sys::thread_exit(1)
+    };
+    let Ok(m) = sys::vm_map(mo, 0, 4096, perm::READ) else {
+        sys::thread_exit(1)
+    };
+    VICTIM_ADDR.store(m.addr() as u64, Ordering::SeqCst);
+    loop {
+        let v = core::hint::black_box(m.bytes())[0];
+        VICTIM_READS.fetch_add(1 + u64::from(v), Ordering::SeqCst);
+        if UNMAPPED.load(Ordering::SeqCst) {
+            let v = core::hint::black_box(m.bytes())[0];
+            VICTIM_SURVIVED.store(true, Ordering::SeqCst);
+            sys::thread_exit(i32::from(v))
+        }
+    }
+}
+
+fn unmapped_access(_: &mut Ctx) -> Outcome {
+    let t = ok_or(
+        sys::thread_create(victim, stack()?, 0),
+        "thread_create failed",
+    )?;
+    // On several CPUs, keep the victim on the last one, spinning, so the
+    // unmap has to reach another CPU's TLB.
+    let _ = sys::thread_set_affinity(t, 1 << 3);
+    ok_or(sys::thread_start(t), "thread_start failed")?;
+    let deadline = ms_from_now(5000);
+    while VICTIM_READS.load(Ordering::SeqCst) < 1000 {
+        if clock_ns() > deadline {
+            return Err("victim did not start reading");
+        }
+        sys::thread_yield();
+    }
+    let addr = VICTIM_ADDR.load(Ordering::SeqCst) as usize;
+    ok_or(sys::vm_unmap(addr, 4096), "vm_unmap failed")?;
+    UNMAPPED.store(true, Ordering::SeqCst);
+    ok_or(
+        sys::object_wait_one(t, signal::TERMINATED, ms_from_now(5000)),
+        "victim did not end",
+    )?;
+    if VICTIM_SURVIVED.load(Ordering::SeqCst) {
+        return Err("a page was still readable after vm_unmap returned");
+    }
+    ok_or(sys::handle_close(t), "close failed")
+}
+
 extern "C" fn signal_and_exit(event: usize) -> ! {
     let _ = sys::object_signal(event as Handle, 0, signal::SIGNALED);
     sys::thread_exit(7)
@@ -309,11 +445,20 @@ fn fair_share(_: &mut Ctx) -> Outcome {
         )?;
         ok_or(sys::thread_set_affinity(*t, 1), "set_affinity failed")?;
     }
-    for &t in &threads {
+    let mut marks = [clock_ns(); 4];
+    for (i, &t) in threads.iter().enumerate() {
         ok_or(sys::thread_start(t), "thread_start failed")?;
+        marks[i + 1] = clock_ns();
     }
     let timer = ok_or(sys::timer_create(), "timer_create failed")?;
     let start = clock_ns();
+    marks[3] = start;
+    println!(
+        "measure: user::fair_share_start_us {} {} {}",
+        (marks[1] - marks[0]) / 1000,
+        (marks[2] - marks[0]) / 1000,
+        (marks[3] - marks[0]) / 1000
+    );
     ok_or(
         sys::timer_set(timer, start + 300_000_000, 0),
         "timer_set failed",

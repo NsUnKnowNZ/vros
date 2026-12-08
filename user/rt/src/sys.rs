@@ -209,3 +209,103 @@ pub fn thread_cpu_ns(thread: Handle) -> Result<u64, Error> {
     object_inspect(thread, topic::THREAD_CPU, &mut b)?;
     Ok(u64::from_le_bytes(b))
 }
+
+/// Creates a demand-zero memory object of `size` bytes.
+pub fn mo_create(size: u64) -> Result<Handle, Error> {
+    call(nr::MO_CREATE, [size as usize, 0, 0, 0, 0]).map(h)
+}
+
+/// Resizes a memory object.
+pub fn mo_resize(mo: Handle, size: u64) -> Result<(), Error> {
+    call(nr::MO_RESIZE, [mo as usize, size as usize, 0, 0, 0]).map(|_| ())
+}
+
+/// Copies bytes out of a memory object.
+pub fn mo_read(mo: Handle, offset: u64, buf: &mut [u8]) -> Result<(), Error> {
+    call(
+        nr::MO_READ,
+        [
+            mo as usize,
+            offset as usize,
+            buf.as_mut_ptr() as usize,
+            buf.len(),
+            0,
+        ],
+    )
+    .map(|_| ())
+}
+
+/// Copies bytes into a memory object.
+pub fn mo_write(mo: Handle, offset: u64, data: &[u8]) -> Result<(), Error> {
+    call(
+        nr::MO_WRITE,
+        [
+            mo as usize,
+            offset as usize,
+            data.as_ptr() as usize,
+            data.len(),
+            0,
+        ],
+    )
+    .map(|_| ())
+}
+
+/// A mapping of (part of) a memory object; unmapped by [`Mapping::unmap`].
+#[derive(Debug)]
+pub struct Mapping {
+    addr: usize,
+    len: usize,
+}
+
+/// Maps `len` bytes of `mo` from `offset` with `perms` (`vros_abi::perm`).
+pub fn vm_map(mo: Handle, offset: u64, len: usize, perms: u64) -> Result<Mapping, Error> {
+    let addr = call(
+        nr::VM_MAP,
+        [mo as usize, offset as usize, len, perms as usize, 0],
+    )?;
+    Ok(Mapping { addr, len })
+}
+
+impl Mapping {
+    /// Start address.
+    pub fn addr(&self) -> usize {
+        self.addr
+    }
+
+    /// The mapped bytes. Reading a page the mapping does not allow ends the
+    /// thread (a page fault), which is not undefined behaviour.
+    pub fn bytes(&self) -> &[u8] {
+        // SAFETY: the kernel mapped `len` bytes at `addr` for this process,
+        // and they stay mapped until `unmap` consumes `self`, which cannot
+        // happen while this borrow lives. Memory objects are plain bytes.
+        unsafe { core::slice::from_raw_parts(self.addr as *const u8, self.len) }
+    }
+
+    /// The mapped bytes, for writing (the mapping must be writable, or the
+    /// first write ends the thread).
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as in `bytes`; `&mut self` makes this the only borrow.
+        unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u8, self.len) }
+    }
+
+    /// Changes the mapping's permissions.
+    pub fn protect(&mut self, perms: u64) -> Result<(), Error> {
+        call(nr::VM_PROTECT, [self.addr, self.len, perms as usize, 0, 0]).map(|_| ())
+    }
+
+    /// Removes the mapping.
+    pub fn unmap(self) -> Result<(), Error> {
+        call(nr::VM_UNMAP, [self.addr, self.len, 0, 0, 0]).map(|_| ())
+    }
+
+    /// Forgets the mapping without removing it, returning its address (for
+    /// tests that touch it after unmapping through another route).
+    pub fn into_raw(self) -> (usize, usize) {
+        (self.addr, self.len)
+    }
+}
+
+/// Removes a mapping by address (see [`Mapping::into_raw`]).
+pub fn vm_unmap(addr: usize, len: usize) -> Result<(), Error> {
+    call(nr::VM_UNMAP, [addr, len, 0, 0, 0]).map(|_| ())
+}

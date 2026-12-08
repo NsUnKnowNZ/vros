@@ -7,7 +7,8 @@
 
 pub use vros_abi::nr;
 pub use vros_abi::{
-    Denial, Error, ProcessRecord, WaitResult, object_type, rights, signal, startup, state, topic,
+    Denial, Error, ProcessRecord, WaitResult, object_type, perm, rights, signal, startup, state,
+    topic,
 };
 
 pub mod sys;

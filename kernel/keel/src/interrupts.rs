@@ -123,11 +123,65 @@ fn fatal(vector: usize, frame: &Frame, error: Option<u64>) -> ! {
     crate::cpu::halt_forever()
 }
 
+/// A CPU exception raised by user code.
+#[derive(Clone, Copy, Debug)]
+pub struct UserFault {
+    /// Exception vector (14 = page fault).
+    pub vector: u8,
+    /// Error code, if the exception has one.
+    pub error: u64,
+    /// Faulting address (CR2) for page faults, else 0.
+    pub addr: u64,
+    /// Instruction pointer.
+    pub rip: u64,
+}
+
+/// Called for exceptions raised in user mode, with interrupts masked, on the
+/// faulting thread's kernel stack. Returning retries the instruction, so the
+/// handler must either fix the cause (e.g. map a demand-zero page) or end
+/// the thread.
+pub type FaultHook = fn(UserFault);
+
+static FAULT_HOOK: SpinLock<Option<FaultHook>> = SpinLock::new(None);
+
+/// Registers the user exception handler.
+pub fn set_user_fault_hook(hook: FaultHook) {
+    *FAULT_HOOK.lock() = Some(hook);
+}
+
+/// Hands a user-mode exception to the kernel, or stops the machine for a
+/// kernel-mode one (and for NMI, double fault and machine check).
+fn exception(vector: usize, frame: &Frame, error: Option<u64>) {
+    let hook = *FAULT_HOOK.lock();
+    let user = frame.cs & 3 == 3 && !matches!(vector, 2 | 8 | 18);
+    match hook {
+        Some(hook) if user => {
+            let addr = if vector == 14 {
+                let cr2: u64;
+                // SAFETY: reading CR2 has no side effects.
+                unsafe {
+                    core::arch::asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack, preserves_flags))
+                };
+                cr2
+            } else {
+                0
+            };
+            hook(UserFault {
+                vector: vector as u8,
+                error: error.unwrap_or(0),
+                addr,
+                rip: frame.rip,
+            });
+        }
+        _ => fatal(vector, frame, error),
+    }
+}
+
 macro_rules! exceptions {
     ($($vector:literal => $name:ident $(, $code:ident)?;)*) => {
         $(
             extern "x86-interrupt" fn $name(frame: Frame $(, $code: u64)?) {
-                fatal($vector, &frame, exceptions!(@code $($code)?));
+                exception($vector, &frame, exceptions!(@code $($code)?));
             }
         )*
         fn install_exceptions(idt: *mut [Gate; 256]) {
@@ -192,6 +246,11 @@ extern "x86-interrupt" fn wake(frame: Frame) {
     }
 }
 
+extern "x86-interrupt" fn tlb_flush(_frame: Frame) {
+    lapic_write(0xB0, 0); // EOI
+    crate::tlb::flush_local();
+}
+
 /// Registers the function run on every timer interrupt.
 pub fn set_timer_hook(hook: Hook) {
     *TIMER_HOOK.lock() = Some(hook);
@@ -241,6 +300,9 @@ pub(crate) fn init() {
     let wake_gate = Gate::new(wake as *const () as u64, 0);
     // SAFETY: as above.
     unsafe { (*idt)[WAKE_VECTOR as usize] = wake_gate };
+    let flush_gate = Gate::new(tlb_flush as *const () as u64, 0);
+    // SAFETY: as above.
+    unsafe { (*idt)[crate::tlb::FLUSH_VECTOR as usize] = flush_gate };
 
     load_idt();
 
@@ -434,6 +496,11 @@ fn send_ipi(apic_id: u32, low: u32) {
         // this restores the caller's state.
         unsafe { crate::arch::sti() };
     }
+}
+
+/// Sends a fixed-delivery IPI with `vector` to a CPU.
+pub(crate) fn send_ipi_vector(apic_id: u32, vector: u8) {
+    send_ipi(apic_id, u32::from(vector));
 }
 
 /// Sends INIT to a CPU (first step of starting it).

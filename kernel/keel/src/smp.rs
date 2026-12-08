@@ -263,6 +263,7 @@ extern "C" fn ap_start(index: usize) -> ! {
     cpu::enable_cr4_protections(nx);
     syscall::init_cpu(top);
     interrupts::start_timer_ap();
+    crate::tlb::cpu_started(index, interrupts::lapic_id());
     let raw = ENTRY.load(Ordering::Acquire);
     STARTED.store(true, Ordering::Release);
     // SAFETY: the only value stored in ENTRY is an `ApEntry` function

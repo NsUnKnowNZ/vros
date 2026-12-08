@@ -26,16 +26,17 @@ cites it.
    `AddressSpace`. Every address space maps the kernel half identically (the
    kernel's own, or a copy of its upper 256 PML4 entries), so switching CR3
    never unmaps running kernel code, data or stacks.
-5. **User memory is untyped.** Pages mapped into user space come fresh from the
-   frame allocator and are only ever copied to or from as bytes, never
-   referenced as Rust values. Kernel access to user addresses goes through
-   `user::read` / `user::write`, which first check that every page in the range
-   is present and user-accessible (and writable for writes) in the active
-   address space, and bracket the copy with `stac`/`clac` when SMAP is on.
-   User code cannot change its mappings yet (no `vm_unmap` until M2 step 6,
-   which must revisit this), so a checked range stays valid for the copy.
-6. **W^X for user mappings.** `UserSpace::map_zeroed` refuses writable and
-   executable at once.
+5. **User memory is untyped.** Pages mapped into user space (`UserPage`) come
+   fresh and zeroed from the frame allocator and are only ever copied to or
+   from as bytes, never referenced as Rust values. Kernel access to user
+   addresses goes through `UserSpace::read` / `UserSpace::write`, which require
+   the space to be active on this CPU, check that every page in the range is
+   present and user-accessible (and writable for writes), and bracket the copy
+   with `stac`/`clac` when SMAP is on. Mappings change only through
+   `&mut UserSpace` (`map`, `unmap`, `protect`), so a range checked through
+   `&UserSpace` stays mapped for the copy.
+6. **W^X for user mappings.** `UserSpace::map` and `UserSpace::protect` refuse
+   writable and executable at once.
 7. **Per-CPU entries belong to their CPU.** `SetupCell` statics (GDT, TSS,
    IDT, stacks) are written during `init` on the boot CPU before any interrupt
    or user code can observe them, except for per-CPU entries (TSS `rsp0`, the
@@ -63,3 +64,19 @@ cites it.
     the start-up trampoline and its page tables, and writes them only through
     the direct map. CPUs are started one at a time, so the trampoline's data
     fields are never shared by two starting CPUs.
+13. **Nothing a TLB may still cache is freed early.** A page removed from a
+    user mapping stays allocated (the mapping's `Arc<UserPage>` moves to the
+    `tlb` deferred list) until every started CPU has flushed at or after the
+    generation of that removal; a CPU counts as flushed when it takes the
+    flush IPI or reloads CR3 for any reason. Page tables and the PML4 of a
+    user space are freed only when its `Root` is dropped, which needs every
+    CPU's `LOADED` reference gone, and each CPU drops that reference only
+    after loading another CR3 (which discards the old translations and
+    paging-structure caches; no global pages or PCIDs are used for user
+    memory). Callers that tell user code a range is gone or has fewer rights
+    (`vm_unmap`, `vm_protect`) first wait for their generation.
+14. **User faults are handed to the kernel, kernel faults stop the machine.**
+    A page fault or exception taken from CPL 3 goes to the hook registered
+    with `interrupts::set_user_fault_hook`, which resolves it (demand paging)
+    or ends the thread; NMI, double fault and machine check, and every fault
+    taken in kernel mode, stay fatal.

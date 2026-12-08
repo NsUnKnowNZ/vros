@@ -41,6 +41,8 @@ pub enum Start {
 }
 
 struct SchedInfo {
+    /// Times picked to run (for test diagnostics).
+    picks: u64,
     vruntime: u64,
     weight: u64,
     last_cpu: usize,
@@ -191,6 +193,7 @@ pub fn create(
         ctx,
         state: AtomicU8::new(BLOCKED),
         sched: SpinLock::new(SchedInfo {
+            picks: 0,
             vruntime: 0,
             weight,
             last_cpu: cpu::index(),
@@ -248,6 +251,7 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         ctx: boot_ctx,
         state: AtomicU8::new(RUNNING),
         sched: SpinLock::new(SchedInfo {
+            picks: 0,
             vruntime: 0,
             weight: NICE0,
             last_cpu: cpu::index(),
@@ -271,6 +275,7 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         ctx: Arc::new(Context::new(idle_entry, 0)?),
         state: AtomicU8::new(RUNNABLE),
         sched: SpinLock::new(SchedInfo {
+            picks: 0,
             vruntime: 0,
             weight: 1,
             last_cpu: cpu::index(),
@@ -461,14 +466,25 @@ pub fn schedule() {
             let mut s = next.sched.lock();
             s.last_cpu = cpu::index();
             s.ran_since = now;
+            s.picks += 1;
         }
         c.slice_end = now + ns_to_tsc(SLICE_NS);
         c.current = Some(next.clone());
         program_timer(&mut c, now);
-        if let Some(p) = &next.process {
-            let same = prev.process.as_ref().is_some_and(|q| Arc::ptr_eq(p, q));
-            if !same {
-                p.activate();
+        // A CPU has loaded either the kernel's space or the space of the
+        // process whose thread it runs, so a dead process's page tables are
+        // released once its last thread has switched away.
+        match &next.process {
+            Some(p) => {
+                let same = prev.process.as_ref().is_some_and(|q| Arc::ptr_eq(p, q));
+                if !same {
+                    p.activate();
+                }
+            }
+            None => {
+                if prev.process.is_some() {
+                    vros_keel::user::activate_kernel();
+                }
             }
         }
         let switch = if Arc::ptr_eq(&prev, &next) {
@@ -628,6 +644,17 @@ pub fn exit_current(code: i64) -> ! {
         me.exit_code.store(code, Ordering::Relaxed);
         me.state.store(DEAD, Ordering::Release);
         me.account.thread_exited();
+        if vros_keel::qemu::is_test_image() && me.process.is_some() {
+            let s = me.sched.lock();
+            let (picks, vruntime) = (s.picks, s.vruntime);
+            drop(s);
+            crate::kprintln!(
+                "trace: thread {} exited: cpu {} us, picked {picks} times, vruntime {} us",
+                me.id,
+                me.cpu_ns.load(Ordering::Relaxed) / 1000,
+                vruntime / 1000
+            );
+        }
         me.signals.set(crate::wait::signal::TERMINATED);
         if let Some(p) = &me.process {
             p.thread_exited(&me);

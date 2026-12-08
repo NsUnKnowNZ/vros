@@ -24,6 +24,7 @@ pub mod smp;
 pub mod sync;
 pub mod syscall;
 pub mod task;
+pub mod tlb;
 pub mod user;
 
 use vros_bootinfo::{BOOTINFO_VERSION, BootInfo};
@@ -77,6 +78,7 @@ pub fn init(info: &BootInfo) -> Result<InitReport, InitError> {
     let protections = cpu::enable_cr4_protections(nx);
     interrupts::init();
     syscall::init_cpu(gdt::boot_stack_top());
+    tlb::cpu_started(0, interrupts::lapic_id());
     Ok(InitReport {
         protections,
         frames: frames::stats(),
