@@ -1,10 +1,10 @@
 //! stdin, stdout and stderr: channels named in the start-up block, each
 //! message a chunk of bytes; end of input is the writer closing its end.
 //! Without a channel, stdout and stderr go to the kernel console and stdin
-//! is empty.
+//! is empty; with [`block::NULL`] output is discarded and stdin is empty.
 
 use crate::lock::Lock;
-use crate::{Error, MESSAGE_BYTES_MAX, env, log_write, signal, sys};
+use crate::{Error, MESSAGE_BYTES_MAX, block, env, log_write, signal, sys};
 
 /// An output stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,9 @@ pub fn write(stream: Output, data: &[u8]) -> Result<usize, Error> {
     };
     if channel == 0 {
         console(data);
+        return Ok(data.len());
+    }
+    if channel == block::NULL {
         return Ok(data.len());
     }
     let n = data.len().min(MESSAGE_BYTES_MAX);
@@ -72,7 +75,7 @@ static STDIN: Lock<Pending> = Lock::new(Pending {
 /// Reads stdin into `buf`; 0 means end of input.
 pub fn read(buf: &mut [u8]) -> Result<usize, Error> {
     let channel = env::handles().stdin;
-    if channel == 0 || buf.is_empty() {
+    if channel == 0 || channel == block::NULL || buf.is_empty() {
         return Ok(0);
     }
     let mut p = STDIN.lock();

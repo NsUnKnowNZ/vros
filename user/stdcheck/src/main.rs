@@ -1,7 +1,8 @@
-//! The first std program on VROS (M3 steps 5-6). `runner` starts it from
+//! The first std program on VROS (M3 steps 5-7). `runner` starts it from
 //! the boot archive of `build/vros-std.img`; each check prints
 //! `stdcheck: FAILED: ...` on failure, and `stdcheck: ok` comes last if
-//! all passed.
+//! all passed. `bin/stdcheck child ...` is the child the process checks
+//! start.
 #![forbid(unsafe_code)]
 // With key-based TLS (VROS, like Motor OS) clippy misreads `const {}`
 // initializers in `thread_local!` as missing.
@@ -9,6 +10,8 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Condvar, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
@@ -300,11 +303,198 @@ fn files() -> Outcome {
     Ok(())
 }
 
+const EXE: &str = "bin/stdcheck";
+const BIG: usize = 1 << 20;
+
+fn pattern(i: usize) -> u8 {
+    (i % 253) as u8
+}
+
+/// Child mode: `bin/stdcheck child <what> [arg]`.
+fn child(what: &str, arg: Option<&str>) -> i32 {
+    match what {
+        "exit" => arg.and_then(|a| a.parse().ok()).unwrap_or(99),
+        "echo" => {
+            let mut input = String::new();
+            if std::io::stdin().read_to_string(&mut input).is_err() {
+                return 98;
+            }
+            print!("{}", input.to_uppercase());
+            eprint!("err:{}", input.len());
+            0
+        }
+        "big" => {
+            let data: Vec<u8> = (0..BIG).map(pattern).collect();
+            i32::from(std::io::stdout().write_all(&data).is_err())
+        }
+        "count" => {
+            let mut data = Vec::new();
+            if std::io::stdin().read_to_end(&mut data).is_err() {
+                return 98;
+            }
+            let ok = data.iter().enumerate().all(|(i, &b)| b == pattern(i));
+            print!("{} {ok}", data.len());
+            0
+        }
+        "env" => {
+            let var = std::env::var("STDCHECK_VAR").unwrap_or_default();
+            let runner = std::env::var("VROS_RUNNER").is_ok();
+            print!("{var} {runner} {}", std::env::args().count());
+            0
+        }
+        "sleep" => {
+            std::thread::sleep(Duration::from_secs(600));
+            0
+        }
+        "spawn" => match Command::new(EXE).args(["child", "exit", "7"]).status() {
+            Ok(s) => s.code().unwrap_or(97),
+            Err(_) => 96,
+        },
+        _ => 95,
+    }
+}
+
+fn processes() -> Outcome {
+    let e = |e: std::io::Error| e.to_string();
+    // Exit status through `status` (stdio inherited).
+    let s = Command::new(EXE)
+        .args(["child", "exit", "3"])
+        .status()
+        .map_err(e)?;
+    if s.code() != Some(3) || s.success() {
+        return Err(format!("exit 3 gave {s}"));
+    }
+    // stdin, stdout and stderr as pipes.
+    let mut c = Command::new(EXE)
+        .args(["child", "echo"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(e)?;
+    c.stdin
+        .take()
+        .unwrap()
+        .write_all(b"hello pipes")
+        .map_err(e)?;
+    let out = c.wait_with_output().map_err(e)?;
+    if !out.status.success() || out.stdout != b"HELLO PIPES" || out.stderr != b"err:11" {
+        return Err(format!("echo gave {out:?}"));
+    }
+    // 1 MiB through a pipe (the writer waits while the reader is behind).
+    let out = Command::new(EXE)
+        .args(["child", "big"])
+        .output()
+        .map_err(e)?;
+    let good =
+        out.stdout.len() == BIG && out.stdout.iter().enumerate().all(|(i, &b)| b == pattern(i));
+    if !out.status.success() || !good {
+        return Err(format!(
+            "big output: {} bytes, {}",
+            out.stdout.len(),
+            out.status
+        ));
+    }
+    // One child's stdout as another's stdin.
+    let mut producer = Command::new(EXE)
+        .args(["child", "big"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(e)?;
+    let out = Command::new(EXE)
+        .args(["child", "count"])
+        .stdin(producer.stdout.take().unwrap())
+        .output()
+        .map_err(e)?;
+    producer.wait().map_err(e)?;
+    if out.stdout != format!("{BIG} true").as_bytes() {
+        return Err(format!(
+            "chained pipes: {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        ));
+    }
+    // Environment: set, removed, inherited.
+    let out = Command::new(EXE)
+        .args(["child", "env"])
+        .env("STDCHECK_VAR", "x y")
+        .env_remove("VROS_RUNNER")
+        .output()
+        .map_err(e)?;
+    if out.stdout != b"x y false 3" {
+        return Err(format!(
+            "env child said {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        ));
+    }
+    // Discarded output.
+    let s = Command::new(EXE)
+        .args(["child", "big"])
+        .stdout(Stdio::null())
+        .status()
+        .map_err(e)?;
+    if !s.success() {
+        return Err(format!("big to null: {s}"));
+    }
+    // kill and try_wait.
+    let mut c = Command::new(EXE)
+        .args(["child", "sleep"])
+        .spawn()
+        .map_err(e)?;
+    if c.try_wait().map_err(e)?.is_some() {
+        return Err("sleeping child already ended".into());
+    }
+    if c.id() == 0 || c.id() == std::process::id() {
+        return Err(format!("child id {} (ours {})", c.id(), std::process::id()));
+    }
+    c.kill().map_err(e)?;
+    let s = c.wait().map_err(e)?;
+    if s.success() {
+        return Err(format!("killed child: {s}"));
+    }
+    // A child that starts a child.
+    let s = Command::new(EXE)
+        .args(["child", "spawn"])
+        .status()
+        .map_err(e)?;
+    if s.code() != Some(7) {
+        return Err(format!("grandchild: {s}"));
+    }
+    // Errors.
+    let kind = |p: &str| Command::new(p).status().err().map(|e| e.kind());
+    if kind("bin/nope") != Some(std::io::ErrorKind::NotFound) {
+        return Err(format!("missing program: {:?}", kind("bin/nope")));
+    }
+    if kind("data/hello.txt") != Some(std::io::ErrorKind::PermissionDenied) {
+        return Err(format!(
+            "data file as program: {:?}",
+            kind("data/hello.txt")
+        ));
+    }
+    // An anonymous pipe within the process.
+    let (mut r, mut w) = std::io::pipe().map_err(e)?;
+    let writer = std::thread::spawn(move || w.write_all(&[7u8; 100_000]));
+    let mut got = Vec::new();
+    r.read_to_end(&mut got).map_err(e)?;
+    writer
+        .join()
+        .map_err(|_| "pipe writer panicked")?
+        .map_err(e)?;
+    if got.len() != 100_000 || got.iter().any(|&b| b != 7) {
+        return Err(format!("io::pipe gave {} bytes", got.len()));
+    }
+    Ok(())
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("child") {
+        let what = args.get(2).map(String::as_str).unwrap_or("");
+        std::process::exit(child(what, args.get(3).map(String::as_str)));
+    }
     println!("stdcheck: hello from std");
     eprintln!("stdcheck: stderr works too");
     type Check = (&'static str, fn() -> Outcome);
-    let checks: [Check; 8] = [
+    let checks: [Check; 9] = [
         ("threads and Mutex", threads_and_mutex),
         ("mpsc channels", channels),
         ("Condvar, RwLock, Barrier", condvar_rwlock_barrier),
@@ -313,6 +503,7 @@ fn main() {
         ("heap and HashMap", memory_and_hashing),
         ("environment", environment),
         ("std::fs on the boot archive", files),
+        ("std::process and pipes", processes),
     ];
     let start = Instant::now();
     let mut failed = 0;

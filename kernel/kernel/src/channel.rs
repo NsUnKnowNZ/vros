@@ -185,6 +185,11 @@ impl Endpoint {
                 return Err(Error::PeerClosed);
             }
             if inbox.full_for(len) {
+                // Cleared under the lock, so the next `try_recv` (which
+                // sets it after taking a message) cannot be missed, and a
+                // sender waiting for room for a large message sleeps until
+                // a message is taken instead of spinning.
+                self.me().signals.clear(signal::WRITABLE);
                 drop(inbox);
                 drop(msg);
                 return Err(Error::ShouldWait);

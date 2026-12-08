@@ -141,3 +141,17 @@
 +++         mod vros;
 +++         use vros as imp;
 +++     }
+
+=== std/src/sys/process/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         use vros as imp;
++++     }
+
+=== std/src/sys/pipe/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         pub use vros::{Pipe, pipe};
++++     }

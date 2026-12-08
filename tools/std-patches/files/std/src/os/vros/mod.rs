@@ -4,6 +4,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod ffi;
+pub mod process;
 
 /// The VROS runtime std is built on: system calls, handles, accounts and
 /// channels.

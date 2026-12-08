@@ -1,7 +1,8 @@
 //! `runner`: the first process of test images that carry a boot archive
 //! (M3). Starts `bin/fs` on the archive, then runs each line of `etc/run`
 //! (`path arg...`; `#` starts a comment) as a program with its own
-//! namespace, one after another, and reports each exit code:
+//! namespace, one after another, in an account of their own that they may
+//! also start programs in, and reports each exit code:
 //!
 //! ```text
 //! runner: bin/stdcheck a b exited with 0
@@ -11,7 +12,7 @@
 #![no_main]
 
 use vros_archive::{Archive, File, Node};
-use vros_rt::process::{self, Spawn};
+use vros_rt::process::{self, Spawn, Stdio};
 use vros_rt::sys::{self, Handle};
 use vros_rt::{Error, perm, println, startup};
 
@@ -52,8 +53,9 @@ fn start_fs(a: &Archive<'_>) -> Result<Handle, &'static str> {
         reason: b"file service for the boot archive",
         args: &[],
         env: &[],
-        stdio: [None; 3],
+        stdio: [Stdio::Console; 3],
         namespace: None,
+        spawn_account: None,
         extra: &[startup::BOOT_ARCHIVE, theirs],
     };
     let (mut a_buf, mut c_buf) = ([0u8; 10], [0u8; 10]);
@@ -83,8 +85,14 @@ fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
     }
 }
 
-/// Runs one `etc/run` line; returns its exit code.
-fn run(a: &Archive<'_>, control: Handle, line: &[u8]) -> Result<i64, &'static str> {
+/// Runs one `etc/run` line in `account` (which it may also start programs
+/// in); returns its exit code.
+fn run(
+    a: &Archive<'_>,
+    control: Handle,
+    account: Handle,
+    line: &[u8],
+) -> Result<i64, &'static str> {
     let mut args: [&[u8]; 16] = [b""; 16];
     let mut argc = 0;
     for word in line.split(|&c| c == b' ').filter(|w| !w.is_empty()) {
@@ -105,13 +113,14 @@ fn run(a: &Archive<'_>, control: Handle, line: &[u8]) -> Result<i64, &'static st
     let started = process::spawn(&Spawn {
         image: img,
         image_len: file.data.len() as u64,
-        account: startup::ACCOUNT,
+        account,
         name,
         reason: b"listed in etc/run",
         args: &args[..argc],
         env: &env,
-        stdio: [None; 3],
+        stdio: [Stdio::Console; 3],
         namespace: Some(ns),
+        spawn_account: Some(account),
         extra: &[],
     });
     let _ = sys::handle_close(img);
@@ -134,6 +143,10 @@ fn main() -> i32 {
             return 1;
         }
     };
+    let Ok(account) = sys::account_create(startup::ACCOUNT, "programs") else {
+        println!("runner: FAILED: cannot create the programs' account");
+        return 1;
+    };
     let Some(Node::File(list)) = a.lookup(b"etc/run") else {
         println!("runner: FAILED: no etc/run in the archive");
         return 1;
@@ -146,7 +159,7 @@ fn main() -> i32 {
             continue;
         }
         total += 1;
-        match run(&a, control, text.as_bytes()) {
+        match run(&a, control, account, text.as_bytes()) {
             Ok(0) => println!("runner: {text} exited with 0"),
             Ok(code) => {
                 failed += 1;

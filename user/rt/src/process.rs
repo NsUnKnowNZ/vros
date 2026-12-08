@@ -6,6 +6,18 @@ use crate::block::{self, Handles};
 use crate::sys::{self, Handle};
 use crate::{Error, REASON_MAX, SPAWN_HANDLES_MAX, SpawnArgs, perm, rights, startup};
 
+/// Where one of a child's stdio streams goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Stdio {
+    /// Output to the kernel console; empty input.
+    #[default]
+    Console,
+    /// Discarded output; empty input.
+    Null,
+    /// A channel (passed with the rights it is held with).
+    Channel(Handle),
+}
+
 /// What to start.
 #[derive(Clone, Copy, Debug)]
 pub struct Spawn<'a> {
@@ -23,10 +35,13 @@ pub struct Spawn<'a> {
     pub args: &'a [&'a [u8]],
     /// Environment variables.
     pub env: &'a [(&'a [u8], &'a [u8])],
-    /// Channels for stdin, stdout and stderr (`None`: empty / console).
-    pub stdio: [Option<Handle>; 3],
+    /// stdin, stdout and stderr.
+    pub stdio: [Stdio; 3],
     /// Namespace channel (`None`: no filesystem).
     pub namespace: Option<Handle>,
+    /// Account the child may start programs in (needs `MANAGE`; `None`:
+    /// it may not start programs).
+    pub spawn_account: Option<Handle>,
     /// Further handles to pass as they are.
     pub extra: &'a [Handle],
 }
@@ -34,7 +49,16 @@ pub struct Spawn<'a> {
 impl Spawn<'_> {
     /// The number the child will see for `extra[i]`.
     pub fn extra_number(&self, i: usize) -> u32 {
-        let named = self.stdio.iter().chain([&self.namespace]).flatten().count();
+        let channels = self
+            .stdio
+            .iter()
+            .filter(|s| matches!(s, Stdio::Channel(_)))
+            .count();
+        let named = channels
+            + [self.namespace, self.spawn_account]
+                .iter()
+                .flatten()
+                .count();
         startup::FIRST_PASSED + 1 + (named + i) as u32
     }
 }
@@ -47,7 +71,7 @@ fn held(h: Handle) -> Result<u32, Error> {
 /// Starts the program; returns a handle to the process. The caller keeps
 /// its own handles.
 pub fn spawn(s: &Spawn<'_>) -> Result<Handle, Error> {
-    if 1 + 4 + s.extra.len() > SPAWN_HANDLES_MAX {
+    if 1 + 5 + s.extra.len() > SPAWN_HANDLES_MAX {
         return Err(Error::InvalidArgument);
     }
     let mut passed = [(0u32, 0u32); SPAWN_HANDLES_MAX];
@@ -62,12 +86,17 @@ pub fn spawn(s: &Spawn<'_>) -> Result<Handle, Error> {
             }
         }
     };
+    let mut stdio = |s: Stdio| match s {
+        Stdio::Console => Ok(0),
+        Stdio::Null => Ok(block::NULL),
+        Stdio::Channel(h) => numbered(Some(h)),
+    };
     let handles = Handles {
-        stdin: numbered(s.stdio[0])?,
-        stdout: numbered(s.stdio[1])?,
-        stderr: numbered(s.stdio[2])?,
+        stdin: stdio(s.stdio[0])?,
+        stdout: stdio(s.stdio[1])?,
+        stderr: stdio(s.stdio[2])?,
         namespace: numbered(s.namespace)?,
-        account: 0,
+        account: numbered(s.spawn_account)?,
     };
     for &h in s.extra {
         numbered(Some(h))?;
@@ -110,4 +139,32 @@ fn write_block(mo: Handle, len: usize, handles: Handles, s: &Spawn<'_>) -> Resul
 pub fn wait(process: Handle) -> Result<i64, Error> {
     sys::object_wait_one(process, crate::signal::TERMINATED, 0)?;
     sys::process_record(process).map(|r| r.exit_code)
+}
+
+/// The exit code if the process has ended, without waiting.
+pub fn try_wait(process: Handle) -> Result<Option<i64>, Error> {
+    let r = sys::process_record(process)?;
+    Ok((r.state == crate::state::EXITED).then_some(r.exit_code))
+}
+
+/// Exit code of a process ended by [`kill`].
+pub const KILLED: i64 = 137;
+
+/// Ends a process (needs `MANAGE` on it); its exit code becomes [`KILLED`].
+pub fn kill(process: Handle) -> Result<(), Error> {
+    sys::process_kill(process, KILLED)
+}
+
+/// A process's id.
+pub fn id(process: Handle) -> Result<u64, Error> {
+    sys::process_record(process).map(|r| r.pid)
+}
+
+/// The account this process may start programs in (named in its start-up
+/// block); `AccessDenied` if its spawner gave none.
+pub fn spawn_account() -> Result<Handle, Error> {
+    match crate::env::handles().account {
+        0 => Err(Error::AccessDenied),
+        h => Ok(h),
+    }
 }
