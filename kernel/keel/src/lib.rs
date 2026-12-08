@@ -20,6 +20,7 @@ pub mod layout;
 pub mod paging;
 pub mod qemu;
 pub mod serial;
+pub mod smp;
 pub mod sync;
 pub mod syscall;
 pub mod task;

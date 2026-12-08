@@ -141,7 +141,17 @@ fn clippy() -> Result<()> {
                 "-Zjson-target-spec",
             ],
         ),
-        (&["xtask", "vros-abi", "vros-bootinfo", "vros-elf"], "", &[]),
+        (
+            &[
+                "xtask",
+                "vros-abi",
+                "vros-bootinfo",
+                "vros-elf",
+                "vros-acpi",
+            ],
+            "",
+            &[],
+        ),
     ];
     for (packages, target, extra) in runs {
         let mut cmd = Command::new(&cargo);

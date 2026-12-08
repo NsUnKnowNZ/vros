@@ -78,9 +78,12 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[expect(dead_code, reason = "commit and limits arrive in M2 steps 6-7")]
 impl Account {
-    /// The root account, created once at boot.
+    /// The root account (created on first use, at boot).
     pub fn root() -> Arc<Self> {
-        Self::new_child(None, "root", Limits::NONE)
+        static ROOT: SpinLock<Option<Arc<Account>>> = SpinLock::new(None);
+        ROOT.lock()
+            .get_or_insert_with(|| Self::new_child(None, "root", Limits::NONE))
+            .clone()
     }
 
     /// A new account below `parent`.

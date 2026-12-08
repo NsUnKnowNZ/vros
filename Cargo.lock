@@ -331,6 +331,10 @@ name = "vros-abi"
 version = "0.1.0"
 
 [[package]]
+name = "vros-acpi"
+version = "0.1.0"
+
+[[package]]
 name = "vros-boot"
 version = "0.1.0"
 dependencies = [
@@ -360,6 +364,7 @@ version = "0.1.0"
 dependencies = [
  "noto-sans-mono-bitmap",
  "vros-abi",
+ "vros-acpi",
  "vros-bootinfo",
  "vros-elf",
  "vros-keel",

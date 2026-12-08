@@ -204,6 +204,25 @@ pub fn set_wake_hook(hook: Hook) {
 
 extern "x86-interrupt" fn ignore(_frame: Frame) {}
 
+/// Loads the IDT (filled in by `init` on the boot CPU) on this CPU.
+pub(crate) fn load_idt() {
+    #[repr(C, packed)]
+    struct Pointer {
+        limit: u16,
+        base: u64,
+    }
+    let ptr = Pointer {
+        limit: (size_of::<[Gate; 256]>() - 1) as u16,
+        base: IDT.get() as u64,
+    };
+    // SAFETY: the IDT is 'static and every gate points at a handler with the
+    // matching signature; it is complete before any CPU loads it, and the
+    // caller has interrupts disabled.
+    unsafe {
+        core::arch::asm!("lidt [{}]", in(reg) &raw const ptr, options(readonly, nostack, preserves_flags))
+    };
+}
+
 /// Installs the IDT and silences the legacy 8259 PICs.
 pub(crate) fn init() {
     let idt = IDT.get();
@@ -223,20 +242,7 @@ pub(crate) fn init() {
     // SAFETY: as above.
     unsafe { (*idt)[WAKE_VECTOR as usize] = wake_gate };
 
-    #[repr(C, packed)]
-    struct Pointer {
-        limit: u16,
-        base: u64,
-    }
-    let ptr = Pointer {
-        limit: (size_of::<[Gate; 256]>() - 1) as u16,
-        base: idt as u64,
-    };
-    // SAFETY: the IDT is 'static and every gate points at a handler with the
-    // matching signature; interrupts are still disabled.
-    unsafe {
-        core::arch::asm!("lidt [{}]", in(reg) &raw const ptr, options(readonly, nostack, preserves_flags))
-    };
+    load_idt();
 
     // Remap the PICs away from exception vectors, then mask every line.
     for (port, value) in [
@@ -345,6 +351,14 @@ pub fn start_timer() -> TimerInfo {
     }
 }
 
+/// Enables this (non-boot) CPU's local APIC and puts its timer in one-shot
+/// mode; calibration from the boot CPU applies (same clock on every CPU).
+pub(crate) fn start_timer_ap() {
+    lapic_write(0x80, 0); // accept all priorities
+    lapic_write(0xF0, 0x100 | u32::from(SPURIOUS_VECTOR)); // software enable
+    oneshot_mode();
+}
+
 /// Timer interrupts received so far.
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
@@ -404,20 +418,35 @@ pub fn lapic_id() -> u32 {
     lapic_read(0x20) >> 24
 }
 
-/// Sends the wake IPI to the CPU with local APIC ID `apic_id`.
-pub fn send_wake(apic_id: u32) {
-    // The two ICR writes must not be split by an interrupt handler that
-    // sends an IPI of its own.
+/// Writes the interrupt command register: `low` to the low word, aimed at
+/// `apic_id`. The two writes are not split by an interrupt handler that
+/// sends an IPI of its own.
+fn send_ipi(apic_id: u32, low: u32) {
     let enabled = crate::arch::interrupts_enabled();
     crate::arch::cli();
     while lapic_read(0x300) & (1 << 12) != 0 {
         core::hint::spin_loop(); // previous IPI still being delivered
     }
     lapic_write(0x310, apic_id << 24);
-    lapic_write(0x300, u32::from(WAKE_VECTOR)); // fixed delivery, assert
+    lapic_write(0x300, low);
     if enabled {
         // SAFETY: interrupts were enabled on entry, so the IDT is installed;
         // this restores the caller's state.
         unsafe { crate::arch::sti() };
     }
+}
+
+/// Sends INIT to a CPU (first step of starting it).
+pub(crate) fn send_init(apic_id: u32) {
+    send_ipi(apic_id, 0x4500); // INIT, level assert
+}
+
+/// Sends a start-up IPI: the CPU starts in real mode at `page << 12`.
+pub(crate) fn send_startup(apic_id: u32, page: u8) {
+    send_ipi(apic_id, 0x4600 | u32::from(page));
+}
+
+/// Sends the wake IPI to the CPU with local APIC ID `apic_id`.
+pub fn send_wake(apic_id: u32) {
+    send_ipi(apic_id, u32::from(WAKE_VECTOR)); // fixed delivery, assert
 }

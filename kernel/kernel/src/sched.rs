@@ -307,10 +307,14 @@ extern "C" fn idle_entry(_: usize) -> ! {
     reap();
     loop {
         cpu::disable_interrupts();
-        let work = {
+        let mut work = {
             let c = this_cpu().lock();
             c.need_resched || c.queue.iter().any(|t| runnable_here(t))
         };
+        if !work && let Some(t) = steal() {
+            this_cpu().lock().queue.push(t);
+            work = true;
+        }
         if work {
             schedule();
         } else {
@@ -527,27 +531,40 @@ pub fn wake(t: &Arc<Thread>) -> bool {
     }
 }
 
-/// Puts a runnable thread on a CPU's queue: the CPU it last ran on if its
-/// affinity allows, else the allowed online CPU with the shortest queue.
+/// Threads running or waiting on a CPU (its idle thread not counted).
+fn load(c: &Cpu) -> usize {
+    c.queue.len() + usize::from(c.current.as_ref().is_some_and(|t| !t.idle))
+}
+
+/// Puts a runnable thread on a CPU's queue: the CPU it last ran on if that
+/// one is free, else the least loaded CPU its affinity allows (the last one
+/// on a tie, for its warm caches).
 fn enqueue(t: &Arc<Thread>) {
     let (last, affinity) = {
         let s = t.sched.lock();
         (s.last_cpu, s.affinity)
     };
-    let allowed = |i: usize| affinity & (1 << i) != 0;
-    let target = if allowed(last) && CPUS[last].lock().online {
-        last
-    } else {
-        (0..MAX_CPUS)
-            .filter(|&i| allowed(i))
-            .filter_map(|i| {
-                let c = CPUS[i].lock();
-                c.online.then_some((c.queue.len(), i))
-            })
-            .min()
-            .map_or(last, |(_, i)| i)
-    };
+    let mut best: Option<(usize, usize)> = None; // (load, cpu)
+    for i in (0..MAX_CPUS).filter(|&i| affinity & (1 << i) != 0) {
+        let c = CPUS[i].lock();
+        if !c.online {
+            continue;
+        }
+        let l = load(&c);
+        let better = match best {
+            None => true,
+            Some((bl, bi)) => l < bl || (l == bl && i == last && bi != last),
+        };
+        if better {
+            best = Some((l, i));
+        }
+        if l == 0 && i == last {
+            break;
+        }
+    }
+    let target = best.map_or(last, |(_, i)| i);
     let here = cpu::index();
+    let now = clock::raw_tsc();
     let (kick, apic) = {
         let mut c = CPUS[target].lock();
         // A sleeper does not keep credit from long ago: start no further back
@@ -562,16 +579,42 @@ fn enqueue(t: &Arc<Thread>) {
             let mut s = t.sched.lock();
             s.vruntime = s.vruntime.max(floor.saturating_sub(SLICE_NS));
         }
+        let was_empty = c.queue.is_empty();
         c.queue.push(t.clone());
         let idle = c.current.as_ref().is_none_or(|cur| cur.idle);
         if idle {
             c.need_resched = true;
         }
-        (idle && target != here, c.apic_id)
+        if target == here {
+            // The slice timer may now be needed.
+            program_timer(&mut c, now);
+        }
+        (target != here && (idle || was_empty), c.apic_id)
     };
     if kick {
         interrupts::send_wake(apic);
     }
+}
+
+/// Takes a queued thread that may run here from another CPU that is busy
+/// running something else, for this idle CPU.
+fn steal() -> Option<Arc<Thread>> {
+    let here = cpu::index();
+    let now = clock::raw_tsc();
+    for i in (0..MAX_CPUS).filter(|&i| i != here) {
+        let mut c = CPUS[i].lock();
+        if !c.online || c.current.as_ref().is_none_or(|t| t.idle) {
+            continue;
+        }
+        let pos = c
+            .queue
+            .iter()
+            .position(|t| !t.account.throttled(now) && t.sched.lock().affinity & (1 << here) != 0);
+        if let Some(pos) = pos {
+            return Some(c.queue.swap_remove(pos));
+        }
+    }
+    None
 }
 
 /// Ends the current thread with `code`. Never returns.
@@ -703,7 +746,17 @@ fn on_timer(from_user: bool) {
 }
 
 fn on_wake(from_user: bool) {
-    this_cpu().lock().interrupts += 1;
+    let now = clock::raw_tsc();
+    {
+        let mut c = this_cpu().lock();
+        c.interrupts += 1;
+        // Another CPU queued a thread here: run it if idle, else make sure
+        // the slice timer is armed.
+        if c.current.as_ref().is_none_or(|t| t.idle) && !c.queue.is_empty() {
+            c.need_resched = true;
+        }
+        program_timer(&mut c, now);
+    }
     if from_user {
         preempt_point();
     }
@@ -726,4 +779,9 @@ pub fn online_mask() -> u64 {
         .enumerate()
         .filter(|(_, c)| c.lock().online)
         .fold(0, |m, (i, _)| m | 1 << i)
+}
+
+/// Number of CPUs registered with the scheduler.
+pub fn online_count() -> usize {
+    CPUS.iter().filter(|c| c.lock().online).count()
 }

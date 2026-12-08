@@ -20,6 +20,7 @@ mod log;
 mod object;
 mod process;
 mod sched;
+mod smp;
 mod syscalls;
 mod wait;
 mod waitset;
@@ -90,6 +91,7 @@ fn main(boot_info: u64) -> ! {
         timer.tsc_hz / 1_000_000,
         timer.lapic_hz / 1_000_000
     );
+    smp::start_others(info);
     if test_image {
         timer_check();
     }

@@ -1,0 +1,10 @@
+[package]
+name = "vros-acpi"
+description = "Minimal, safe reader for the ACPI tables VROS needs (RSDP, XSDT/RSDT, MADT)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

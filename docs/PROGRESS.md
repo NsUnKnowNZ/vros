@@ -31,7 +31,7 @@ history.
 Steps of `docs/plans/M2.md` verified so far, by `cargo xtask test` locally
 (Linux, QEMU 8.2, TCG). The suite image runs the kernel tests, then the user
 test program `suite` in place of `init`, once with 1 and once with 4 vCPUs
-(only the boot CPU is started until step 5). M1's checks keep passing on the
+M1's checks keep passing on the
 normal test image.
 
 | Step | Evidence |
@@ -39,6 +39,7 @@ normal test image.
 | 1. Test harness | `cargo xtask test` boots `vros-suite.img` on 1 and 4 vCPUs and requires `tests: kernel: … 0 failed` and `tests: user: … 0 failed` |
 | 2. Buddy allocator (orders 0–18, 16-byte frame metadata) | kernel tests `frames::*` (6) and `heap::large_allocation_returns_frames` |
 | 3. Handles and rights (generation-checked values, duplicate with fewer rights, denials ring) | kernel `handles::stale_value_rejected`; user `caps::*` (7): every refused call (bad handle, missing right, escalation, wrong type, closed handle) appears in the process's denials ring with matching call, handle and error (9 of 9) |
+| 5. SMP (MADT via the safe `vros-acpi` reader, INIT-SIPI-SIPI trampoline in `keel`, per-CPU queues, wake placement on the least loaded CPU, idle CPUs steal queued threads, wake IPIs) | `kernel: smp: 4 of 4 CPUs online` on the 4-vCPU run (checked by `cargo xtask test`); kernel `smp::threads_run_in_parallel`: one kernel thread per CPU spins until all have arrived, which only succeeds if they run at once. All other tests pass on 1 and 4 vCPUs, three runs in a row |
 | 4. Threads and scheduler on one CPU (context switch, Fair class, tickless one-shot timer, idle `HLT`, events, wait sets, timers) | kernel `sched::*`, `wait::*`, `waitset::*` (5); user `threads::create_start_exit`, `time::timer_fires_on_time`, `wait::waitset_reports_ready`, `sched::fair_share_between_equal_threads`: two spinning threads on one CPU for 300 ms got 148 and 154 ms of CPU (ratio 1.04) |
 
 Measured under TCG (not the KVM targets of the exit criterion): kernel
@@ -48,7 +49,7 @@ lateness 0.6–2.6 ms over 5 ms deadlines; boot-time 10 ms sleep 12.8–13.8 ms.
 Changed along the way: M1 exit criterion 3 counted 100 Hz periodic ticks;
 the timer is one-shot now, so that check measures a 10 ms sleep instead
 (ROADMAP.md M1, item 3). `keel`'s `unsafe` budget went from 90 to 150 lines
-(context switch, per-CPU state, and SMP start-up to come); 107 are used.
+(context switch, per-CPU state, SMP start-up); 116 are used.
 
 ### CI history
 
@@ -137,9 +138,9 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   (ARCHITECTURE.md §4.2) comes with M2/M3.
 - **Boot image** is the single `INIT` file; the boot archive with the
   supervisor, drivers and manifest comes with M4.
-- **One CPU**: the scheduler runs on the boot CPU only until M2 step 5 (SMP).
-  Page tables of exited processes are not freed yet (M2 step 6).
-- **ACPI** is not parsed yet (RSDP is passed through `BootInfo`).
+- Page tables of exited processes are not freed yet, and there is no TLB
+  shootdown yet (M2 step 6, with `vm_unmap`).
+- **ACPI**: only the MADT is read (to find CPUs).
 - `process_list` is a temporary system call, replaced by `object_inspect` in M2.
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).

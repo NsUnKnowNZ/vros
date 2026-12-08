@@ -345,6 +345,15 @@ fn suite(image: &build::Image, smp: u32) -> Result<bool> {
             format!("failed: {}", failed.join("; "))
         },
     });
+    let online = session.lines.iter().find_map(|(_, l)| {
+        let rest = l.split("kernel: smp: ").nth(1)?;
+        rest.split_once(" of ")?.0.parse::<u32>().ok()
+    });
+    checks.push(Check {
+        name: "every vCPU started",
+        ok: online == Some(smp),
+        detail: online.map_or("no smp line".into(), |n| format!("{n} of {smp} online")),
+    });
     exit_checks(&session, &mut checks);
     let passed = checks.iter().all(|c| c.ok);
     let mut report = session_report(

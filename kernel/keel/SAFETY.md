@@ -58,3 +58,8 @@ cites it.
     that stack. A context, and so its kernel stack, is dropped only after the
     switch away from it has completed (`Slots::previous`), and dropping a
     running context panics.
+12. **Low memory for CPU start-up.** `smp::prepare` takes four pages of
+    usable memory below 1 MiB, which the frame allocator never hands out, for
+    the start-up trampoline and its page tables, and writes them only through
+    the direct map. CPUs are started one at a time, so the trampoline's data
+    fields are never shared by two starting CPUs.

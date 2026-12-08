@@ -35,6 +35,7 @@ const TESTS: &[Test] = &[
     ("heap::large_allocation_returns_frames", heap_large),
     ("handles::stale_value_rejected", handles_generation),
     ("sched::threads_run_and_exit", threads_run),
+    ("smp::threads_run_in_parallel", parallel),
     ("sched::sleep_wakes_on_time", sleep_on_time),
     ("sched::ping_pong", ping_pong),
     ("wait::deadline_times_out", wait_timeout),
@@ -150,6 +151,37 @@ fn threads_run() -> Result<(), &'static str> {
     (counter.load(Ordering::SeqCst) == 36)
         .then_some(())
         .ok_or("not every thread ran exactly once")
+}
+
+/// One kernel thread per CPU, each spinning until all have arrived: only
+/// possible if they really run at the same time on different CPUs.
+fn parallel() -> Result<(), &'static str> {
+    let n = sched::online_count();
+    kprintln!("measure: kernel::cpus_online {n}");
+    let arrived = Arc::new(AtomicU64::new(0));
+    let all_met = Arc::new(AtomicU64::new(0));
+    let mut threads = Vec::new();
+    for _ in 0..n {
+        let (a, m) = (arrived.clone(), all_met.clone());
+        let t = sched::spawn_kernel("ktest-parallel", move || {
+            a.fetch_add(1, Ordering::SeqCst);
+            let give_up = clock::raw_tsc() + sched::ns_to_tsc(2_000_000_000);
+            while a.load(Ordering::SeqCst) < n as u64 && clock::raw_tsc() < give_up {
+                core::hint::spin_loop();
+            }
+            if a.load(Ordering::SeqCst) == n as u64 {
+                m.fetch_add(1, Ordering::SeqCst);
+            }
+        })
+        .map_err(|_| "out of memory")?;
+        threads.push(t);
+    }
+    for t in &threads {
+        wait_dead(t)?;
+    }
+    (all_met.load(Ordering::SeqCst) == n as u64)
+        .then_some(())
+        .ok_or("the threads did not all run at the same time")
 }
 
 fn sleep_on_time() -> Result<(), &'static str> {
