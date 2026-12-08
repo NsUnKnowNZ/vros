@@ -2,7 +2,6 @@
 //! limits and collect statistics (ARCHITECTURE.md §7.1).
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use vros_abi::Error;
 use vros_keel::sync::SpinLock;
@@ -58,6 +57,9 @@ pub struct Account {
     /// Parent account (`None` only for the root).
     pub parent: Option<Arc<Account>>,
     limits: SpinLock<Limits>,
+    /// `limits.cpu_budget_ns`, readable without the lock: accounts without
+    /// a quota skip the quota bookkeeping on every switch.
+    budget_ns: AtomicU64,
     quota: SpinLock<Quota>,
     /// CPU time of the subtree's threads, ns.
     pub cpu_ns: AtomicU64,
@@ -91,6 +93,7 @@ impl Account {
             name: padded,
             parent,
             limits: SpinLock::new(NO_LIMITS),
+            budget_ns: AtomicU64::new(NO_LIMITS.cpu_budget_ns),
             quota: SpinLock::new(Quota {
                 period_start: 0,
                 used_tsc: 0,
@@ -111,7 +114,10 @@ impl Account {
 
     /// Replaces the limits (checked with [`valid`]).
     pub fn set_limits(&self, limits: Limits) {
-        *self.limits.lock() = limits;
+        let mut l = self.limits.lock();
+        *l = limits;
+        self.budget_ns
+            .store(limits.cpu_budget_ns, Ordering::Relaxed);
     }
 
     /// This account and its ancestors, nearest first.
@@ -157,6 +163,9 @@ impl Account {
         let tsc = crate::sched::ns_to_tsc(ns);
         for a in self.chain() {
             a.cpu_ns.fetch_add(ns, Ordering::Relaxed);
+            if a.budget_ns.load(Ordering::Relaxed) == 0 {
+                continue;
+            }
             let limits = *a.limits.lock();
             let mut q = a.quota.lock();
             a.roll_period(&mut q, &limits, now);
@@ -186,6 +195,9 @@ impl Account {
     /// Quota state of this account alone: `(budget, period, used, start)` in
     /// TSC ticks, if it has a quota.
     fn quota_state(&self, now: u64) -> Option<(u64, u64, u64, u64)> {
+        if self.budget_ns.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
         let limits = *self.limits.lock();
         if limits.cpu_budget_ns == 0 {
             return None;
@@ -256,12 +268,11 @@ impl Account {
     /// Adds `n` to a count here and in every ancestor, unless that would
     /// pass one of their limits (then nothing changes).
     pub fn try_add(&self, kind: Count, n: u64) -> Result<(), Error> {
-        let chain: Vec<&Account> = self.chain().collect();
-        for (i, a) in chain.iter().enumerate() {
+        for (i, a) in self.chain().enumerate() {
             let limit = a.limit(kind);
             let after = a.counter(kind).fetch_add(n, Ordering::AcqRel) + n;
             if limit != 0 && after > limit {
-                for b in &chain[..=i] {
+                for b in self.chain().take(i + 1) {
                     b.counter(kind).fetch_sub(n, Ordering::AcqRel);
                 }
                 return Err(Error::LimitReached);
@@ -288,12 +299,11 @@ impl Account {
     /// limit (ARCHITECTURE.md §4.4). Fails without reserving anything if any
     /// limit would be exceeded.
     pub fn commit(&self, bytes: u64) -> Result<(), Error> {
-        let chain: Vec<&Account> = self.chain().collect();
-        for (i, a) in chain.iter().enumerate() {
+        for (i, a) in self.chain().enumerate() {
             let limit = a.limits.lock().memory_commit;
             let after = a.committed.fetch_add(bytes, Ordering::AcqRel) + bytes;
             if limit != 0 && after > limit {
-                for b in &chain[..=i] {
+                for b in self.chain().take(i + 1) {
                     b.committed.fetch_sub(bytes, Ordering::AcqRel);
                 }
                 return Err(Error::OutOfMemory);

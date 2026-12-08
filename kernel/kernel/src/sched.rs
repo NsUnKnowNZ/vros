@@ -213,12 +213,12 @@ fn this_cpu() -> &'static SpinLock<Cpu> {
 }
 
 pub fn tsc_to_ns(tsc: u64) -> u64 {
-    (u128::from(tsc) * 1_000_000_000 / u128::from(clock::tsc_hz().max(1))) as u64
+    clock::interval_ns(tsc)
 }
 
 /// Converts nanoseconds to TSC ticks.
 pub fn ns_to_tsc(ns: u64) -> u64 {
-    (u128::from(ns) * u128::from(clock::tsc_hz()) / 1_000_000_000) as u64
+    clock::interval_ticks(ns)
 }
 
 /// The thread running on this CPU.

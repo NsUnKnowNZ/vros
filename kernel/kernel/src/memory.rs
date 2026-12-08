@@ -356,6 +356,11 @@ impl Vm {
         if buf.is_empty() {
             return Ok(()); // nothing to copy, whatever the address
         }
+        // Usually every page is present: copy at once, and fault pages in
+        // only if that fails (one page-table walk instead of two).
+        if self.space.read(addr, buf).is_ok() {
+            return Ok(());
+        }
         self.ensure(addr, buf.len(), false)?;
         self.space.read(addr, buf).map_err(|_| Error::BadAddress)
     }
@@ -364,6 +369,9 @@ impl Vm {
     pub fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), Error> {
         if data.is_empty() {
             return Ok(()); // nothing to copy, whatever the address
+        }
+        if self.space.write(addr, data).is_ok() {
+            return Ok(());
         }
         self.ensure(addr, data.len(), true)?;
         self.space.write(addr, data).map_err(|_| Error::BadAddress)
