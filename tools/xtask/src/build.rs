@@ -366,6 +366,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let disk = image::disk(&files)?;
 
     let out_dir = root().join("build");
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("cannot create build/: {e}"))?;
     // The individual files too, so CI can compare them across build machines
     // (not for the suite image, whose INIT is the test program).
     if matches!(kind, Kind::Normal | Kind::Test | Kind::Idle) {
