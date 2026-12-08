@@ -7,9 +7,9 @@
 
 pub use vros_abi::nr;
 pub use vros_abi::{
-    AccountLimits, AccountStats, Denial, Error, ProcessRecord, ProvenanceRecord, REASON_MAX,
-    SPAWN_HANDLES_MAX, SpawnArgs, SystemStats, WaitResult, cause, object_type, perm, rights,
-    signal, startup, state, topic,
+    AccountLimits, AccountStats, Denial, Error, MESSAGE_BYTES_MAX, MESSAGE_HANDLES_MAX,
+    MessageArgs, ProcessRecord, ProvenanceRecord, REASON_MAX, SPAWN_HANDLES_MAX, SpawnArgs,
+    SystemStats, WaitResult, cause, object_type, perm, rights, signal, startup, state, topic,
 };
 
 pub mod sys;

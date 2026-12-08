@@ -51,7 +51,9 @@ pub mod nr {
     /// [`WaitResult`](super::WaitResult)s.
     pub const WAITSET_WAIT: usize = 25;
 
-    /// `futex_wait(addr, expected, deadline_ns)`: sleep while `*addr == expected`.
+    /// `futex_wait(addr, expected, deadline_ns)`: sleep while the `u32` at
+    /// `addr` equals `expected`, until woken or the deadline (0 = none).
+    /// Returns 0 when woken or when the value differed (callers re-check).
     pub const FUTEX_WAIT: usize = 30;
     /// `futex_wake(addr, count) -> woken`.
     pub const FUTEX_WAKE: usize = 31;
@@ -90,11 +92,16 @@ pub mod nr {
 
     /// `channel_create(out) -> 0`: writes two endpoint handles (`u32` each) to `out`.
     pub const CHANNEL_CREATE: usize = 60;
-    /// `channel_send(h, msg)`: `msg` points to a [`MessageArgs`](super::MessageArgs).
+    /// `channel_send(h, msg, len)`: `msg` points to a
+    /// [`MessageArgs`](super::MessageArgs); the handles listed move to the
+    /// receiver. `ShouldWait` if the peer's queue is full.
     pub const CHANNEL_SEND: usize = 61;
-    /// `channel_recv(h, msg) -> bytes`: fills the buffers `msg` describes.
+    /// `channel_recv(h, msg, len, deadline_ns) -> bytes`: waits for a
+    /// message (deadline 0 = none; a past deadline polls) and fills the
+    /// buffers and the output fields of `msg`.
     pub const CHANNEL_RECV: usize = 62;
-    /// `channel_call(h, msg, deadline_ns) -> bytes`: send, then wait for the reply.
+    /// `channel_call(h, msg, len, deadline_ns) -> bytes`: sends a request
+    /// and waits for its reply, which fills `msg` like `channel_recv`.
     pub const CHANNEL_CALL: usize = 63;
     /// `event_create() -> h`.
     pub const EVENT_CREATE: usize = 64;
@@ -834,5 +841,82 @@ impl SpawnArgs {
             *slot = (g.u32(), g.u32());
         }
         a
+    }
+}
+
+/// Largest message: bytes.
+pub const MESSAGE_BYTES_MAX: usize = 65536;
+/// Largest message: handles.
+pub const MESSAGE_HANDLES_MAX: usize = 64;
+
+/// Arguments of `channel_send`, `channel_recv` and `channel_call`, read
+/// from user memory; the output fields are written back by `channel_recv`
+/// and `channel_call`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MessageArgs {
+    /// Byte buffer.
+    pub bytes: u64,
+    /// Bytes to send.
+    pub bytes_len: u32,
+    /// Room for received bytes.
+    pub bytes_cap: u32,
+    /// Handle buffer (`u32` values).
+    pub handles: u64,
+    /// Handles to send.
+    pub handles_len: u32,
+    /// Room for received handles.
+    pub handles_cap: u32,
+    /// Sending: the `call_id` of the call this message answers (0: none).
+    pub reply_to: u64,
+    /// Out: non-zero if the message is a call; reply with this as `reply_to`.
+    pub call_id: u64,
+    /// Out: process id of the sender (stamped by the kernel).
+    pub sender_pid: u64,
+    /// Out: account id of the sender (stamped by the kernel).
+    pub sender_account: u64,
+    /// Out: bytes in the message (also on `BufferTooSmall`).
+    pub actual_bytes: u32,
+    /// Out: handles in the message (also on `BufferTooSmall`).
+    pub actual_handles: u32,
+}
+
+impl MessageArgs {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 72;
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        Put { out, at: 0 }
+            .u64(self.bytes)
+            .u32(self.bytes_len)
+            .u32(self.bytes_cap)
+            .u64(self.handles)
+            .u32(self.handles_len)
+            .u32(self.handles_cap)
+            .u64(self.reply_to)
+            .u64(self.call_id)
+            .u64(self.sender_pid)
+            .u64(self.sender_account)
+            .u32(self.actual_bytes)
+            .u32(self.actual_handles);
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        let mut g = Get { bytes, at: 0 };
+        Self {
+            bytes: g.u64(),
+            bytes_len: g.u32(),
+            bytes_cap: g.u32(),
+            handles: g.u64(),
+            handles_len: g.u32(),
+            handles_cap: g.u32(),
+            reply_to: g.u64(),
+            call_id: g.u64(),
+            sender_pid: g.u64(),
+            sender_account: g.u64(),
+            actual_bytes: g.u32(),
+            actual_handles: g.u32(),
+        }
     }
 }

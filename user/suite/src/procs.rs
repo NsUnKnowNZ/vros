@@ -11,7 +11,7 @@ use vros_rt::{
 };
 
 /// Child roles (low byte of the spawn argument; the rest is a parameter).
-mod role {
+pub mod role {
     /// Exit at once with the parameter as the exit code.
     pub const EXIT: u64 = 1;
     /// Start `parameter` spinning threads, then sleep until killed.
@@ -21,6 +21,8 @@ mod role {
     /// Commit 1 MiB objects until refused, checking the refusal comes at
     /// exactly the allocation that crosses the account's limit.
     pub const COMMIT: u64 = 4;
+    /// Answer channel calls on the first passed handle (`ipc::server_main`).
+    pub const IPC_SERVER: u64 = 5;
 }
 
 const MIB: u64 = 1 << 20;
@@ -70,6 +72,7 @@ pub fn child_main(arg: u64) -> i32 {
             }
         }
         role::COMMIT => commit_child(parameter),
+        role::IPC_SERVER => crate::ipc::server_main(),
         _ => 99,
     }
 }
@@ -154,14 +157,24 @@ fn spawn_args(account: Handle, role: u64, parameter: u64, reason: &str) -> Spawn
 }
 
 fn spawn(account: Handle, role: u64, parameter: u64) -> Result<Handle, &'static str> {
-    ok_or(
-        sys::process_spawn(&spawn_args(account, role, parameter, "suite test")),
-        "process_spawn failed",
-    )
+    spawn_with(account, role, parameter, &[])
+}
+
+/// Spawns a child passing `handles` (value, rights) to it.
+pub fn spawn_with(
+    account: Handle,
+    role: u64,
+    parameter: u64,
+    handles: &[(Handle, u32)],
+) -> Result<Handle, &'static str> {
+    let mut args = spawn_args(account, role, parameter, "suite test");
+    args.handles[..handles.len()].copy_from_slice(handles);
+    args.handle_count = handles.len() as u32;
+    ok_or(sys::process_spawn(&args), "process_spawn failed")
 }
 
 /// Waits for a process to end; returns its exit code.
-fn wait_exit(p: Handle, ms: u64) -> Result<i64, &'static str> {
+pub fn wait_exit(p: Handle, ms: u64) -> Result<i64, &'static str> {
     ok_or(
         sys::object_wait_one(p, signal::TERMINATED, ms_from_now(ms)),
         "process did not end in time",
@@ -173,7 +186,7 @@ fn wait_exit(p: Handle, ms: u64) -> Result<i64, &'static str> {
     Ok(r.exit_code)
 }
 
-fn new_account(
+pub fn new_account(
     name: &str,
     limits: impl FnOnce(&mut AccountLimits),
 ) -> Result<Handle, &'static str> {

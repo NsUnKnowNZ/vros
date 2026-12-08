@@ -14,7 +14,9 @@
 extern crate alloc;
 
 mod account;
+mod channel;
 mod console;
+mod futex;
 mod ktest;
 mod log;
 mod memory;

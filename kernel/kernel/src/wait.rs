@@ -56,6 +56,16 @@ impl Signals {
 
     /// Sets `bits` and wakes every waiter interested in any of them.
     pub fn set(&self, bits: u32) {
+        self.set_with(bits, false);
+    }
+
+    /// Like [`Signals::set`], but a thread woken by it runs next on this CPU
+    /// (synchronous IPC: the setter is about to wait for that thread).
+    pub fn set_handoff(&self, bits: u32) {
+        self.set_with(bits, true);
+    }
+
+    fn set_with(&self, bits: u32, handoff: bool) {
         let woken: Vec<Waiter> = {
             let mut waiters = self.waiters.lock();
             let now = self.bits.fetch_or(bits, Ordering::AcqRel) | bits;
@@ -70,7 +80,11 @@ impl Signals {
         for w in woken {
             match w {
                 Waiter::Thread { thread, .. } => {
-                    sched::wake(&thread);
+                    if handoff {
+                        sched::wake_handoff(&thread);
+                    } else {
+                        sched::wake(&thread);
+                    }
                 }
                 Waiter::Set { set, key, mask } => {
                     if let Some(set) = set.upgrade() {

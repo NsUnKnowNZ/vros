@@ -353,14 +353,31 @@ impl Vm {
 
     /// Copies from user memory (this space must be active on this CPU).
     pub fn read(&mut self, addr: u64, buf: &mut [u8]) -> Result<(), Error> {
+        if buf.is_empty() {
+            return Ok(()); // nothing to copy, whatever the address
+        }
         self.ensure(addr, buf.len(), false)?;
         self.space.read(addr, buf).map_err(|_| Error::BadAddress)
     }
 
     /// Copies to user memory (this space must be active on this CPU).
     pub fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), Error> {
+        if data.is_empty() {
+            return Ok(()); // nothing to copy, whatever the address
+        }
         self.ensure(addr, data.len(), true)?;
         self.space.write(addr, data).map_err(|_| Error::BadAddress)
+    }
+
+    /// The memory object and offset behind user address `addr` (futexes
+    /// are named by these, so they work across processes sharing memory).
+    pub fn futex_key(&self, addr: u64) -> Result<(usize, u64), Error> {
+        let a = self
+            .areas
+            .iter()
+            .find(|a| a.start <= addr && addr < a.end())
+            .ok_or(Error::BadAddress)?;
+        Ok((Arc::as_ptr(&a.mo) as usize, a.offset + (addr - a.start)))
     }
 
     /// Removes every mapping (process exit).

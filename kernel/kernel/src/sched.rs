@@ -61,9 +61,11 @@ pub struct Thread {
     start: SpinLock<Option<Start>>,
     /// Owning process (`None` for kernel threads).
     pub process: Option<Arc<Process>>,
-    /// Account billed for this thread's CPU time (changes when its process
-    /// moves to another account).
+    /// The thread's own account (changes when its process moves).
     account: SpinLock<Arc<Account>>,
+    /// While serving a `channel_call`: the caller's account, billed for this
+    /// thread's CPU time and bound by its quota (ARCHITECTURE.md §6.3).
+    donated: SpinLock<Option<Arc<Account>>>,
     /// CPU time used, in nanoseconds.
     pub cpu_ns: AtomicU64,
     started: AtomicBool,
@@ -88,9 +90,36 @@ impl Thread {
         self.sched.lock().affinity = mask;
     }
 
-    /// The account billed for this thread.
+    /// The account billed for this thread now: the caller's while it serves
+    /// a call, else its own.
     pub fn account(&self) -> Arc<Account> {
+        if let Some(a) = self.donated.lock().as_ref() {
+            return a.clone();
+        }
         self.account.lock().clone()
+    }
+
+    /// Bills the running thread to `caller` from now on (it started serving
+    /// a call); its time so far goes to the account it was billed to.
+    pub fn take_donation(&self, caller: Arc<Account>) {
+        self.rebill(Some(caller));
+    }
+
+    /// Stops billing the running thread to a caller (it replied).
+    pub fn end_donation(&self) {
+        self.rebill(None);
+    }
+
+    fn rebill(&self, to: Option<Arc<Account>>) {
+        let c = this_cpu().lock();
+        if c.current
+            .as_ref()
+            .is_some_and(|t| core::ptr::eq(&**t, self))
+        {
+            charge(self, clock::raw_tsc());
+        }
+        *self.donated.lock() = to;
+        drop(c);
     }
 
     /// Bills the thread to `to` from now on (with that account's weight and
@@ -146,6 +175,9 @@ struct Cpu {
     queue: Vec<Arc<Thread>>,
     zombie: Option<Arc<Thread>>,
     need_resched: bool,
+    /// A thread woken by a synchronous hand-off (`channel_call` and its
+    /// reply): it runs at this CPU's next switch, ahead of the queue order.
+    next: Option<Arc<Thread>>,
     slice_end: u64,
     timers: Vec<TimerEntry>,
     /// Interrupts (timer and wake IPIs) taken, for the wake-up statistics.
@@ -162,6 +194,7 @@ impl Cpu {
             queue: Vec::new(),
             zombie: None,
             need_resched: false,
+            next: None,
             slice_end: 0,
             timers: Vec::new(),
             interrupts: 0,
@@ -232,6 +265,7 @@ pub fn create(
         started: AtomicBool::new(false),
         process,
         account: SpinLock::new(account),
+        donated: SpinLock::new(None),
         cpu_ns: AtomicU64::new(0),
         timed_out: AtomicBool::new(false),
         exit_code: AtomicI64::new(0),
@@ -293,6 +327,7 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         started: AtomicBool::new(true),
         process: None,
         account: SpinLock::new(account.clone()),
+        donated: SpinLock::new(None),
         cpu_ns: AtomicU64::new(0),
         timed_out: AtomicBool::new(false),
         exit_code: AtomicI64::new(0),
@@ -316,6 +351,7 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         started: AtomicBool::new(true),
         process: None,
         account: SpinLock::new(account),
+        donated: SpinLock::new(None),
         cpu_ns: AtomicU64::new(0),
         timed_out: AtomicBool::new(false),
         exit_code: AtomicI64::new(0),
@@ -425,6 +461,16 @@ fn pick(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
     Some(c.queue.swap_remove(best.0))
 }
 
+/// The hand-off thread, if it is still queued here and may run.
+fn take_handoff(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
+    let n = c.next.take()?;
+    if n.account().throttled(now) {
+        return None;
+    }
+    let i = c.queue.iter().position(|t| Arc::ptr_eq(t, &n))?;
+    Some(c.queue.swap_remove(i))
+}
+
 /// Programs this CPU's timer for the next thing that needs it, or turns it
 /// off: the end of the running thread's slice if others wait, the moment its
 /// account's quota runs out, the end of a throttled account's period, or the
@@ -501,7 +547,8 @@ pub fn schedule() {
                 migrate = Some(prev.clone());
             }
         }
-        let next = pick(&mut c, now)
+        let next = take_handoff(&mut c, now)
+            .or_else(|| pick(&mut c, now))
             .or_else(|| c.idle.clone())
             .expect("no idle thread");
         next.state.store(RUNNING, Ordering::Release);
@@ -593,8 +640,24 @@ pub fn prepare_to_block() {
     current().state.store(BLOCKING, Ordering::Release);
 }
 
+/// Undoes [`prepare_to_block`] when the caller decides not to sleep.
+pub fn cancel_block() {
+    current().state.store(RUNNING, Ordering::Release);
+}
+
 /// Makes `t` runnable if it is asleep. Returns whether it was woken.
 pub fn wake(t: &Arc<Thread>) -> bool {
+    wake_with(t, false)
+}
+
+/// Like [`wake`], but `t` runs on this CPU at its next switch (when the
+/// caller is about to block, or finishes what it is doing): the direct
+/// switch that makes synchronous IPC cheap.
+pub fn wake_handoff(t: &Arc<Thread>) -> bool {
+    wake_with(t, true)
+}
+
+fn wake_with(t: &Arc<Thread>, handoff: bool) -> bool {
     loop {
         match t.state.load(Ordering::Acquire) {
             BLOCKING => {
@@ -611,7 +674,7 @@ pub fn wake(t: &Arc<Thread>) -> bool {
                     .is_ok()
                 {
                     t.account().count_wakeup();
-                    enqueue(t);
+                    enqueue_on(t, handoff);
                     return true;
                 }
             }
@@ -629,12 +692,20 @@ fn load(c: &Cpu) -> usize {
 /// one is free, else the least loaded CPU its affinity allows (the last one
 /// on a tie, for its warm caches).
 fn enqueue(t: &Arc<Thread>) {
+    enqueue_on(t, false);
+}
+
+/// Queues `t`; with `handoff`, on this CPU (if its affinity allows) as the
+/// thread to run at this CPU's next switch.
+fn enqueue_on(t: &Arc<Thread>, handoff: bool) {
     let (last, affinity) = {
         let s = t.sched.lock();
         (s.last_cpu, s.affinity)
     };
-    let mut best: Option<(usize, usize)> = None; // (load, cpu)
-    for i in (0..MAX_CPUS).filter(|&i| affinity & (1 << i) != 0) {
+    let here = cpu::index();
+    let handoff = handoff && affinity & (1 << here) != 0;
+    let mut best: Option<(usize, usize)> = if handoff { Some((0, here)) } else { None };
+    for i in (0..MAX_CPUS).filter(|&i| affinity & (1 << i) != 0 && !handoff) {
         let c = CPUS[i].lock();
         if !c.online {
             continue;
@@ -652,7 +723,6 @@ fn enqueue(t: &Arc<Thread>) {
         }
     }
     let target = best.map_or(last, |(_, i)| i);
-    let here = cpu::index();
     let now = clock::raw_tsc();
     let (kick, apic) = {
         let mut c = CPUS[target].lock();
@@ -676,6 +746,9 @@ fn enqueue(t: &Arc<Thread>) {
         }
         let was_empty = c.queue.is_empty();
         c.queue.push(t.clone());
+        if handoff {
+            c.next = Some(t.clone());
+        }
         let idle = c.current.as_ref().is_none_or(|cur| cur.idle);
         if idle {
             c.need_resched = true;

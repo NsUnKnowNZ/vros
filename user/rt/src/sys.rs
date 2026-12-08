@@ -2,8 +2,8 @@
 //! are plain `u32` values; deadlines are `clock_ns` values, 0 for none.
 
 use super::{
-    AccountLimits, AccountStats, Denial, Error, ProcessRecord, ProvenanceRecord, SpawnArgs,
-    SystemStats, WaitResult, call, nr, topic,
+    AccountLimits, AccountStats, Denial, Error, MessageArgs, ProcessRecord, ProvenanceRecord,
+    SpawnArgs, SystemStats, WaitResult, call, nr, topic,
 };
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -431,4 +431,163 @@ pub fn denials(process: Handle) -> Result<Denials, Error> {
         *slot = Denial::decode(bytes);
     }
     Ok(d)
+}
+
+/// Creates a channel; returns its two endpoints.
+pub fn channel_create() -> Result<(Handle, Handle), Error> {
+    let mut out = [0u8; 8];
+    call(nr::CHANNEL_CREATE, [out.as_mut_ptr() as usize, 0, 0, 0, 0])?;
+    Ok((
+        u32::from_le_bytes([out[0], out[1], out[2], out[3]]),
+        u32::from_le_bytes([out[4], out[5], out[6], out[7]]),
+    ))
+}
+
+/// What arrived with a received message.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Received {
+    /// Bytes written to the buffer.
+    pub bytes: usize,
+    /// Handles written to the handle buffer.
+    pub handles: usize,
+    /// Non-zero for a call: answer with [`channel_reply`].
+    pub call_id: u64,
+    /// Sender's process id (stamped by the kernel).
+    pub sender_pid: u64,
+    /// Sender's account id (stamped by the kernel).
+    pub sender_account: u64,
+}
+
+fn message_call(
+    number: usize,
+    channel: Handle,
+    args: &mut MessageArgs,
+    deadline: u64,
+) -> Result<Received, Error> {
+    let mut b = [0u8; MessageArgs::SIZE];
+    args.encode(&mut b);
+    let r = call(
+        number,
+        [
+            channel as usize,
+            b.as_mut_ptr() as usize,
+            b.len(),
+            deadline as usize,
+            0,
+        ],
+    );
+    *args = MessageArgs::decode(&b);
+    r?;
+    Ok(Received {
+        bytes: args.actual_bytes as usize,
+        handles: args.actual_handles as usize,
+        call_id: args.call_id,
+        sender_pid: args.sender_pid,
+        sender_account: args.sender_account,
+    })
+}
+
+fn send_args(data: &[u8], handles: &[Handle], reply_to: u64) -> MessageArgs {
+    MessageArgs {
+        bytes: data.as_ptr() as u64,
+        bytes_len: data.len() as u32,
+        handles: handles.as_ptr() as u64,
+        handles_len: handles.len() as u32,
+        reply_to,
+        ..MessageArgs::default()
+    }
+}
+
+/// Sends `data` and moves `handles` (each needs `TRANSFER`) to the peer.
+pub fn channel_send(channel: Handle, data: &[u8], handles: &[Handle]) -> Result<(), Error> {
+    message_call(
+        nr::CHANNEL_SEND,
+        channel,
+        &mut send_args(data, handles, 0),
+        0,
+    )
+    .map(|_| ())
+}
+
+/// Answers call `call_id` received on `channel`.
+pub fn channel_reply(
+    channel: Handle,
+    call_id: u64,
+    data: &[u8],
+    handles: &[Handle],
+) -> Result<(), Error> {
+    message_call(
+        nr::CHANNEL_SEND,
+        channel,
+        &mut send_args(data, handles, call_id),
+        0,
+    )
+    .map(|_| ())
+}
+
+/// Waits for a message (deadline 0 = none; a past deadline polls).
+pub fn channel_recv(
+    channel: Handle,
+    buf: &mut [u8],
+    handles: &mut [Handle],
+    deadline: u64,
+) -> Result<Received, Error> {
+    let mut args = MessageArgs {
+        bytes: buf.as_mut_ptr() as u64,
+        bytes_cap: buf.len() as u32,
+        handles: handles.as_mut_ptr() as u64,
+        handles_cap: handles.len() as u32,
+        ..MessageArgs::default()
+    };
+    message_call(nr::CHANNEL_RECV, channel, &mut args, deadline)
+}
+
+/// Sends `buf[..len]` and `handles[..count]` as a call and waits for the
+/// reply, which the kernel writes back into `buf` and `handles` (the
+/// request is copied out first, so one buffer serves both).
+pub fn channel_call(
+    channel: Handle,
+    buf: &mut [u8],
+    len: usize,
+    handles: &mut [Handle],
+    count: usize,
+    deadline: u64,
+) -> Result<Received, Error> {
+    if len > buf.len() || count > handles.len() {
+        return Err(Error::InvalidArgument);
+    }
+    let mut args = MessageArgs {
+        bytes: buf.as_mut_ptr() as u64,
+        bytes_len: len as u32,
+        bytes_cap: buf.len() as u32,
+        handles: handles.as_mut_ptr() as u64,
+        handles_len: count as u32,
+        handles_cap: handles.len() as u32,
+        ..MessageArgs::default()
+    };
+    message_call(nr::CHANNEL_CALL, channel, &mut args, deadline)
+}
+
+/// Sleeps while the `u32` at `word` equals `expected` (deadline 0 = none).
+pub fn futex_wait(
+    word: &core::sync::atomic::AtomicU32,
+    expected: u32,
+    deadline: u64,
+) -> Result<(), Error> {
+    call(
+        nr::FUTEX_WAIT,
+        [
+            word.as_ptr() as usize,
+            expected as usize,
+            deadline as usize,
+            0,
+            0,
+        ],
+    )
+    .map(|_| ())
+}
+
+/// Wakes up to `count` threads sleeping on `word`; returns how many woke.
+pub fn futex_wake(word: &core::sync::atomic::AtomicU32, count: usize) -> Result<usize, Error> {
+    call(nr::FUTEX_WAKE, [word.as_ptr() as usize, count, 0, 0, 0])
 }

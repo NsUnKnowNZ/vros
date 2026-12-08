@@ -6,6 +6,7 @@
 //! is recorded"). Calls refused because a limit was hit are recorded too.
 
 use crate::account::{self, Account};
+use crate::channel::{Endpoint, Message, RecvError};
 use crate::kprintln;
 use crate::log::{self, Source};
 use crate::memory::MemoryObject;
@@ -16,8 +17,9 @@ use crate::waitset::WaitSet;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use vros_abi::{
-    AccountLimits, AccountStats, Denial, Error, ProcessRecord, ProvenanceRecord, REASON_MAX,
-    SPAWN_HANDLES_MAX, SpawnArgs, SystemStats, WaitResult, cause, nr, perm, rights, signal, topic,
+    AccountLimits, AccountStats, Denial, Error, MESSAGE_BYTES_MAX, MESSAGE_HANDLES_MAX,
+    MessageArgs, ProcessRecord, ProvenanceRecord, REASON_MAX, SPAWN_HANDLES_MAX, SpawnArgs,
+    SystemStats, WaitResult, cause, nr, perm, rights, signal, topic,
 };
 use vros_keel::syscall::Call;
 use vros_keel::user::Perms;
@@ -117,6 +119,7 @@ typed_get! {
     process => Process(Process),
     account => Account(Account),
     memory => Memory(MemoryObject),
+    channel => Channel(Endpoint),
     thread => Thread(Thread),
     event => Event(Event),
     waitset => WaitSet(WaitSet),
@@ -187,6 +190,15 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::VM_UNMAP => vm_unmap(&cx, a0, a1),
         nr::VM_PROTECT => vm_protect(&cx, a0, a1, a2),
         nr::ACCOUNT_CREATE => account_create(&cx, a0, a1, a2),
+        nr::CHANNEL_CREATE => channel_create(&cx, a0),
+        nr::CHANNEL_SEND => channel_send(&cx, a0, a1, a2),
+        nr::CHANNEL_RECV => channel_recv(&cx, a0, a1, a2, a3),
+        nr::CHANNEL_CALL => channel_call(&cx, a0, a1, a2, a3),
+        nr::FUTEX_WAIT => {
+            let expected = u32::try_from(a1).map_err(|_| Error::InvalidArgument)?;
+            crate::futex::wait(&cx.process, a0, expected, deadline(a2)).map(|()| 0)
+        }
+        nr::FUTEX_WAKE => crate::futex::wake(&cx.process, a0, a1 as usize),
         nr::ACCOUNT_SET_LIMITS => account_set_limits(&cx, a0, a1, a2),
         nr::ACCOUNT_MOVE => {
             let target = cx.account(a0, rights::MANAGE)?;
@@ -587,4 +599,165 @@ fn vm_protect(cx: &Cx, addr: u64, len: u64, bits: u64) -> Result<usize, Error> {
     // Other CPUs may still hold the old permissions until they flush.
     vros_keel::tlb::wait(generation);
     Ok(0)
+}
+
+fn channel_create(cx: &Cx, out: u64) -> Result<usize, Error> {
+    let (a, b) = Endpoint::pair();
+    let ha = cx.add(Object::Channel(a))? as u32;
+    let hb = match cx.add(Object::Channel(b)) {
+        Ok(h) => h as u32,
+        Err(e) => {
+            drop(cx.process.take_handle(ha));
+            return Err(e);
+        }
+    };
+    let mut bytes = [0u8; 8];
+    bytes[..4].copy_from_slice(&ha.to_le_bytes());
+    bytes[4..].copy_from_slice(&hb.to_le_bytes());
+    if let Err(e) = cx.process.vm().write(out, &bytes) {
+        drop((cx.process.take_handle(ha), cx.process.take_handle(hb)));
+        return Err(e);
+    }
+    Ok(0)
+}
+
+/// Builds the message `args` describes: copies its bytes and moves its
+/// handles out of the caller's table (they are consumed even if sending
+/// then fails). Each handle needs `TRANSFER`; neither end of `through`'s
+/// channel may be sent through it.
+fn build_message(cx: &Cx, through: &Endpoint, args: &MessageArgs) -> Result<Message, Error> {
+    let len = args.bytes_len as usize;
+    let count = args.handles_len as usize;
+    if len > MESSAGE_BYTES_MAX || count > MESSAGE_HANDLES_MAX {
+        return Err(Error::InvalidArgument);
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| Error::OutOfMemory)?;
+    bytes.resize(len, 0);
+    cx.process.vm().read(args.bytes, &mut bytes)?;
+    let mut raw = [0u8; 4 * MESSAGE_HANDLES_MAX];
+    cx.process.vm().read(args.handles, &mut raw[..4 * count])?;
+    let values: Vec<u32> = raw[..4 * count]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
+        .collect();
+    for (i, &v) in values.iter().enumerate() {
+        let h = cx.get(u64::from(v), rights::TRANSFER)?;
+        let loops = matches!(&h.object, Object::Channel(e) if e.same_channel(through));
+        if loops || values[..i].contains(&v) {
+            return Err(Error::InvalidArgument);
+        }
+    }
+    let handles: Vec<Handle> = values
+        .iter()
+        .filter_map(|&v| cx.process.take_handle(v))
+        .collect();
+    Message::new(bytes, handles, cx.process.pid, cx.process.account())
+}
+
+fn read_message_args(cx: &Cx, ptr: u64, len: u64) -> Result<MessageArgs, Error> {
+    read_record::<{ MessageArgs::SIZE }>(cx, ptr, len).map(|b| MessageArgs::decode(&b))
+}
+
+fn write_message_args(cx: &Cx, ptr: u64, args: &MessageArgs) -> Result<(), Error> {
+    let mut b = [0u8; MessageArgs::SIZE];
+    args.encode(&mut b);
+    cx.process.vm().write(ptr, &b)
+}
+
+fn channel_send(cx: &Cx, h: u64, ptr: u64, len: u64) -> Result<usize, Error> {
+    let ep = cx.channel(h, rights::WRITE)?;
+    let args = read_message_args(cx, ptr, len)?;
+    let msg = build_message(cx, &ep, &args)?;
+    if args.reply_to != 0 {
+        // Answering a call ends the billing to its caller.
+        cx.thread.end_donation();
+        ep.reply(args.reply_to, msg)?;
+    } else {
+        ep.send(msg, false)?;
+    }
+    Ok(0)
+}
+
+/// Hands a received message to the caller: bytes and handle values into
+/// the buffers, kernel-stamped sender ids into the output fields. A call
+/// bills this thread to the caller until it replies.
+fn deliver(cx: &Cx, ptr: u64, mut args: MessageArgs, msg: Message) -> Result<usize, Error> {
+    args.call_id = msg.call_id;
+    args.sender_pid = msg.sender_pid;
+    args.sender_account = msg.sender_account.id;
+    args.actual_bytes = msg.bytes.len() as u32;
+    args.actual_handles = msg.handles.len() as u32;
+    cx.process.vm().write(args.bytes, &msg.bytes)?;
+    let mut values = [0u8; 4 * MESSAGE_HANDLES_MAX];
+    let mut placed = 0;
+    let mut result = Ok(());
+    for h in &msg.handles {
+        match cx.process.add_handle(h.object.clone(), h.rights) {
+            Ok(v) => {
+                values[4 * placed..4 * placed + 4].copy_from_slice(&v.to_le_bytes());
+                placed += 1;
+            }
+            Err(e) => {
+                // The rest are closed; the receiver hit its handle limit.
+                result = Err(e);
+                break;
+            }
+        }
+    }
+    args.actual_handles = placed as u32;
+    cx.process.vm().write(args.handles, &values[..4 * placed])?;
+    if msg.call_id != 0 {
+        cx.thread.take_donation(msg.sender_account.clone());
+    }
+    write_message_args(cx, ptr, &args)?;
+    result.map(|()| msg.bytes.len())
+}
+
+fn too_small(cx: &Cx, ptr: u64, mut args: MessageArgs, bytes: usize, handles: usize) -> Error {
+    args.actual_bytes = bytes as u32;
+    args.actual_handles = handles as u32;
+    match write_message_args(cx, ptr, &args) {
+        Ok(()) => Error::BufferTooSmall,
+        Err(e) => e,
+    }
+}
+
+fn channel_recv(cx: &Cx, h: u64, ptr: u64, len: u64, deadline_ns: u64) -> Result<usize, Error> {
+    let ep = cx.channel(h, rights::READ)?;
+    let args = read_message_args(cx, ptr, len)?;
+    let max_bytes = (args.bytes_cap as usize).min(MESSAGE_BYTES_MAX);
+    let max_handles = (args.handles_cap as usize).min(MESSAGE_HANDLES_MAX);
+    match ep.recv(max_bytes, max_handles, deadline(deadline_ns)) {
+        Ok(msg) => deliver(cx, ptr, args, msg),
+        Err(RecvError::TooSmall(b, n)) => Err(too_small(cx, ptr, args, b, n)),
+        Err(RecvError::Failed(e)) => Err(e),
+    }
+}
+
+fn channel_call(cx: &Cx, h: u64, ptr: u64, len: u64, deadline_ns: u64) -> Result<usize, Error> {
+    let ep = cx.channel(h, rights::READ | rights::WRITE)?;
+    let args = read_message_args(cx, ptr, len)?;
+    if args.reply_to != 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let msg = build_message(cx, &ep, &args)?;
+    let reply = ep.call(msg, deadline(deadline_ns))?;
+    let fits = reply.bytes.len() <= (args.bytes_cap as usize).min(MESSAGE_BYTES_MAX)
+        && reply.handles.len() <= (args.handles_cap as usize).min(MESSAGE_HANDLES_MAX);
+    if !fits {
+        // The reply is dropped: callers size their buffers for it.
+        return Err(too_small(
+            cx,
+            ptr,
+            args,
+            reply.bytes.len(),
+            reply.handles.len(),
+        ));
+    }
+    deliver(cx, ptr, args, reply)
 }
