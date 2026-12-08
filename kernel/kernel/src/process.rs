@@ -20,8 +20,16 @@ use vros_keel::sync::SpinLock;
 use vros_keel::user::Perms;
 
 /// Where the first thread's user stack ends (exclusive) and how big it is.
+const PAGE: u64 = 4096;
 const USER_STACK_TOP: u64 = 0x0000_7FFF_FFFF_0000;
 const USER_STACK_PAGES: u64 = 16;
+/// The initial stack's top is up to 1 TiB below `USER_STACK_TOP` (28 bits of
+/// page-granular randomness), still above every `vm_map` area.
+const STACK_SLIDE_PAGES: u64 = 1 << 28;
+/// Static PIEs load at a random page in this range (below `vm_map`'s), about
+/// 32 bits of randomness.
+const IMAGE_BASE: u64 = 0x0000_0010_0000_0000;
+const IMAGE_END: u64 = 0x0000_1000_0000_0000;
 /// Entries kept in each process's recent-denials ring.
 pub const DENIALS_KEPT: usize = 64;
 /// Largest executable `process_spawn` accepts.
@@ -359,29 +367,59 @@ pub fn create(
     image.read(0, &mut bytes)?;
     let elf = Elf::parse(&bytes).map_err(|_| Error::InvalidArgument)?;
     let mut vm = Vm::new()?;
+    // A static PIE goes to a random page-aligned base (ARCHITECTURE.md
+    // §4.2); a fixed-address executable where it was linked.
+    let (lo, hi) = elf.span().map_err(|_| Error::InvalidArgument)?;
+    let base = if elf.pie {
+        let lo = lo & !(PAGE - 1);
+        let room = (IMAGE_END - IMAGE_BASE)
+            .checked_sub(hi - lo)
+            .ok_or(Error::InvalidArgument)?;
+        (IMAGE_BASE + crate::random::below(room / PAGE) * PAGE).wrapping_sub(lo)
+    } else {
+        0
+    };
+    let mut loaded: Vec<(u64, u64, Arc<MemoryObject>)> = Vec::new();
     for seg in elf.segments() {
         let seg = seg.map_err(|_| Error::InvalidArgument)?;
-        let start = seg.vaddr & !0xFFF;
-        let end = seg
-            .vaddr
+        let vaddr = seg.vaddr.checked_add(base).ok_or(Error::InvalidArgument)?;
+        let start = vaddr & !(PAGE - 1);
+        let end = vaddr
             .checked_add(seg.mem_size)
-            .and_then(|e| e.checked_next_multiple_of(4096))
+            .and_then(|e| e.checked_next_multiple_of(PAGE))
             .ok_or(Error::InvalidArgument)?;
         let perms = Perms {
             write: seg.flags & flags::W != 0,
             exec: seg.flags & flags::X != 0,
         };
         let mo = MemoryObject::new(account.clone(), end - start)?;
-        mo.write(seg.vaddr - start, seg.data)?;
-        vm.map(mo, 0, end - start, perms, perms, Some(start))?;
+        mo.write(vaddr - start, seg.data)?;
+        vm.map(mo.clone(), 0, end - start, perms, perms, Some(start))?;
+        loaded.try_reserve(1).map_err(|_| Error::OutOfMemory)?;
+        loaded.push((start, end, mo));
     }
-    let stack_base = USER_STACK_TOP - USER_STACK_PAGES * 4096;
+    // Relocations are applied to the segments' memory before any thread
+    // runs, read-only segments included.
+    let relocations = elf.relocations().map_err(|_| Error::InvalidArgument)?;
+    for r in relocations {
+        let at = r.offset.wrapping_add(base);
+        let (start, _, mo) = loaded
+            .iter()
+            .find(|(s, e, _)| *s <= at && at.checked_add(8).is_some_and(|x| x <= *e))
+            .ok_or(Error::InvalidArgument)?;
+        mo.write(at - start, &r.addend.wrapping_add(base).to_le_bytes())?;
+    }
+    drop(loaded);
+    // The stack ends at a random page below the top of the user half.
+    let stack_top = USER_STACK_TOP - crate::random::below(STACK_SLIDE_PAGES) * PAGE;
+    let stack_base = stack_top - USER_STACK_PAGES * PAGE;
     let rw = Perms {
         write: true,
         exec: false,
     };
-    let stack = MemoryObject::new(account.clone(), USER_STACK_PAGES * 4096)?;
-    vm.map(stack, 0, USER_STACK_PAGES * 4096, rw, rw, Some(stack_base))?;
+    let stack = MemoryObject::new(account.clone(), USER_STACK_PAGES * PAGE)?;
+    vm.map(stack, 0, USER_STACK_PAGES * PAGE, rw, rw, Some(stack_base))?;
+    let entry = elf.entry.wrapping_add(base);
 
     account.try_add(Count::Processes, 1)?;
     let mut padded = [0; 16];
@@ -428,7 +466,7 @@ pub fn create(
     let made = p.add_startup_handles(account_rights).and_then(|()| {
         // Process entry ABI: rsp ≡ 8 (mod 16) at the entry point, as if it
         // had been called, so `_start` can be an ordinary `extern "C"` fn.
-        p.create_thread(p.name_str(), elf.entry, USER_STACK_TOP - 8, arg)
+        p.create_thread(p.name_str(), entry, stack_top - 8, arg)
     });
     match made {
         Ok(t) => {

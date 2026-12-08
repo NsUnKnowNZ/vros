@@ -1,4 +1,5 @@
-//! A minimal ELF64 reader: just enough to load static x86_64 executables.
+//! A minimal ELF64 reader: just enough to load static x86_64 executables,
+//! including static PIEs (whose only relocations are `R_X86_64_RELATIVE`).
 //!
 //! Everything is read through bounds-checked slices; malformed input yields an
 //! error, never undefined behaviour.
@@ -14,6 +15,9 @@ pub enum ElfError {
     WrongKind,
     /// A program header points outside the file.
     BadSegment,
+    /// Dynamic section or relocation table malformed, or a relocation other
+    /// than `R_X86_64_RELATIVE` (static PIEs need no others).
+    BadRelocation,
 }
 
 /// Segment permission bits (`p_flags`).
@@ -27,6 +31,30 @@ pub mod flags {
 }
 
 const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
+const PT_INTERP: u32 = 3;
+const ET_DYN: u16 = 3;
+
+const DT_NULL: u64 = 0;
+const DT_PLTRELSZ: u64 = 2;
+const DT_RELA: u64 = 7;
+const DT_RELASZ: u64 = 8;
+const DT_RELAENT: u64 = 9;
+const DT_REL: u64 = 17;
+const DT_JMPREL: u64 = 23;
+const DT_RELR: u64 = 36;
+const R_X86_64_RELATIVE: u32 = 8;
+const RELA_SIZE: usize = 24;
+
+/// A relocation the loader applies: write `base + addend` (64 bits) at
+/// `base + offset`, where `base` is the address the image was loaded at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Relative {
+    /// Link-time virtual address to patch.
+    pub offset: u64,
+    /// Link-time value to store, before adding the base.
+    pub addend: u64,
+}
 
 /// A parsed ELF file.
 #[derive(Clone, Copy, Debug)]
@@ -34,6 +62,9 @@ pub struct Elf<'a> {
     data: &'a [u8],
     /// Entry point virtual address.
     pub entry: u64,
+    /// Position-independent (`ET_DYN`): may be loaded at any page-aligned
+    /// base, after applying [`Elf::relocations`].
+    pub pie: bool,
     phoff: usize,
     phentsize: usize,
     phnum: usize,
@@ -89,9 +120,15 @@ impl<'a> Elf<'a> {
         {
             return Err(ElfError::BadHeader);
         }
+        // A program that asks for a dynamic linker (PT_INTERP) is not static.
+        let interp = (0..phnum).any(|i| u32_at(data, phoff + i * phentsize) == Some(PT_INTERP));
+        if interp {
+            return Err(ElfError::WrongKind);
+        }
         Ok(Self {
             data,
             entry,
+            pie: e_type == ET_DYN,
             phoff,
             phentsize,
             phnum,
@@ -145,5 +182,77 @@ impl<'a> Elf<'a> {
             return Err(ElfError::BadSegment);
         }
         Ok((lo, hi))
+    }
+
+    /// The file bytes behind `len` bytes at link-time address `vaddr`, if a
+    /// loadable segment holds them in the file.
+    fn bytes_at(&self, vaddr: u64, len: usize) -> Option<&'a [u8]> {
+        self.segments().flatten().find_map(|seg| {
+            let start = usize::try_from(vaddr.checked_sub(seg.vaddr)?).ok()?;
+            seg.data.get(start..start.checked_add(len)?)
+        })
+    }
+
+    /// The relocations a static PIE needs, all `R_X86_64_RELATIVE`. Empty
+    /// for a file without a dynamic section. Any other kind of relocation,
+    /// or a table that does not fit in the file, is an error.
+    pub fn relocations(&self) -> Result<impl Iterator<Item = Relative> + 'a, ElfError> {
+        let bad = ElfError::BadRelocation;
+        let d = self.data;
+        let dynamic = (0..self.phnum).find_map(|i| {
+            let ph = self.phoff + i * self.phentsize;
+            (u32_at(d, ph)? == PT_DYNAMIC).then(|| {
+                let offset = usize::try_from(u64_at(d, ph + 8)?).ok()?;
+                let size = usize::try_from(u64_at(d, ph + 32)?).ok()?;
+                d.get(offset..offset.checked_add(size)?)
+            })
+        });
+        let table: &'a [u8] = match dynamic {
+            None => &[],
+            Some(None) => return Err(bad),
+            Some(Some(dynamic)) => {
+                let (mut rela, mut size, mut ent) = (None, 0u64, RELA_SIZE as u64);
+                for entry in dynamic.as_chunks::<16>().0 {
+                    let tag = u64_at(entry, 0).ok_or(bad)?;
+                    let value = u64_at(entry, 8).ok_or(bad)?;
+                    match tag {
+                        DT_NULL => break,
+                        DT_RELA => rela = Some(value),
+                        DT_RELASZ => size = value,
+                        DT_RELAENT => ent = value,
+                        DT_REL | DT_RELR | DT_JMPREL => return Err(bad),
+                        DT_PLTRELSZ if value != 0 => return Err(bad),
+                        _ => {}
+                    }
+                }
+                if ent != RELA_SIZE as u64 {
+                    return Err(bad);
+                }
+                match rela {
+                    None if size == 0 => &[],
+                    None => return Err(bad),
+                    Some(at) => {
+                        let len = usize::try_from(size).map_err(|_| bad)?;
+                        self.bytes_at(at, len).ok_or(bad)?
+                    }
+                }
+            }
+        };
+        let entries = table.as_chunks::<RELA_SIZE>();
+        if !entries.1.is_empty() {
+            return Err(bad);
+        }
+        let parsed = |e: &[u8; RELA_SIZE]| {
+            let info = u64_at(e, 8)?;
+            // Symbol 0 and type RELATIVE: nothing else is allowed.
+            (info == u64::from(R_X86_64_RELATIVE)).then(|| Relative {
+                offset: u64_at(e, 0).unwrap_or(0),
+                addend: u64_at(e, 16).unwrap_or(0),
+            })
+        };
+        if entries.0.iter().any(|e| parsed(e).is_none()) {
+            return Err(bad);
+        }
+        Ok(entries.0.iter().filter_map(parsed))
     }
 }

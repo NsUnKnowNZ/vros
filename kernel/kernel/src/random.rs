@@ -90,3 +90,11 @@ pub fn fill(out: &mut [u8]) {
     }
     s.rng.fill(out);
 }
+
+/// A random value below `bound` (> 0), for address randomisation.
+pub fn below(bound: u64) -> u64 {
+    let mut b = [0u8; 8];
+    fill(&mut b);
+    // The modulo bias is below bound / 2^64: irrelevant for addresses.
+    u64::from_le_bytes(b) % bound.max(1)
+}

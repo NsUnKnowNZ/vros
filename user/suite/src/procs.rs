@@ -7,7 +7,8 @@ use crate::{Ctx, Outcome, ms_from_now, ok_or, stack};
 use core::sync::atomic::{AtomicU64, Ordering};
 use vros_rt::sys::{self, Handle};
 use vros_rt::{
-    AccountLimits, Error, SpawnArgs, cause, clock_ns, nr, println, rights, signal, startup, state,
+    AccountLimits, Error, SpawnArgs, cause, clock_ns, nr, perm, println, rights, signal, startup,
+    state,
 };
 
 /// Child roles (low byte of the spawn argument; the rest is a parameter).
@@ -23,6 +24,9 @@ pub mod role {
     pub const COMMIT: u64 = 4;
     /// Answer channel calls on the first passed handle (`ipc::server_main`).
     pub const IPC_SERVER: u64 = 5;
+    /// Send this process's code, stack and mapping addresses on the first
+    /// passed handle (`layout_is_randomised`).
+    pub const ADDRESSES: u64 = 6;
 }
 
 const MIB: u64 = 1 << 20;
@@ -73,6 +77,16 @@ pub fn child_main(arg: u64) -> i32 {
         }
         role::COMMIT => commit_child(parameter),
         role::IPC_SERVER => crate::ipc::server_main(),
+        role::ADDRESSES => match addresses() {
+            Ok(a) => {
+                let mut msg = [0u8; 24];
+                for (chunk, v) in msg.as_chunks_mut::<8>().0.iter_mut().zip(a) {
+                    *chunk = v.to_le_bytes();
+                }
+                i32::from(sys::channel_send(startup::FIRST_PASSED, &msg, &[]).is_err())
+            }
+            Err(_) => 2,
+        },
         _ => 99,
     }
 }
@@ -480,4 +494,71 @@ pub fn commit_limit(_: &mut Ctx) -> Outcome {
     // The rest of the system is unaffected: this process can still commit.
     let mo = ok_or(sys::mo_create(16 * MIB), "parent cannot allocate any more")?;
     ok_or(sys::handle_close(mo), "close failed")
+}
+
+/// This process's code address (a function), stack address (a local) and
+/// the address `vm_map` picked for a new 4 KiB object.
+fn addresses() -> Result<[u64; 3], Error> {
+    let local = 0u8;
+    let mo = sys::mo_create(4096)?;
+    let m = sys::vm_map(mo, 0, 4096, perm::READ)?;
+    Ok([
+        child_main as *const () as u64,
+        core::ptr::from_ref(&local) as u64,
+        m.addr() as u64,
+    ])
+}
+
+/// Address-space layout randomisation (ARCHITECTURE.md §4.2): two processes
+/// started from the same image get different code, stack and mapping
+/// addresses, the code at the same offset within a page (the image is
+/// relocated as a whole), and the same image id.
+pub fn layout_is_randomised(_: &mut Ctx) -> Outcome {
+    let a = new_account("test-aslr", |_| {})?;
+    let mut seen = [[0u64; 3]; 3];
+    seen[0] = ok_or(addresses(), "own addresses")?;
+    for slot in &mut seen[1..] {
+        let (mine, theirs) = ok_or(sys::channel_create(), "channel_create failed")?;
+        let p = spawn_with(a, role::ADDRESSES, 0, &[(theirs, rights::WRITE)])?;
+        ok_or(sys::handle_close(theirs), "close failed")?;
+        if wait_exit(p, 5000)? != 0 {
+            return Err("child could not report its addresses");
+        }
+        let mut msg = [0u8; 24];
+        let r = ok_or(
+            sys::channel_recv(mine, &mut msg, &mut [], 1),
+            "no addresses",
+        )?;
+        if r.bytes != 24 {
+            return Err("short address message");
+        }
+        for (v, chunk) in slot.iter_mut().zip(msg.as_chunks::<8>().0) {
+            *v = u64::from_le_bytes(*chunk);
+        }
+        let prov = ok_or(sys::provenance(p), "provenance")?;
+        let own = ok_or(sys::provenance(startup::PROCESS), "provenance")?;
+        if prov.image != own.image {
+            return Err("relocation changed the image id");
+        }
+        for h in [mine, p] {
+            ok_or(sys::handle_close(h), "close failed")?;
+        }
+    }
+    println!(
+        "measure: user::aslr_code_bases {:#x} {:#x} {:#x}",
+        seen[0][0], seen[1][0], seen[2][0]
+    );
+    for i in 0..3 {
+        for j in i + 1..3 {
+            for k in 0..3 {
+                if seen[i][k] == seen[j][k] {
+                    return Err("two processes got the same address");
+                }
+            }
+            if seen[i][0] % 4096 != seen[j][0] % 4096 {
+                return Err("code moved by less than whole pages");
+            }
+        }
+    }
+    ok_or(sys::handle_close(a), "close failed")
 }

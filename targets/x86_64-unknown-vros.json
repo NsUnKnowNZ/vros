@@ -2,32 +2,39 @@
   "arch": "x86_64",
   "cpu": "x86-64",
   "crt-objects-fallback": "false",
+  "crt-static-default": true,
+  "crt-static-respected": true,
   "data-layout": "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128",
-  "llvm-target": "x86_64-unknown-none-elf",
-  "os": "vros",
-  "vendor": "unknown",
-  "target-family": [],
+  "executables": true,
   "linker": "rust-lld",
   "linker-flavor": "gnu-lld",
-  "pre-link-args": {
-    "gnu-lld": ["--image-base=0x400000", "-z", "max-page-size=4096", "-z", "separate-loadable-segments"]
-  },
-  "executables": true,
+  "llvm-target": "x86_64-unknown-none-elf",
   "max-atomic-width": 64,
   "metadata": {
-    "description": "VROS user space (Milestone 1: no_std, static, non-PIE)",
+    "description": "VROS user space (static PIE, loaded at a random base)",
     "host_tools": false,
     "std": false,
     "tier": 3
   },
+  "os": "vros",
   "panic-strategy": "abort",
   "plt-by-default": false,
-  "position-independent-executables": false,
-  "static-position-independent-executables": false,
-  "relocation-model": "static",
+  "position-independent-executables": true,
+  "pre-link-args": {
+    "gnu-lld": [
+      "-z",
+      "max-page-size=4096",
+      "-z",
+      "separate-loadable-segments"
+    ]
+  },
+  "relocation-model": "pie",
   "relro-level": "off",
   "stack-probes": {
     "kind": "inline"
   },
-  "target-pointer-width": 64
+  "static-position-independent-executables": true,
+  "target-family": [],
+  "target-pointer-width": 64,
+  "vendor": "unknown"
 }

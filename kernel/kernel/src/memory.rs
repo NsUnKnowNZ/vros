@@ -22,6 +22,8 @@ pub const MAX_SIZE: u64 = 64 << 30;
 /// Where `vm_map` places mappings without a fixed address.
 const MAP_BASE: u64 = 0x0000_1000_0000_0000;
 const MAP_END: u64 = 0x0000_7000_0000_0000;
+/// Span of `vm_map`'s random starting point.
+const MAP_SLIDE: u64 = 32 << 40;
 /// End of the part of the user half fixed mappings may use.
 const USER_END: u64 = 0x0000_7FFF_FFFF_F000;
 
@@ -183,6 +185,9 @@ impl Area {
 pub struct Vm {
     space: UserSpace,
     areas: Vec<Area>,
+    /// Where `vm_map` starts looking for room: a random page in the first
+    /// 32 TiB of the mapping range (ARCHITECTURE.md §4.2).
+    map_start: u64,
 }
 
 impl Vm {
@@ -191,6 +196,7 @@ impl Vm {
         Ok(Self {
             space: UserSpace::new().map_err(|_| Error::OutOfMemory)?,
             areas: Vec::new(),
+            map_start: MAP_BASE + crate::random::below(MAP_SLIDE / PAGE) * PAGE,
         })
     }
 
@@ -205,15 +211,22 @@ impl Vm {
             .any(|a| start < a.end() && a.start < start + len)
     }
 
+    /// Room for `len` bytes: first-fit from the random start, then from the
+    /// bottom of the range.
     fn find_free(&self, len: u64) -> Option<u64> {
-        let mut at = MAP_BASE;
-        for a in self.areas.iter().filter(|a| a.end() > MAP_BASE) {
+        self.find_free_in(self.map_start, MAP_END, len)
+            .or_else(|| self.find_free_in(MAP_BASE, MAP_END, len))
+    }
+
+    fn find_free_in(&self, from: u64, to: u64, len: u64) -> Option<u64> {
+        let mut at = from;
+        for a in self.areas.iter().filter(|a| a.end() > from) {
             if a.start >= at + len {
                 break;
             }
             at = at.max(a.end().next_multiple_of(PAGE) + PAGE); // one guard page
         }
-        (at + len <= MAP_END).then_some(at)
+        (at + len <= to).then_some(at)
     }
 
     /// Maps `len` bytes of `mo` from `offset` at `at` (or wherever there is
