@@ -821,3 +821,18 @@ pub fn ioport_write(range: Handle, offset: u16, width: u16, value: u32) -> Resul
     )
     .map(|_| ())
 }
+
+/// Binds an interrupt: MSI-X entry `index` of a `PciDevice`, or ISA IRQ
+/// `index` through the `PciRoot` (only the i8042's 1 and 12).
+pub fn interrupt_bind(source: Handle, index: u32) -> Result<Handle, Error> {
+    call(
+        nr::INTERRUPT_BIND,
+        [source as usize, index as usize, 0, 0, 0],
+    )
+    .map(h)
+}
+
+/// Acknowledges an interrupt: clears `SIGNALED` and unmasks its source.
+pub fn interrupt_ack(interrupt: Handle) -> Result<(), Error> {
+    call(nr::INTERRUPT_ACK, [interrupt as usize, 0, 0, 0, 0]).map(|_| ())
+}

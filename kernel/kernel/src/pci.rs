@@ -10,7 +10,7 @@
 //! is attached to an IOMMU domain.
 
 use crate::kprintln;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +40,48 @@ pub struct PciDevice {
     dma_allowed: AtomicBool,
     /// Its base address registers, sized when the object was made.
     bars: [Option<Bar>; 6],
+    /// Its MSI-X capability, if any.
+    msix: Option<Msix>,
+    /// MSI-X state: the mapped table once enabled, and bound entries.
+    msix_state: SpinLock<MsixState>,
+}
+
+/// Where a function's MSI-X capability, table and pending bit array are.
+#[derive(Clone, Copy, Debug)]
+struct Msix {
+    /// Offset of the capability in configuration space.
+    cap: u64,
+    /// Table entries.
+    entries: u16,
+    /// (BAR, offset) of the table.
+    table: (u8, u64),
+    /// (BAR, offset) of the pending bit array.
+    pba: (u8, u64),
+}
+
+impl Msix {
+    /// Page-aligned byte ranges of BAR `bar` holding the table or the
+    /// pending bits: the kernel's, so never mapped for drivers.
+    fn holes(&self, bar: u8) -> [(u64, u64); 2] {
+        let page = |(b, offset): (u8, u64), len: u64| {
+            if b == bar {
+                (offset & !0xFFF, (offset + len).next_multiple_of(4096))
+            } else {
+                (0, 0)
+            }
+        };
+        let entries = u64::from(self.entries);
+        [
+            page(self.table, entries * 16),
+            page(self.pba, entries.div_ceil(64) * 8),
+        ]
+    }
+}
+
+#[derive(Default)]
+struct MsixState {
+    table: Option<Mmio>,
+    bound: BTreeSet<u16>,
 }
 
 /// What a base address register decodes.
@@ -64,6 +106,9 @@ pub struct MmioRegion {
     pub range: DeviceRange,
     /// Prefetchable BAR.
     pub prefetchable: bool,
+    /// Byte ranges (page aligned) the kernel keeps: the MSI-X table and
+    /// pending bits. Touching them ends the thread.
+    holes: [(u64, u64); 2],
     /// Keeps the function's object (and so its BAR sizes) alive.
     _device: Arc<PciDevice>,
 }
@@ -77,6 +122,8 @@ pub struct IoPortRange {
 }
 
 static ROOT: SpinLock<Option<Arc<PciRoot>>> = SpinLock::new(None);
+/// MSI-X message control: every vector masked.
+const MSIX_FUNCTION_MASK: u16 = 1 << 14;
 /// The boot information, for checking BAR ranges against the memory map.
 static INFO: SpinLock<Option<&'static BootInfo>> = SpinLock::new(None);
 
@@ -183,12 +230,15 @@ impl PciRoot {
         } else {
             [None; 6]
         };
+        let (kernel_ranges, msix) = capabilities(&config);
         let d = Arc::new(PciDevice {
             config,
             bridge: header & 0x7F != 0,
-            kernel_ranges: kernel_ranges(&config),
+            kernel_ranges,
             dma_allowed: AtomicBool::new(false),
             bars,
+            msix: if header & 0x7F == 0 { msix } else { None },
+            msix_state: SpinLock::new(MsixState::default()),
         });
         devices.retain(|_, w| w.strong_count() > 0);
         devices.insert(address, Arc::downgrade(&d));
@@ -252,12 +302,14 @@ fn size_bars(config: &Mmio) -> [Option<Bar>; 6] {
     bars
 }
 
-/// The byte ranges of the MSI and MSI-X capabilities (empty if absent).
-fn kernel_ranges(config: &Mmio) -> [(u16, u16); 2] {
+/// The byte ranges of the MSI and MSI-X capabilities (empty if absent),
+/// and where MSI-X keeps its table.
+fn capabilities(config: &Mmio) -> ([(u16, u16); 2], Option<Msix>) {
     let mut ranges = [(0, 0); 2];
+    let mut msix = None;
     let status = config.read::<u16>(u64::from(pci::STATUS)).unwrap_or(0);
     if status & (1 << 4) == 0 {
-        return ranges;
+        return (ranges, msix);
     }
     let mut at = config.read::<u8>(u64::from(pci::CAPABILITIES)).unwrap_or(0) & 0xFC;
     // At most 48 capabilities fit in 0x40-0xFF; a loop in the list ends here.
@@ -276,12 +328,22 @@ fn kernel_ranges(config: &Mmio) -> [(u16, u16); 2] {
                     + if control & (1 << 8) != 0 { 10 } else { 0 };
                 ranges[0] = (start, (start + len).min(0x100));
             }
-            pci::CAP_MSIX => ranges[1] = (start, (start + 12).min(0x100)),
+            pci::CAP_MSIX => {
+                ranges[1] = (start, (start + 12).min(0x100));
+                let table = config.read::<u32>(u64::from(at) + 4).unwrap_or(0);
+                let pba = config.read::<u32>(u64::from(at) + 8).unwrap_or(0);
+                msix = Some(Msix {
+                    cap: u64::from(at),
+                    entries: (control & 0x7FF) + 1,
+                    table: ((table & 7) as u8, u64::from(table & !7)),
+                    pba: ((pba & 7) as u8, u64::from(pba & !7)),
+                });
+            }
             _ => {}
         }
         at = config.read::<u8>(u64::from(at) + 1).unwrap_or(0) & 0xFC;
     }
-    ranges
+    (ranges, msix)
 }
 
 /// Checks a configuration access: width 1, 2 or 4, naturally aligned,
@@ -310,6 +372,18 @@ impl PciRoot {
     }
 }
 
+impl MmioRegion {
+    /// Whether page `index` may be mapped for the driver.
+    pub fn page_allowed(&self, index: u64) -> bool {
+        let at = index * 4096;
+        !self.holes.iter().any(|&(a, b)| (a..b).contains(&at))
+    }
+}
+
+/// Kernel mappings of MSI-X tables, by physical address, so a function
+/// that is handed out again reuses its mapping.
+static TABLES: SpinLock<BTreeMap<u64, Mmio>> = SpinLock::new(BTreeMap::new());
+
 /// An `MmioRegion` or `IoPortRange` for a BAR.
 pub enum BarObject {
     /// Memory BAR.
@@ -335,9 +409,16 @@ impl PciDevice {
                 let info = INFO.lock().ok_or(Error::NotFound)?;
                 let range =
                     DeviceRange::new(info, base, len).map_err(|_| Error::InvalidArgument)?;
+                let holes = self.msix.map_or([(0, 0); 2], |m| m.holes(index as u8));
+                let kept: u64 = holes.iter().map(|&(a, b)| b - a).sum();
+                if kept >= len {
+                    // Nothing in it but the MSI-X table and pending bits.
+                    return Err(Error::AccessDenied);
+                }
                 Ok(BarObject::Memory(MmioRegion {
                     range,
                     prefetchable,
+                    holes,
                     _device: self.clone(),
                 }))
             }
@@ -385,6 +466,85 @@ impl PciDevice {
             _ => self.config.write::<u32>(offset, value),
         };
         done.then_some(()).ok_or(Error::InvalidArgument)
+    }
+
+    /// Claims MSI-X table entry `index` (enabling MSI-X on first use) and
+    /// returns that entry's 16 bytes, masked.
+    pub fn msix_claim(&self, index: u64) -> Result<Mmio, Error> {
+        let msix = self.msix.ok_or(Error::NotFound)?;
+        let index = u16::try_from(index)
+            .ok()
+            .filter(|&i| i < msix.entries)
+            .ok_or(Error::InvalidArgument)?;
+        let mut state = self.msix_state.lock();
+        if state.bound.contains(&index) {
+            return Err(Error::InvalidArgument);
+        }
+        let table = match state.table {
+            Some(t) => t,
+            None => {
+                let t = self.msix_enable(&msix)?;
+                state.table = Some(t);
+                t
+            }
+        };
+        let entry = table
+            .sub(u64::from(index) * 16, 16)
+            .ok_or(Error::InvalidArgument)?;
+        entry.write::<u32>(12, 1);
+        state.bound.insert(index);
+        Ok(entry)
+    }
+
+    /// Releases a claimed entry (masking it).
+    pub fn msix_release(&self, entry: &Mmio, index: u64) {
+        entry.write::<u32>(12, 1);
+        if let Ok(i) = u16::try_from(index) {
+            self.msix_state.lock().bound.remove(&i);
+        }
+    }
+
+    /// Maps the table, masks every entry and turns MSI-X on (and INTx off).
+    fn msix_enable(&self, msix: &Msix) -> Result<Mmio, Error> {
+        let Some(Bar::Memory { base, len, .. }) = self.bars[usize::from(msix.table.0).min(5)]
+        else {
+            return Err(Error::NotFound);
+        };
+        let bytes = u64::from(msix.entries) * 16;
+        if msix.table.1 + bytes > len {
+            return Err(Error::NotFound);
+        }
+        let phys = base + msix.table.1;
+        let page = phys & !0xFFF;
+        let span = (phys + bytes).next_multiple_of(4096) - page;
+        let mapped = {
+            let mut tables = TABLES.lock();
+            match tables.get(&page) {
+                Some(&m) if m.len() >= span => m,
+                _ => {
+                    let info = INFO.lock().ok_or(Error::NotFound)?;
+                    let m = mmio::map(info, page, span).map_err(|_| Error::OutOfMemory)?;
+                    tables.insert(page, m);
+                    m
+                }
+            }
+        };
+        let table = mapped.sub(phys - page, bytes).ok_or(Error::NotFound)?;
+        let control = msix.cap + 2;
+        let bits = self.config.read::<u16>(control).unwrap_or(0);
+        // Function mask while the entries are masked one by one.
+        self.config
+            .write::<u16>(control, bits | pci::MSIX_ENABLE | MSIX_FUNCTION_MASK);
+        for i in 0..u64::from(msix.entries) {
+            table.write::<u32>(i * 16 + 12, 1);
+        }
+        self.config
+            .write::<u16>(control, (bits | pci::MSIX_ENABLE) & !MSIX_FUNCTION_MASK);
+        let command = u64::from(pci::COMMAND);
+        let cmd = self.config.read::<u16>(command).unwrap_or(0);
+        self.config
+            .write::<u16>(command, cmd | pci::COMMAND_INTX_DISABLE);
+        Ok(table)
     }
 
     /// Whether a driver may write configuration byte `at`.

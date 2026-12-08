@@ -104,6 +104,7 @@ const TESTS: &[Test] = &[
     ("random::random_bytes", random::random_bytes),
     ("devices::pci_config_access", devices::pci_config_access),
     ("devices::bars_and_ports", devices::bars_and_ports),
+    ("devices::interrupts", devices::interrupts),
     // Last: every call refused above must be in the denials ring.
     ("caps::every_denial_recorded", denials_recorded),
 ];

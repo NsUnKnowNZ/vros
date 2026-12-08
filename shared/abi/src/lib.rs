@@ -164,6 +164,14 @@ pub mod nr {
     pub const IOPORT_READ: usize = 96;
     /// `ioport_write(h, offset, width, value)`.
     pub const IOPORT_WRITE: usize = 97;
+    /// `interrupt_bind(h, index) -> h`: on a `PciDevice` (needs `MANAGE`),
+    /// its MSI-X table entry `index`; on the `PciRoot` (needs `MANAGE`),
+    /// ISA IRQ `index` (only 1 and 12, the i8042's). The `Interrupt` is
+    /// `SIGNALED` (and its source masked) when it fires.
+    pub const INTERRUPT_BIND: usize = 98;
+    /// `interrupt_ack(h)`: clears `SIGNALED` and unmasks the source (needs
+    /// `WRITE`).
+    pub const INTERRUPT_ACK: usize = 99;
 }
 
 /// Handle rights (ARCHITECTURE.md §6.1).
@@ -234,6 +242,8 @@ pub mod object_type {
     pub const MMIO_REGION: u32 = 11;
     /// I/O ports reached through `ioport_read`/`ioport_write`.
     pub const IOPORT_RANGE: u32 = 12;
+    /// A bound device interrupt.
+    pub const INTERRUPT: u32 = 13;
 }
 
 /// PCI Express functions (ARCHITECTURE.md §8.2).
@@ -277,6 +287,10 @@ pub mod pci {
     pub const COMMAND_MEMORY: u16 = 1 << 1;
     /// Command bit: the function may master the bus (DMA).
     pub const COMMAND_BUS_MASTER: u16 = 1 << 2;
+    /// Command bit: legacy INTx interrupts off.
+    pub const COMMAND_INTX_DISABLE: u16 = 1 << 10;
+    /// MSI-X message control (16 bits at capability + 2): enable bit.
+    pub const MSIX_ENABLE: u16 = 1 << 15;
     /// Capability ID of MSI.
     pub const CAP_MSI: u8 = 0x05;
     /// Capability ID of MSI-X.

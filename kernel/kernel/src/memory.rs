@@ -8,12 +8,12 @@
 //! permissions; pages enter the page tables on first touch.
 
 use crate::account::Account;
+use crate::pci::MmioRegion;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use vros_abi::Error;
 use vros_keel::frames::FRAME_SIZE;
-use vros_keel::mmio::DeviceRange;
 use vros_keel::sync::SpinLock;
 use vros_keel::user::{Perms, UserPage, UserSpace};
 
@@ -168,12 +168,8 @@ impl Drop for MemoryObject {
 enum Backing {
     /// Part of a memory object.
     Memory(Arc<MemoryObject>),
-    /// Device registers (`mmio_map`); `_owner` keeps the device's object
-    /// alive while mapped.
-    Device {
-        range: DeviceRange,
-        _owner: Arc<dyn Send + Sync>,
-    },
+    /// Device registers (`mmio_map`).
+    Device(Arc<MmioRegion>),
 }
 
 /// One mapping of part of a memory object or of device registers.
@@ -197,8 +193,11 @@ impl Area {
     fn page(&self, index: u64) -> Result<Arc<UserPage>, Error> {
         match &self.backing {
             Backing::Memory(mo) => mo.page(index),
-            Backing::Device { range, .. } => {
-                UserPage::device(range, index).ok_or(Error::BadAddress)
+            Backing::Device(region) => {
+                if !region.page_allowed(index) {
+                    return Err(Error::AccessDenied);
+                }
+                UserPage::device(&region.range, index).ok_or(Error::BadAddress)
             }
         }
     }
@@ -282,20 +281,15 @@ impl Vm {
     /// address.
     pub fn map_device(
         &mut self,
-        range: DeviceRange,
-        owner: Arc<dyn Send + Sync>,
+        region: Arc<MmioRegion>,
         perms: Perms,
         max: Perms,
     ) -> Result<u64, Error> {
         if perms.exec || max.exec {
             return Err(Error::InvalidArgument);
         }
-        let len = range.len();
-        let backing = Backing::Device {
-            range,
-            _owner: owner,
-        };
-        self.map_backing(backing, len, 0, len, perms, max, None)
+        let len = region.range.len();
+        self.map_backing(Backing::Device(region), len, 0, len, perms, max, None)
     }
 
     #[allow(clippy::too_many_arguments)]

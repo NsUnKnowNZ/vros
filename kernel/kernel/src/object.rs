@@ -7,6 +7,7 @@
 
 use crate::account::Account;
 use crate::channel::Endpoint;
+use crate::irq::Interrupt;
 use crate::memory::MemoryObject;
 use crate::pci::{IoPortRange, MmioRegion, PciDevice, PciRoot};
 use crate::process::Process;
@@ -84,6 +85,8 @@ pub enum Object {
     MmioRegion(Arc<MmioRegion>),
     /// I/O ports.
     IoPortRange(Arc<IoPortRange>),
+    /// A bound device interrupt.
+    Interrupt(Arc<Interrupt>),
 }
 
 impl Object {
@@ -102,6 +105,7 @@ impl Object {
             Object::PciDevice(_) => object_type::PCI_DEVICE,
             Object::MmioRegion(_) => object_type::MMIO_REGION,
             Object::IoPortRange(_) => object_type::IOPORT_RANGE,
+            Object::Interrupt(_) => object_type::INTERRUPT,
         }
     }
 
@@ -114,6 +118,7 @@ impl Object {
             Object::WaitSet(w) => Some(&w.signals),
             Object::Timer(t) => Some(&t.signals),
             Object::Channel(c) => Some(c.signals()),
+            Object::Interrupt(i) => Some(&i.signals),
             Object::Account(_)
             | Object::Memory(_)
             | Object::PciRoot(_)
@@ -142,6 +147,7 @@ pub fn default_rights(object: &Object) -> u32 {
         Object::PciDevice(_) => rights::READ | rights::WRITE | rights::MANAGE,
         Object::MmioRegion(_) => rights::READ | rights::WRITE | rights::MAP,
         Object::IoPortRange(_) => rights::READ | rights::WRITE,
+        Object::Interrupt(_) => rights::WAIT | rights::WRITE,
     }
 }
 

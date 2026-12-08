@@ -128,6 +128,7 @@ typed_get! {
     pci_device => PciDevice(crate::pci::PciDevice),
     mmio_region => MmioRegion(crate::pci::MmioRegion),
     ioport_range => IoPortRange(crate::pci::IoPortRange),
+    interrupt => Interrupt(crate::irq::Interrupt),
 }
 
 fn handle(call: Call) -> u64 {
@@ -234,13 +235,38 @@ fn dispatch(call: Call) -> Result<usize, Error> {
                 })
         }
         nr::PCI_BAR_GET => {
-            let object = match cx.pci_device(a0, rights::MANAGE)?.bar(a1)? {
+            let bar = cx
+                .pci_device(a0, rights::MANAGE)?
+                .bar(a1)
+                .map_err(|e| match e {
+                    Error::AccessDenied => cx.deny(a0 as u32, 0, None, e),
+                    e => e,
+                })?;
+            let object = match bar {
                 crate::pci::BarObject::Memory(m) => Object::MmioRegion(Arc::new(m)),
                 crate::pci::BarObject::Ports(p) => Object::IoPortRange(Arc::new(p)),
             };
             cx.add(object)
         }
         nr::MMIO_MAP => mmio_map(&cx, a0, a1),
+        nr::INTERRUPT_BIND => {
+            let h = cx.lookup(a0, rights::MANAGE)?;
+            let interrupt = match &h.object {
+                Object::PciDevice(_) | Object::PciRoot(_) => {
+                    let h = cx.require(a0, rights::MANAGE, h)?;
+                    match &h.object {
+                        Object::PciDevice(d) => crate::irq::bind_msix(d, a1),
+                        _ => crate::irq::bind_isa(a1).map_err(|e| match e {
+                            Error::AccessDenied => cx.deny(a0 as u32, 0, None, e),
+                            e => e,
+                        }),
+                    }
+                }
+                _ => return Err(cx.wrong_type(a0, rights::MANAGE, &h)),
+            }?;
+            cx.add(Object::Interrupt(interrupt))
+        }
+        nr::INTERRUPT_ACK => cx.interrupt(a0, rights::WRITE)?.ack().map(|()| 0),
         nr::IOPORT_RANGE_CREATE => {
             let range = cx
                 .pci_root(a0, rights::MANAGE)?
@@ -746,10 +772,9 @@ fn mmio_map(cx: &Cx, h: u64, bits: u64) -> Result<usize, Error> {
         write: held & rights::WRITE != 0,
         exec: false,
     };
-    let range = region.range;
     cx.process
         .vm()
-        .map_device(range, region, wanted, max)
+        .map_device(region, wanted, max)
         .map(|addr| addr as usize)
 }
 

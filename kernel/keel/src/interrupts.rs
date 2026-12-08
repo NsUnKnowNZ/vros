@@ -13,6 +13,9 @@ pub const TIMER_VECTOR: u8 = 0x20;
 /// Vector of the inter-processor "look at your run queue" interrupt.
 pub const WAKE_VECTOR: u8 = 0xF0;
 const SPURIOUS_VECTOR: u8 = 0xFF;
+/// Vectors for device interrupts (MSI-X and I/O APIC), handed out by the
+/// kernel's interrupt objects.
+pub const DEVICE_VECTORS: core::ops::Range<u8> = 0x30..0x70;
 const PIC_BASE: u8 = 0xE0;
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
@@ -246,6 +249,97 @@ extern "x86-interrupt" fn wake(frame: Frame) {
     }
 }
 
+/// Called on every device interrupt with its vector and whether user code
+/// was interrupted, after the end of interrupt was signalled.
+pub type DeviceHook = fn(vector: u8, from_user: bool);
+
+static DEVICE_HOOK: SpinLock<Option<DeviceHook>> = SpinLock::new(None);
+
+extern "x86-interrupt" fn device<const V: u8>(frame: Frame) {
+    // End of interrupt first: the hook may switch threads, and an
+    // unacknowledged vector would block every lower-priority one meanwhile.
+    lapic_write(0xB0, 0);
+    let hook = *DEVICE_HOOK.lock();
+    if let Some(hook) = hook {
+        hook(V, frame.cs & 3 == 3);
+    }
+}
+
+type Handler = extern "x86-interrupt" fn(Frame);
+
+/// One handler per device vector, so each knows its vector.
+const DEVICE_HANDLERS: [Handler; 64] = [
+    device::<0x30>,
+    device::<0x31>,
+    device::<0x32>,
+    device::<0x33>,
+    device::<0x34>,
+    device::<0x35>,
+    device::<0x36>,
+    device::<0x37>,
+    device::<0x38>,
+    device::<0x39>,
+    device::<0x3a>,
+    device::<0x3b>,
+    device::<0x3c>,
+    device::<0x3d>,
+    device::<0x3e>,
+    device::<0x3f>,
+    device::<0x40>,
+    device::<0x41>,
+    device::<0x42>,
+    device::<0x43>,
+    device::<0x44>,
+    device::<0x45>,
+    device::<0x46>,
+    device::<0x47>,
+    device::<0x48>,
+    device::<0x49>,
+    device::<0x4a>,
+    device::<0x4b>,
+    device::<0x4c>,
+    device::<0x4d>,
+    device::<0x4e>,
+    device::<0x4f>,
+    device::<0x50>,
+    device::<0x51>,
+    device::<0x52>,
+    device::<0x53>,
+    device::<0x54>,
+    device::<0x55>,
+    device::<0x56>,
+    device::<0x57>,
+    device::<0x58>,
+    device::<0x59>,
+    device::<0x5a>,
+    device::<0x5b>,
+    device::<0x5c>,
+    device::<0x5d>,
+    device::<0x5e>,
+    device::<0x5f>,
+    device::<0x60>,
+    device::<0x61>,
+    device::<0x62>,
+    device::<0x63>,
+    device::<0x64>,
+    device::<0x65>,
+    device::<0x66>,
+    device::<0x67>,
+    device::<0x68>,
+    device::<0x69>,
+    device::<0x6a>,
+    device::<0x6b>,
+    device::<0x6c>,
+    device::<0x6d>,
+    device::<0x6e>,
+    device::<0x6f>,
+];
+
+/// Registers the function run on every device interrupt.
+pub fn set_device_hook(hook: DeviceHook) {
+    *DEVICE_HOOK.lock() = Some(hook);
+}
+
 extern "x86-interrupt" fn tlb_flush(_frame: Frame) {
     lapic_write(0xB0, 0); // EOI
     crate::tlb::flush_local();
@@ -303,6 +397,11 @@ pub(crate) fn init() {
     let flush_gate = Gate::new(tlb_flush as *const () as u64, 0);
     // SAFETY: as above.
     unsafe { (*idt)[crate::tlb::FLUSH_VECTOR as usize] = flush_gate };
+    for (vector, handler) in DEVICE_VECTORS.zip(DEVICE_HANDLERS) {
+        let gate = Gate::new(handler as *const () as u64, 0);
+        // SAFETY: as above.
+        unsafe { (*idt)[vector as usize] = gate };
+    }
 
     load_idt();
 

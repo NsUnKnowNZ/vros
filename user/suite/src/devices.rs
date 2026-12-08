@@ -1,8 +1,8 @@
 //! PCI configuration access through `PciRoot` and `PciDevice` (M4 step 2).
 
-use crate::{Ctx, Outcome, ok_or};
+use crate::{Ctx, Outcome, ms_from_now, ok_or};
 use vros_rt::sys::{self, Handle};
-use vros_rt::{Error, RegionInfo, nr, object_type, pci, perm, rights, startup};
+use vros_rt::{Error, RegionInfo, nr, object_type, pci, perm, rights, signal, startup};
 
 /// The first function on bus 0 with this vendor and device ID.
 fn find(root: Handle, vendor: u16, device: u16) -> Result<Handle, &'static str> {
@@ -247,6 +247,131 @@ pub fn bars_and_ports(cx: &mut Ctx) -> Outcome {
         Error::AccessDenied,
     )?;
     for h in [status, read_only, region, host, blk] {
+        ok_or(sys::handle_close(h), "close failed")?;
+    }
+    Ok(())
+}
+
+/// Waits (polling, at most ~100 ms) until the i8042 status matches.
+fn i8042_wait(status: Handle, mask: u32, want: u32) -> Outcome {
+    let end = vros_rt::clock_ns() + 100_000_000;
+    while vros_rt::clock_ns() < end {
+        if ok_or(sys::ioport_read(status, 0, 1), "status read failed")? & mask == want {
+            return Ok(());
+        }
+    }
+    Err("the i8042 did not become ready")
+}
+
+/// Sends an i8042 command, optionally with a data byte.
+fn i8042_command(status: Handle, data: Handle, command: u32, arg: Option<u32>) -> Outcome {
+    i8042_wait(status, 2, 0)?;
+    ok_or(
+        sys::ioport_write(status, 0, 1, command),
+        "command write failed",
+    )?;
+    if let Some(arg) = arg {
+        i8042_wait(status, 2, 0)?;
+        ok_or(sys::ioport_write(data, 0, 1, arg), "data write failed")?;
+    }
+    Ok(())
+}
+
+/// Reads the next i8042 output byte.
+fn i8042_read(status: Handle, data: Handle) -> Result<u32, &'static str> {
+    i8042_wait(status, 1, 1)?;
+    ok_or(sys::ioport_read(data, 0, 1), "data read failed")
+}
+
+fn i8042_drain(status: Handle, data: Handle) -> Outcome {
+    for _ in 0..64 {
+        if ok_or(sys::ioport_read(status, 0, 1), "status read failed")? & 1 == 0 {
+            return Ok(());
+        }
+        ok_or(sys::ioport_read(data, 0, 1), "data read failed")?;
+    }
+    Err("the i8042 output buffer does not drain")
+}
+
+pub fn interrupts(cx: &mut Ctx) -> Outcome {
+    let root = startup::PCI_ROOT;
+    // Legacy: ISA IRQ 1 through the I/O APIC, raised by the i8042's
+    // "write keyboard output buffer" command.
+    let status = ok_or(
+        sys::ioport_range_create(root, 0x64, 1),
+        "no i8042 status port",
+    )?;
+    let data = ok_or(
+        sys::ioport_range_create(root, 0x60, 1),
+        "no i8042 data port",
+    )?;
+    let irq1 = ok_or(sys::interrupt_bind(root, 1), "cannot bind IRQ 1")?;
+    let (kind, _) = ok_or(sys::handle_info(irq1), "handle_info failed")?;
+    if kind != object_type::INTERRUPT {
+        return Err("interrupt_bind did not return an Interrupt");
+    }
+    if sys::interrupt_bind(root, 1) != Err(Error::InvalidArgument) {
+        return Err("IRQ 1 was bound twice");
+    }
+    cx.denied(
+        sys::interrupt_bind(root, 4),
+        nr::INTERRUPT_BIND,
+        root,
+        Error::AccessDenied,
+    )?;
+    i8042_drain(status, data)?;
+    i8042_command(status, data, 0x20, None)?;
+    let config = i8042_read(status, data)?;
+    i8042_command(status, data, 0x60, Some(config | 1))?;
+    i8042_drain(status, data)?;
+    ok_or(sys::interrupt_ack(irq1), "ack failed")?;
+    i8042_command(status, data, 0xD2, Some(0xAB))?;
+    let fired = sys::object_wait_one(irq1, signal::SIGNALED, ms_from_now(1000));
+    let byte = i8042_read(status, data);
+    ok_or(sys::interrupt_ack(irq1), "ack failed")?;
+    i8042_command(status, data, 0x60, Some(config))?;
+    i8042_drain(status, data)?;
+    if fired.is_err() {
+        return Err("IRQ 1 did not fire");
+    }
+    if byte? != 0xAB {
+        return Err("the i8042 returned another byte");
+    }
+    if sys::object_wait_one(irq1, signal::SIGNALED, ms_from_now(1)) != Err(Error::TimedOut) {
+        return Err("acknowledged interrupt still signaled");
+    }
+    // MSI-X: entries of virtio-blk.
+    let blk = find(root, 0x1AF4, 0x1042)?;
+    let msix = capability(blk, pci::CAP_MSIX)?.ok_or("virtio-blk has no MSI-X")?;
+    let v0 = ok_or(sys::interrupt_bind(blk, 0), "cannot bind MSI-X entry 0")?;
+    let control = ok_or(sys::pci_config_read(blk, msix + 2, 2), "read failed")?;
+    let command = ok_or(sys::pci_config_read(blk, pci::COMMAND, 2), "read failed")?;
+    if control & u32::from(pci::MSIX_ENABLE) == 0
+        || command & u32::from(pci::COMMAND_INTX_DISABLE) == 0
+    {
+        return Err("binding did not turn MSI-X on and INTx off");
+    }
+    let entries = (control & 0x7FF) + 1;
+    if sys::interrupt_bind(blk, 0) != Err(Error::InvalidArgument)
+        || sys::interrupt_bind(blk, entries) != Err(Error::InvalidArgument)
+    {
+        return Err("a bound or missing MSI-X entry was accepted");
+    }
+    if sys::object_wait_one(v0, signal::SIGNALED, ms_from_now(1)) != Err(Error::TimedOut) {
+        return Err("an idle MSI-X interrupt is signaled");
+    }
+    ok_or(sys::interrupt_ack(v0), "ack failed")?;
+    ok_or(sys::handle_close(v0), "close failed")?;
+    let v0 = ok_or(sys::interrupt_bind(blk, 0), "entry 0 not free after close")?;
+    // The MSI-X table's BAR holds nothing else on virtio-blk: the kernel's.
+    let table_bar = ok_or(sys::pci_config_read(blk, msix + 4, 4), "read failed")? & 7;
+    cx.denied(
+        sys::pci_bar_get(blk, table_bar),
+        nr::PCI_BAR_GET,
+        blk,
+        Error::AccessDenied,
+    )?;
+    for h in [v0, blk, irq1, data, status] {
         ok_or(sys::handle_close(h), "close failed")?;
     }
     Ok(())

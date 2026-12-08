@@ -950,6 +950,11 @@ fn on_wake(from_user: bool) {
     }
 }
 
+/// After a device interrupt woke a thread: as after a wake IPI.
+pub fn after_device_interrupt(from_user: bool) {
+    on_wake(from_user);
+}
+
 /// Timer and wake interrupts taken by all CPUs so far.
 pub fn interrupt_count() -> u64 {
     CPUS.iter().map(|c| c.lock().interrupts).sum()
