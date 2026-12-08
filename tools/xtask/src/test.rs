@@ -636,17 +636,125 @@ pub fn run_m4() -> Result<()> {
     }
 }
 
-/// `cargo xtask test --m5`: the M5 image on 4 CPUs (the exit criterion's
-/// machine, docs/plans/M5.md step 10).
-pub fn run_m5() -> Result<()> {
+/// `cargo xtask test --m5`: the shell's golden screenshots at scale 1.0
+/// and 1.5, then the M5 image on 4 CPUs (the exit criterion's machine,
+/// docs/plans/M5.md step 10). `bless` replaces the golden images.
+pub fn run_m5(bless: bool) -> Result<()> {
+    let mut ok = true;
+    for scale in [1000, 1500] {
+        let image = build::image(build::Kind::M5Shell(scale), None)?;
+        println!("M5 shell image: {}", image.summary());
+        ok &= m5_shell_check(&image, scale, bless)?;
+    }
     let image = build::image(build::Kind::M5, None)?;
     println!("M5 image: {}", image.summary());
-    if m5_check(&image, 4)? {
+    ok &= m5_check(&image, 4)?;
+    if ok {
         println!("M5 checks: PASSED (reports in build/)");
         Ok(())
     } else {
         Err("M5 checks FAILED (reports in build/)".into())
     }
+}
+
+/// The shell alone at `scale` (thousandths): its screen matches
+/// `tests/golden/shell-<scale>.png` exactly.
+fn m5_shell_check(image: &build::Image, scale: u32, bless: bool) -> Result<bool> {
+    let label = format!("{}.{}", scale / 1000, scale % 1000 / 100);
+    let shot = root().join("build").join(format!("m5-shell-{label}.ppm"));
+    let _ = std::fs::remove_file(&shot);
+    let file = shot.to_string_lossy().replace('\\', "\\\\");
+    let mut hook = |line: &str| -> Vec<String> {
+        if line.contains("shell: ready") {
+            vec![format!(
+                "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}"
+            )]
+        } else {
+            Vec::new()
+        }
+    };
+    let session = boot_with(&image.path, 4, false, Duration::from_secs(60), &mut hook)?;
+    let text: Vec<&str> = session.lines.iter().map(|(_, l)| l.as_str()).collect();
+    let mut checks = Vec::new();
+    let ready = text.iter().find(|l| l.contains("shell: ready"));
+    checks.push(Check {
+        name: "the shell shows its surfaces",
+        ok: ready.is_some(),
+        detail: ready.map_or_else(
+            || {
+                text.iter()
+                    .find(|l| l.starts_with("shell: "))
+                    .map_or("no line from the shell".into(), |l| l.to_string())
+            },
+            |l| l.to_string(),
+        ),
+    });
+    let golden_path = root()
+        .join("tests")
+        .join("golden")
+        .join(format!("shell-{label}.png"));
+    let screen = std::fs::read(&shot)
+        .map_err(|e| e.to_string())
+        .and_then(|b| crate::screen::Rgb::parse_ppm(&b));
+    let golden_check = match screen {
+        Err(e) => Check {
+            name: "shell screen matches its golden image",
+            ok: false,
+            detail: format!("no screenshot: {e}"),
+        },
+        Ok(actual) if bless => {
+            actual.save_png(&golden_path)?;
+            Check {
+                name: "shell screen matches its golden image",
+                ok: true,
+                detail: format!("blessed {}", golden_path.display()),
+            }
+        }
+        Ok(actual) => {
+            let golden = crate::screen::Rgb::load_png(&golden_path);
+            let ok = golden.as_ref().is_ok_and(|g| *g == actual);
+            if !ok {
+                let _ = actual.save_png(
+                    &root()
+                        .join("build")
+                        .join(format!("shell-{label}-actual.png")),
+                );
+            }
+            Check {
+                name: "shell screen matches its golden image",
+                ok,
+                detail: match golden {
+                    Ok(_) if ok => format!("tests/golden/shell-{label}.png, exact match"),
+                    Ok(g) => {
+                        let differ = g
+                            .data
+                            .chunks(3)
+                            .zip(actual.data.chunks(3))
+                            .filter(|(a, b)| a != b)
+                            .count();
+                        format!(
+                            "{differ} pixels differ (actual saved as build/shell-{label}-actual.png)"
+                        )
+                    }
+                    Err(e) => format!("cannot load the golden image: {e}"),
+                },
+            }
+        }
+    };
+    checks.push(golden_check);
+    exit_checks(&session, &mut checks);
+    let ok = checks.iter().all(|c| c.ok);
+    let report = session_report(
+        &format!(
+            "VROS M5 shell at scale {label} ({})\nimage sha256 {}",
+            accel_label(),
+            image.sha256
+        ),
+        &session,
+        &checks,
+    );
+    print_report(&format!("m5-shell-{label}-report.txt"), &report, ok);
+    Ok(ok)
 }
 
 /// What `m5check` shows (user/m5check: the same numbers): size, place,

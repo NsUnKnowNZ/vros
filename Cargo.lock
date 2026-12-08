@@ -311,6 +311,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "platform-vros"
+version = "0.1.0"
+dependencies = [
+ "vros-rt",
+ "vros-ui",
+]
+
+[[package]]
 name = "png"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -453,6 +461,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "digest",
+]
+
+[[package]]
+name = "shell"
+version = "0.1.0"
+dependencies = [
+ "platform-vros",
+ "vros-archive",
+ "vros-rt",
+ "vros-shell",
+ "vros-ui",
 ]
 
 [[package]]
@@ -742,6 +761,14 @@ dependencies = [
  "dlmalloc",
  "rustc-std-workspace-core",
  "vros-abi",
+]
+
+[[package]]
+name = "vros-shell"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "vros-ui",
 ]
 
 [[package]]

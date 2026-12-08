@@ -165,6 +165,8 @@ fn clippy() -> Result<()> {
                 "input-ps2",
                 "display",
                 "m5check",
+                "shell",
+                "platform-vros",
                 "vros-block",
                 "vros-rt",
                 "vros-virtio",
@@ -258,6 +260,8 @@ fn host_tests() -> Result<()> {
             "vros-text",
             "-p",
             "vros-ui",
+            "-p",
+            "vros-shell",
             "--features",
             "vros-archive/alloc",
         ])

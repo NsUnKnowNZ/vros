@@ -1,0 +1,41 @@
+# Manifest of the M5 shell images (`cargo xtask test --m5`, golden
+# screenshots): the display at a given scale (the harness puts it in place
+# of SCALE) and the shell, which ends the run once it has been shown.
+
+[[service]]
+name = "fs"
+image = "bin/fs"
+reason = "file service for the boot archive"
+args = ["{boot-archive}", "{accept}"]
+capabilities = ["boot-archive", "accept"]
+restart = "always"
+threads = 4
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept", "sched-control"]
+restart = "always"
+memory_mib = 256
+processes = 8
+
+[[service]]
+name = "shell"
+image = "bin/shell"
+reason = "the rail and the Command surface"
+args = ["--exit-when-shown"]
+capabilities = ["boot-archive", "connect:devmgr"]
+depends = ["devmgr"]
+restart = "never"
+memory_mib = 64
+shutdown_on_exit = true
+
+[[driver]]
+name = "display"
+image = "bin/display"
+pci = { vendor = 0x1af4, device = 0x1050 }
+provides = "display"
+args = ["--scale", "SCALE"]
+memory_mib = 96
+reserve = { budget_us = 4000, period_us = 16667 }

@@ -1,0 +1,14 @@
+[package]
+name = "platform-vros"
+description = "The vros-ui Platform on VROS: surfaces and frames from the display service (vros_abi::dispproto)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-rt = { path = "../../user/rt" }
+vros-ui = { path = "../ui" }
+
+[lints]
+workspace = true

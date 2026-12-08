@@ -291,9 +291,16 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     let manifest = match kind {
         Kind::M4 => root().join("tools").join("m4").join("manifest.toml"),
         Kind::M5 => root().join("tools").join("m5").join("manifest.toml"),
+        Kind::M5Shell(_) => root().join("tools").join("m5").join("shell.toml"),
         _ => root().join("system").join("manifest.toml"),
     };
-    let manifest = read(&manifest)?;
+    let mut manifest = read(&manifest)?;
+    if let Kind::M5Shell(scale_milli) = kind {
+        let scale = format!("\"{}.{:03}\"", scale_milli / 1000, scale_milli % 1000);
+        manifest = String::from_utf8_lossy(&manifest)
+            .replace("\"SCALE\"", &scale)
+            .into_bytes();
+    }
     let mut owned: Vec<(String, u16, Vec<u8>)> = vec![
         (
             "bin/fs".into(),
@@ -329,6 +336,36 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             "bin/m4check".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("m4check", target_dir)?)?,
+        ),
+        (
+            "bin/shell".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("shell", target_dir)?)?,
+        ),
+        (
+            "fonts/IBMPlexSans-Variable.ttf".into(),
+            0,
+            read(
+                &root()
+                    .join("assets")
+                    .join("fonts")
+                    .join("IBMPlexSans-Variable.ttf"),
+            )?,
+        ),
+        (
+            "fonts/IBMPlexMono-Regular.ttf".into(),
+            0,
+            read(
+                &root()
+                    .join("assets")
+                    .join("fonts")
+                    .join("IBMPlexMono-Regular.ttf"),
+            )?,
+        ),
+        (
+            "fonts/OFL.txt".into(),
+            0,
+            read(&root().join("assets").join("fonts").join("OFL.txt"))?,
         ),
         (
             "bin/m5check".into(),
@@ -382,6 +419,10 @@ pub enum Kind {
     /// `build/vros-m5.img`: `init` starts `supervisor` with the M5 test
     /// manifest (`tools/m5/manifest.toml`).
     M5,
+    /// `build/vros-m5-shell-<scale>.img`: the shell alone on a display of
+    /// that scale (thousandths), for its golden screenshots
+    /// (`tools/m5/shell.toml`).
+    M5Shell(u32),
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -417,7 +458,9 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let archive = match kind {
         Kind::Std | Kind::Exit => Some(std_archive(&target_dir, kind)?),
-        Kind::Normal | Kind::M4 | Kind::M5 => Some(system_archive(&target_dir, kind)?),
+        Kind::Normal | Kind::M4 | Kind::M5 | Kind::M5Shell(_) => {
+            Some(system_archive(&target_dir, kind)?)
+        }
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -461,17 +504,18 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
                 .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         }
     }
-    let name = match kind {
-        Kind::Normal => "vros.img",
-        Kind::Test => "vros-test.img",
-        Kind::Suite => "vros-suite.img",
-        Kind::Idle => "vros-idle.img",
-        Kind::Std => "vros-std.img",
-        Kind::Exit => "vros-m3.img",
-        Kind::M4 => "vros-m4.img",
-        Kind::M5 => "vros-m5.img",
+    let name: String = match kind {
+        Kind::M5Shell(s) => format!("vros-m5-shell-{}.{}.img", s / 1000, s % 1000 / 100),
+        Kind::Normal => "vros.img".into(),
+        Kind::Test => "vros-test.img".into(),
+        Kind::Suite => "vros-suite.img".into(),
+        Kind::Idle => "vros-idle.img".into(),
+        Kind::Std => "vros-std.img".into(),
+        Kind::Exit => "vros-m3.img".into(),
+        Kind::M4 => "vros-m4.img".into(),
+        Kind::M5 => "vros-m5.img".into(),
     };
-    let path = out_dir.join(name);
+    let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let sha256 = hex_sha256(&disk);
     let sha_path = out_dir.join(format!("{name}.sha256"));

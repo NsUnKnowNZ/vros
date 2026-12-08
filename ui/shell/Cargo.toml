@@ -1,0 +1,14 @@
+[package]
+name = "vros-shell"
+description = "The shell's surfaces (DESIGN.md §6): the rail and the Command surface, drawn from tokens on any Platform."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libm = "0.2"
+vros-ui = { path = "../ui" }
+
+[lints]
+workspace = true

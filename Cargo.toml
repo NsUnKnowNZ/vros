@@ -30,9 +30,12 @@ members = [
     "user/input-ps2",
     "user/display",
     "user/m5check",
+    "user/shell",
     "ui/tokens",
     "ui/text",
     "ui/ui",
+    "ui/shell",
+    "ui/platform-vros",
     "tools/xtask",
 ]
 # Plain `cargo build` at the root only builds the host tool; every other crate is

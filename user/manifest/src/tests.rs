@@ -146,10 +146,23 @@ fn m4_test_manifest_parses() {
 }
 
 #[test]
+fn m5_manifests_parse() {
+    for text in [
+        include_str!("../../../tools/m5/manifest.toml"),
+        include_str!("../../../tools/m5/shell.toml"),
+    ] {
+        let m = Manifest::parse(text).unwrap();
+        assert!(m.service.iter().any(|s| s.shutdown_on_exit));
+        assert_eq!(m.driver[0].name, "display");
+        assert!(m.driver[0].reserve.is_some());
+    }
+}
+
+#[test]
 fn default_manifest_parses() {
     let m = Manifest::parse(include_str!("../../../system/manifest.toml")).unwrap();
     let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["fs", "devmgr"]);
+    assert_eq!(names, ["fs", "devmgr", "shell"]);
     let drivers: Vec<&str> = m.driver.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(
         drivers,

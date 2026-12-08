@@ -95,7 +95,7 @@ fn main() -> ExitCode {
         Some("test") if flag("--std") => test::run_std(),
         Some("test") if flag("--m3") => test::run_m3(),
         Some("test") if flag("--m4") => test::run_m4(),
-        Some("test") if flag("--m5") => test::run_m5(),
+        Some("test") if flag("--m5") => test::run_m5(flag("--bless")),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
