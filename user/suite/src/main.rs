@@ -313,15 +313,22 @@ fn fair_share(_: &mut Ctx) -> Outcome {
         ok_or(sys::thread_start(t), "thread_start failed")?;
     }
     let timer = ok_or(sys::timer_create(), "timer_create failed")?;
+    let start = clock_ns();
     ok_or(
-        sys::timer_set(timer, ms_from_now(300), 0),
+        sys::timer_set(timer, start + 300_000_000, 0),
         "timer_set failed",
     )?;
     ok_or(
         sys::object_wait_one(timer, signal::SIGNALED, ms_from_now(10_000)),
         "timer did not fire",
     )?;
+    let woke_ms = (clock_ns() - start) / 1_000_000;
     STOP.store(true, Ordering::Relaxed);
+    println!(
+        "measure: user::fair_share_window_ms {woke_ms} spins {} {}",
+        SPINS[0].load(Ordering::Relaxed),
+        SPINS[1].load(Ordering::Relaxed)
+    );
     let mut cpu = [0u64; 2];
     for (i, &t) in threads.iter().enumerate() {
         ok_or(
