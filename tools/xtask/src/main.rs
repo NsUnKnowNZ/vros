@@ -16,6 +16,7 @@
 
 mod build;
 mod crates;
+mod disk;
 mod image;
 mod lint;
 mod qemu;

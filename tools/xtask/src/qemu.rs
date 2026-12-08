@@ -139,9 +139,10 @@ pub enum Mode {
 pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
     let (code, vars) = firmware()?;
     let mut cmd = Command::new(qemu_binary());
+    // Interrupt remapping (intremap=on) needs the split irqchip under KVM.
     cmd.args([
         "-machine",
-        "q35",
+        "q35,kernel-irqchip=split",
         "-m",
         "2G",
         "-nodefaults",
@@ -174,6 +175,21 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         "format=raw,file={},if=ide,snapshot=on",
         image.display()
     ));
+    // M4 devices (docs/plans/M4.md): the IOMMU, which every bus-mastering
+    // device sits behind (ARCHITECTURE.md §3.3), a virtio-blk data disk of
+    // known bytes, and a virtio keyboard. The i8042 is part of q35.
+    let (data, _) = crate::disk::data_disk()?;
+    cmd.args(["-device", "intel-iommu,intremap=on"]);
+    cmd.arg("-drive").arg(format!(
+        "if=none,id=data,format=raw,readonly=on,file={}",
+        data.display()
+    ));
+    cmd.args([
+        "-device",
+        "virtio-blk-pci,drive=data,disable-legacy=on,iommu_platform=on",
+        "-device",
+        "virtio-keyboard-pci,disable-legacy=on,iommu_platform=on",
+    ]);
     match mode {
         Mode::Interactive => {
             cmd.args(["-serial", "stdio"]);

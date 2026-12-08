@@ -460,6 +460,7 @@ dependencies = [
  "png",
  "sha2",
  "vros-archive",
+ "vros-blake3",
 ]
 
 [[package]]
