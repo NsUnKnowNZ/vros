@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+libm = "0.2"
 vros-rt = { path = "../rt" }
 vros-virtio = { path = "../virtio" }
 vros-tokens = { path = "../../ui/tokens" }

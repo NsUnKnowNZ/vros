@@ -21,8 +21,9 @@
 //!   1 and 3), from `(x0, y0)` to `(x1, y1)`; with `repeat` it goes back
 //!   and forth until the next `PLACE` or `ANIMATE`.
 //! - [`op::DESTROY`] `(id)`.
-//! - [`op::STATS`]: the compositor's frame-time and present record
-//!   ([`Stats`]).
+//! - [`op::STATS`] `(reset)`: the compositor's frame-time and present
+//!   record ([`Stats`]) since the last reset; a non-zero `reset` starts a
+//!   new record after this one is read.
 
 /// Request codes.
 pub mod op {
@@ -165,7 +166,10 @@ impl<const N: usize> Default for Writer<N> {
 
 impl<const N: usize> Writer<N> {
     pub fn new() -> Self {
-        Writer { buf: [0; N], len: 0 }
+        Writer {
+            buf: [0; N],
+            len: 0,
+        }
     }
 
     /// Appends `bytes` (dropped if they do not fit; callers size `N`).

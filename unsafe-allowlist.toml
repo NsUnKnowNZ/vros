@@ -17,4 +17,5 @@
 "user/blk-virtio" = 0  # driver (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/input-virtio" = 0 # driver (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/input-ps2" = 0   # driver (unsafe only via vros_rt::entry! and #[global_allocator])
+"user/m5check" = 0     # M5 test client (unsafe only via vros_rt::entry!)
 "user/display" = 0     # display service (unsafe only via vros_rt::entry! and #[global_allocator])

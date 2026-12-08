@@ -89,7 +89,10 @@ fn refuses_mistakes() {
         Manifest::parse(&nodev),
         Err(ManifestError::NoDevice("input-ps2".into()))
     );
-    for bad in ["budget_us = 0, period_us = 1000", "budget_us = 2000, period_us = 1000"] {
+    for bad in [
+        "budget_us = 0, period_us = 1000",
+        "budget_us = 2000, period_us = 1000",
+    ] {
         let reserve = SAMPLE.replace(
             "provides = \"block\"",
             &format!("provides = \"block\"\nreserve = {{ {bad} }}"),
@@ -148,7 +151,10 @@ fn default_manifest_parses() {
     let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["fs", "devmgr"]);
     let drivers: Vec<&str> = m.driver.iter().map(|d| d.name.as_str()).collect();
-    assert_eq!(drivers, ["blk-virtio", "input-virtio", "input-ps2", "display"]);
+    assert_eq!(
+        drivers,
+        ["blk-virtio", "input-virtio", "input-ps2", "display"]
+    );
     assert!(m.driver[3].reserve.is_some());
     assert!(m.service.iter().all(|s| !s.shutdown_on_exit));
 }

@@ -1,0 +1,39 @@
+# Manifest of the M5 test image (`cargo xtask test --m5`): the display
+# service with its reservation, and `m5check`, which ends the run.
+
+[[service]]
+name = "fs"
+image = "bin/fs"
+reason = "file service for the boot archive"
+args = ["{boot-archive}", "{accept}"]
+capabilities = ["boot-archive", "accept"]
+restart = "always"
+threads = 4
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept", "sched-control"]
+restart = "always"
+memory_mib = 256
+processes = 8
+
+[[service]]
+name = "m5check"
+image = "bin/m5check"
+reason = "shows surfaces and an animation through the display service"
+args = ["60"]
+capabilities = ["connect:devmgr"]
+depends = ["devmgr"]
+restart = "never"
+memory_mib = 32
+shutdown_on_exit = true
+
+[[driver]]
+name = "display"
+image = "bin/display"
+pci = { vendor = 0x1af4, device = 0x1050 }
+provides = "display"
+memory_mib = 96
+reserve = { budget_us = 4000, period_us = 16667 }

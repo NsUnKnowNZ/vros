@@ -1,0 +1,19 @@
+[package]
+name = "m5check"
+description = "M5 test client: surfaces, commits, placement and a 60 s animation through the display service."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "m5check"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-ui = { path = "../../ui/ui" }
+
+[lints]
+workspace = true

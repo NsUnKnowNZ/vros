@@ -164,6 +164,7 @@ fn clippy() -> Result<()> {
                 "input-virtio",
                 "input-ps2",
                 "display",
+                "m5check",
                 "vros-block",
                 "vros-rt",
                 "vros-virtio",

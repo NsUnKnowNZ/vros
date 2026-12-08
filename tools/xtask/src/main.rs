@@ -82,6 +82,8 @@ fn main() -> ExitCode {
                 build::Kind::Exit
             } else if flag("--m4") {
                 build::Kind::M4
+            } else if flag("--m5") {
+                build::Kind::M5
             } else {
                 build::Kind::Normal
             };
@@ -93,6 +95,7 @@ fn main() -> ExitCode {
         Some("test") if flag("--std") => test::run_std(),
         Some("test") if flag("--m3") => test::run_m3(),
         Some("test") if flag("--m4") => test::run_m4(),
+        Some("test") if flag("--m5") => test::run_m5(),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
@@ -100,7 +103,7 @@ fn main() -> ExitCode {
         Some("sysroot") => sysroot::prepare().map(|_| ()),
         _ => {
             println!(
-                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4] | run | test [--bless | --std | --m3 | --m4] | repro | lint | sysroot>"
+                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5] | run | test [--bless | --std | --m3 | --m4 | --m5] | repro | lint | sysroot>"
             );
             Ok(())
         }

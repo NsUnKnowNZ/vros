@@ -136,6 +136,7 @@ dependencies = [
 name = "display"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "vros-rt",
  "vros-tokens",
  "vros-ui",
@@ -267,6 +268,14 @@ dependencies = [
  "vros-input",
  "vros-rt",
  "vros-virtio",
+]
+
+[[package]]
+name = "m5check"
+version = "0.1.0"
+dependencies = [
+ "vros-rt",
+ "vros-ui",
 ]
 
 [[package]]
@@ -800,6 +809,7 @@ dependencies = [
  "vros-blake3",
  "vros-manifest",
  "vros-tokens",
+ "vros-ui",
 ]
 
 [[package]]

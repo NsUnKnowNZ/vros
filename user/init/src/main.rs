@@ -180,7 +180,11 @@ fn start_supervisor(file: &vros_archive::File<'_>) -> Result<sys::Handle, Error>
             stdio: [Stdio::Null, Stdio::Console, Stdio::Console],
             namespace: None,
             spawn_account: Some(account),
-            extra: &[startup::PCI_ROOT, startup::BOOT_ARCHIVE, startup::SCHED_CONTROL],
+            extra: &[
+                startup::PCI_ROOT,
+                startup::BOOT_ARCHIVE,
+                startup::SCHED_CONTROL,
+            ],
         };
         let (mut pci, mut arc, mut sched) = ([0u8; 10], [0u8; 10], [0u8; 10]);
         let pci = decimal(s.extra_number(0), &mut pci);

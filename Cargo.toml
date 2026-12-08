@@ -29,6 +29,7 @@ members = [
     "user/input-virtio",
     "user/input-ps2",
     "user/display",
+    "user/m5check",
     "ui/tokens",
     "ui/text",
     "ui/ui",

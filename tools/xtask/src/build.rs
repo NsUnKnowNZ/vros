@@ -288,10 +288,10 @@ fn std_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
 /// starts the manifest's services.
 fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
-    let manifest = if kind == Kind::M4 {
-        root().join("tools").join("m4").join("manifest.toml")
-    } else {
-        root().join("system").join("manifest.toml")
+    let manifest = match kind {
+        Kind::M4 => root().join("tools").join("m4").join("manifest.toml"),
+        Kind::M5 => root().join("tools").join("m5").join("manifest.toml"),
+        _ => root().join("system").join("manifest.toml"),
     };
     let manifest = read(&manifest)?;
     let mut owned: Vec<(String, u16, Vec<u8>)> = vec![
@@ -331,6 +331,11 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&user_program("m4check", target_dir)?)?,
         ),
         (
+            "bin/m5check".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("m5check", target_dir)?)?,
+        ),
+        (
             "bin/supervisor".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("supervisor", target_dir)?)?,
@@ -339,6 +344,9 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     ];
     if kind != Kind::M4 {
         owned.retain(|(path, _, _)| path != "bin/m4check");
+    }
+    if kind != Kind::M5 {
+        owned.retain(|(path, _, _)| path != "bin/m5check");
     }
     owned.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<(&str, u16, &[u8])> = owned
@@ -371,6 +379,9 @@ pub enum Kind {
     /// `build/vros-m4.img`: `init` starts `supervisor` with the M4 test
     /// manifest (`tools/m4/manifest.toml`).
     M4,
+    /// `build/vros-m5.img`: `init` starts `supervisor` with the M5 test
+    /// manifest (`tools/m5/manifest.toml`).
+    M5,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -406,7 +417,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let archive = match kind {
         Kind::Std | Kind::Exit => Some(std_archive(&target_dir, kind)?),
-        Kind::Normal | Kind::M4 => Some(system_archive(&target_dir, kind)?),
+        Kind::Normal | Kind::M4 | Kind::M5 => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -458,6 +469,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::Std => "vros-std.img",
         Kind::Exit => "vros-m3.img",
         Kind::M4 => "vros-m4.img",
+        Kind::M5 => "vros-m5.img",
     };
     let path = out_dir.join(name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

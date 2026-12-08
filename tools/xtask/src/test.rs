@@ -636,6 +636,176 @@ pub fn run_m4() -> Result<()> {
     }
 }
 
+/// `cargo xtask test --m5`: the M5 image on 4 CPUs (the exit criterion's
+/// machine, docs/plans/M5.md step 10).
+pub fn run_m5() -> Result<()> {
+    let image = build::image(build::Kind::M5, None)?;
+    println!("M5 image: {}", image.summary());
+    if m5_check(&image, 4)? {
+        println!("M5 checks: PASSED (reports in build/)");
+        Ok(())
+    } else {
+        Err("M5 checks FAILED (reports in build/)".into())
+    }
+}
+
+/// What `m5check` shows (user/m5check: the same numbers): size, place,
+/// opacity and premultiplied colour of surfaces A, B and C.
+const M5_A: (i32, i32, i32, i32, u32) = (200, 150, 480, 320, 0xFF30_60C0);
+const M5_B: (i32, i32, i32, i32, u32) = (500, 300, 320, 240, 0x8080_8080);
+const M5_C: (i32, i32, i32, i32, u32) = (100, 700, 160, 160, 0xFFE0_8020);
+const M5_C_OPACITY: u8 = 192;
+
+fn m5_check(image: &build::Image, smp: u32) -> Result<bool> {
+    let shot = root().join("build").join("m5-static.ppm");
+    let _ = std::fs::remove_file(&shot);
+    let file = shot.to_string_lossy().replace('\\', "\\\\");
+    let mut hook = |line: &str| -> Vec<String> {
+        if line.contains("m5check: ") && line.contains("static frame ready") {
+            vec![format!(
+                "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}"
+            )]
+        } else {
+            Vec::new()
+        }
+    };
+    let extra = Duration::from_secs(
+        std::env::var("VROS_M5_TIMEOUT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(180),
+    );
+    let session = boot_with(&image.path, smp, false, extra, &mut hook)?;
+    let text: Vec<&str> = session.lines.iter().map(|(_, l)| l.as_str()).collect();
+    let has = |s: &str| text.iter().any(|l| l.contains(s));
+    let mut checks = Vec::new();
+    checks.push(Check {
+        name: "display drives virtio-gpu at 1920x1080 in its CPU reservation",
+        ok: has("display: 1920x1080 at scale 1.000, 60 Hz, virtio-gpu 2D, reserved CPU time"),
+        detail: text
+            .iter()
+            .find(|l| l.contains("display: "))
+            .map_or("no display line".into(), |l| l.to_string()),
+    });
+    let screen = std::fs::read(&shot)
+        .map_err(|e| e.to_string())
+        .and_then(|b| crate::screen::Rgb::parse_ppm(&b));
+    let (ok, detail) = match &screen {
+        Ok(rgb) => m5_pixels(rgb),
+        Err(e) => (false, format!("no screenshot: {e}")),
+    };
+    checks.push(Check {
+        name: "surfaces composed with alpha and opacity over surface.sunken (screenshot)",
+        ok,
+        detail,
+    });
+    let shown = text
+        .iter()
+        .find_map(|l| l.split("m5check: second buffer shown ").nth(1));
+    checks.push(Check {
+        name: "a commit into the second buffer is shown and signalled",
+        ok: shown.is_some(),
+        detail: shown.map_or("no commit line from m5check".into(), |s| s.to_string()),
+    });
+    let anim = text.iter().find_map(|l| {
+        let rest = l.split("m5check: animation: ").nth(1)?;
+        let num = |key: &str| -> Option<u64> {
+            let before = rest.split(key).next()?;
+            before
+                .rsplit(|c: char| !c.is_ascii_digit())
+                .find(|t| !t.is_empty())?
+                .parse()
+                .ok()
+        };
+        Some((
+            rest.to_string(),
+            num(" frames")?,
+            num(" missed")?,
+            num(" us, max")?,
+        ))
+    });
+    // ARCHITECTURE.md §12: frame time and presents are enforced with
+    // hardware acceleration only; under TCG they are reported.
+    let enforce = qemu::accelerated();
+    checks.push(Check {
+        name: "60 s animation: p99 frame time <= 4 ms, no missed presents (KVM only)",
+        ok: anim.as_ref().is_some_and(|(_, frames, missed, p99)| {
+            *frames > 0 && (!enforce || (*missed == 0 && *p99 <= 4000 && *frames >= 3000))
+        }),
+        detail: anim
+            .as_ref()
+            .map_or("no animation line from m5check".into(), |(t, ..)| {
+                format!(
+                    "{t}{}",
+                    if enforce {
+                        ""
+                    } else {
+                        " (reported only under TCG)"
+                    }
+                )
+            }),
+    });
+    checks.push(Check {
+        name: "m5check passes",
+        ok: has("m5check: all checks passed"),
+        detail: text
+            .iter()
+            .find(|l| l.contains("m5check: FAILED"))
+            .map_or(String::new(), |l| l.to_string()),
+    });
+    exit_checks(&session, &mut checks);
+    let ok = checks.iter().all(|c| c.ok);
+    let report = session_report(
+        &format!(
+            "VROS M5 checks, {smp} CPU(s) ({})\nimage sha256 {}",
+            accel_label(),
+            image.sha256
+        ),
+        &session,
+        &checks,
+    );
+    print_report(&format!("m5-smp{smp}-report.txt"), &report, ok);
+    Ok(ok)
+}
+
+/// Compares sample pixels of the static frame with what `vros-ui`'s
+/// blending gives for m5check's surfaces.
+fn m5_pixels(rgb: &crate::screen::Rgb) -> (bool, String) {
+    use vros_ui::canvas::{Paint, over, scale};
+    let bg = Paint::from(&vros_tokens::Tokens::base().surface.sunken).0;
+    let (a, b, c) = (M5_A.4, M5_B.4, scale(M5_C.4, M5_C_OPACITY));
+    let samples = [
+        ("background", 10, 10, bg),
+        ("A", M5_A.0 + 20, M5_A.1 + 20, over(a, bg)),
+        (
+            "B over background",
+            M5_B.0 + M5_B.2 - 20,
+            M5_B.1 + M5_B.3 - 20,
+            over(b, bg),
+        ),
+        ("B over A", M5_B.0 + 20, M5_B.1 + 20, over(b, over(a, bg))),
+        ("C at 75% opacity", M5_C.0 + 20, M5_C.1 + 20, over(c, bg)),
+    ];
+    let mut ok = rgb.width == 1920 && rgb.height == 1080;
+    let mut detail = format!("{}x{}", rgb.width, rgb.height);
+    for (name, x, y, want) in samples {
+        let at = (y as usize * rgb.width + x as usize) * 3;
+        let got = rgb.data.get(at..at + 3).map(|p| (p[0], p[1], p[2]));
+        let want = ((want >> 16) as u8, (want >> 8) as u8, want as u8);
+        let hit = got == Some(want);
+        ok &= hit;
+        detail.push_str(&format!(
+            "; {name} {}",
+            if hit {
+                "ok".to_string()
+            } else {
+                format!("{got:?}, expected {want:?}")
+            }
+        ));
+    }
+    (ok, detail)
+}
+
 /// Extra time for the M4 run (256 MiB read and hashed, twice), in
 /// seconds; `VROS_M4_TIMEOUT` overrides it.
 fn m4_extra() -> Duration {

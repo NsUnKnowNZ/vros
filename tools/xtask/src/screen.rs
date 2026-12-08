@@ -72,7 +72,7 @@ impl Rgb {
         })
     }
 
-    fn parse_ppm(bytes: &[u8]) -> Result<Rgb> {
+    pub fn parse_ppm(bytes: &[u8]) -> Result<Rgb> {
         // "P6\n<w> <h>\n255\n" then binary RGB.
         let mut fields = Vec::new();
         let mut pos = 0;

@@ -52,7 +52,10 @@ impl core::fmt::Display for GpuError {
         match self {
             Self::Call(what, e) => write!(f, "{what}: {e:?}"),
             Self::Device(command, answer) => {
-                write!(f, "the device answered command {command:#x} with {answer:#x}")
+                write!(
+                    f,
+                    "the device answered command {command:#x} with {answer:#x}"
+                )
             }
             Self::Timeout => f.write_str("the device did not answer within 1 s"),
             Self::NoOutput => f.write_str("the device reports no enabled output"),
@@ -142,7 +145,11 @@ impl Gpu {
         let full = Rect::new(0, 0, self.width as i32, self.height as i32);
         let mut batch = [(0usize, 0usize); SLOTS];
         let mut n = 0;
-        for r in damage.iter().map(|r| r.intersect(&full)).filter(|r| !r.is_empty()) {
+        for r in damage
+            .iter()
+            .map(|r| r.intersect(&full))
+            .filter(|r| !r.is_empty())
+        {
             if n + 2 > SLOTS {
                 self.run(&batch[..n])?;
                 n = 0;
