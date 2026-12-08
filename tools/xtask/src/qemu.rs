@@ -147,8 +147,14 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         "2G",
         "-nodefaults",
         "-no-reboot",
+        // The display (docs/plans/M5.md): virtio-gpu with a VGA side, so
+        // the firmware still gives the boot console a linear framebuffer
+        // until `display` takes the output over; 1920×1080 is the mode it
+        // reports as preferred.
         "-vga",
-        "std",
+        "none",
+        "-device",
+        "virtio-vga,xres=1920,yres=1080,disable-legacy=on,iommu_platform=on",
     ]);
     let smp = match mode {
         Mode::Interactive => 1,
