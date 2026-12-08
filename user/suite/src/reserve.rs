@@ -211,9 +211,10 @@ pub fn budget_enforced(_: &mut Ctx) -> Outcome {
         s.overruns
     );
     // 20% reserved plus half of the other 80% as a Fair thread: about 60%
-    // against 40%. Unenforced, the reserved spinner would take it all.
-    if pct(1) < 30 {
-        return Err("the Fair thread got under 30%: the budget was not enforced");
+    // against 40% (29% seen under TCG on a busy CI host). Unenforced, the
+    // reserved spinner would take it all.
+    if pct(1) < 20 {
+        return Err("the Fair thread got under 20%: the budget was not enforced");
     }
     if pct(0) < 50 {
         return Err("the reserved thread got under 50% (budget plus Fair share)");
