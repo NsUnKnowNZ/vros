@@ -204,7 +204,13 @@ impl Transport {
 
     /// Hands `queue` to the device as queue `index`, interrupting through
     /// MSI-X entry `vector` (or [`NO_VECTOR`]).
+    /// The queue may not be larger than [`Transport::queue_max`]: QEMU 11
+    /// marks a device given a larger one as broken (QEMU 8 let it pass).
     pub fn queue_enable(&self, index: u16, queue: &mut Queue, vector: u16) -> Result<(), Error> {
+        let max = self.queue_max(index);
+        if queue.size > max {
+            return Err(Error::InvalidArgument);
+        }
         self.common_write::<u16>(QUEUE_SELECT, index);
         self.common_write::<u16>(QUEUE_SIZE, queue.size);
         self.common_write::<u16>(QUEUE_MSIX_VECTOR, vector);
