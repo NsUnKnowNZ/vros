@@ -148,6 +148,22 @@ pub mod nr {
     /// (`AccessDenied`) where [`pci`](super::pci) says the kernel keeps the
     /// register.
     pub const PCI_CONFIG_WRITE: usize = 92;
+    /// `pci_bar_get(h, bar) -> h`: base address register `bar` (0-5) of a
+    /// function (needs `MANAGE`), as an `MmioRegion` or `IoPortRange`.
+    /// `NotFound` if the BAR is unused or unassigned; `InvalidArgument` for
+    /// a memory BAR smaller than or not aligned to a page.
+    pub const PCI_BAR_GET: usize = 93;
+    /// `mmio_map(h, perm) -> addr`: maps a whole `MmioRegion` uncached
+    /// (`perm` as for `vm_map`, never `EXECUTE`); undone by `vm_unmap`.
+    pub const MMIO_MAP: usize = 94;
+    /// `ioport_range_create(root, base, len) -> h`: a legacy port range
+    /// (needs `MANAGE` on the `PciRoot`). Only the i8042 data (0x60) and
+    /// command/status (0x64) ports, one per range.
+    pub const IOPORT_RANGE_CREATE: usize = 95;
+    /// `ioport_read(h, offset, width) -> value` (`width` 1, 2 or 4).
+    pub const IOPORT_READ: usize = 96;
+    /// `ioport_write(h, offset, width, value)`.
+    pub const IOPORT_WRITE: usize = 97;
 }
 
 /// Handle rights (ARCHITECTURE.md §6.1).
@@ -214,6 +230,10 @@ pub mod object_type {
     pub const PCI_ROOT: u32 = 9;
     /// One PCI function.
     pub const PCI_DEVICE: u32 = 10;
+    /// Device registers that can be mapped (a memory BAR).
+    pub const MMIO_REGION: u32 = 11;
+    /// I/O ports reached through `ioport_read`/`ioport_write`.
+    pub const IOPORT_RANGE: u32 = 12;
 }
 
 /// PCI Express functions (ARCHITECTURE.md §8.2).
@@ -334,6 +354,51 @@ pub mod topic {
     /// CPUs online, on a process handle (8 bytes; std's
     /// `available_parallelism`).
     pub const CPUS: u32 = 8;
+    /// What an `MmioRegion` or `IoPortRange` covers: one
+    /// [`RegionInfo`](super::RegionInfo).
+    pub const REGION: u32 = 9;
+}
+
+/// An `MmioRegion` or `IoPortRange` (`topic::REGION`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RegionInfo {
+    /// [`RegionInfo::MEMORY`] or [`RegionInfo::PORTS`].
+    pub kind: u32,
+    /// [`RegionInfo::PREFETCHABLE`] for a prefetchable memory BAR.
+    pub flags: u32,
+    /// Physical address or first port.
+    pub base: u64,
+    /// Length in bytes or ports.
+    pub len: u64,
+}
+
+impl RegionInfo {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 24;
+    /// Device memory.
+    pub const MEMORY: u32 = 1;
+    /// I/O ports.
+    pub const PORTS: u32 = 2;
+    /// Flag: prefetchable memory.
+    pub const PREFETCHABLE: u32 = 1;
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out[0..4].copy_from_slice(&self.kind.to_le_bytes());
+        out[4..8].copy_from_slice(&self.flags.to_le_bytes());
+        out[8..16].copy_from_slice(&self.base.to_le_bytes());
+        out[16..24].copy_from_slice(&self.len.to_le_bytes());
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        Self {
+            kind: u32_at(bytes, 0),
+            flags: u32_at(bytes, 4),
+            base: u64_at(bytes, 8),
+            len: u64_at(bytes, 16),
+        }
+    }
 }
 
 /// Errors a system call can return.

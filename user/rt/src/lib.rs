@@ -12,9 +12,9 @@
 
 pub use vros_abi::{
     AccountLimits, AccountStats, Denial, Error, MESSAGE_BYTES_MAX, MESSAGE_HANDLES_MAX,
-    MessageArgs, ProcessRecord, ProvenanceRecord, RANDOM_MAX, REASON_MAX, SPAWN_HANDLES_MAX,
-    SpawnArgs, SystemStats, WaitResult, cause, init_arg, object_type, perm, rights, signal,
-    startup, state, topic,
+    MessageArgs, ProcessRecord, ProvenanceRecord, RANDOM_MAX, REASON_MAX, RegionInfo,
+    SPAWN_HANDLES_MAX, SpawnArgs, SystemStats, WaitResult, cause, init_arg, object_type, perm,
+    rights, signal, startup, state, topic,
 };
 pub use vros_abi::{block, fsproto, nr, pci};
 

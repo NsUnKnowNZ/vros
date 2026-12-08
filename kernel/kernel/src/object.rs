@@ -8,7 +8,7 @@
 use crate::account::Account;
 use crate::channel::Endpoint;
 use crate::memory::MemoryObject;
-use crate::pci::{PciDevice, PciRoot};
+use crate::pci::{IoPortRange, MmioRegion, PciDevice, PciRoot};
 use crate::process::Process;
 use crate::sched::Thread;
 use crate::wait::Signals;
@@ -80,6 +80,10 @@ pub enum Object {
     PciRoot(Arc<PciRoot>),
     /// One PCI function.
     PciDevice(Arc<PciDevice>),
+    /// Mappable device registers.
+    MmioRegion(Arc<MmioRegion>),
+    /// I/O ports.
+    IoPortRange(Arc<IoPortRange>),
 }
 
 impl Object {
@@ -96,6 +100,8 @@ impl Object {
             Object::Channel(_) => object_type::CHANNEL,
             Object::PciRoot(_) => object_type::PCI_ROOT,
             Object::PciDevice(_) => object_type::PCI_DEVICE,
+            Object::MmioRegion(_) => object_type::MMIO_REGION,
+            Object::IoPortRange(_) => object_type::IOPORT_RANGE,
         }
     }
 
@@ -108,9 +114,12 @@ impl Object {
             Object::WaitSet(w) => Some(&w.signals),
             Object::Timer(t) => Some(&t.signals),
             Object::Channel(c) => Some(c.signals()),
-            Object::Account(_) | Object::Memory(_) | Object::PciRoot(_) | Object::PciDevice(_) => {
-                None
-            }
+            Object::Account(_)
+            | Object::Memory(_)
+            | Object::PciRoot(_)
+            | Object::PciDevice(_)
+            | Object::MmioRegion(_)
+            | Object::IoPortRange(_) => None,
         }
     }
 }
@@ -131,6 +140,8 @@ pub fn default_rights(object: &Object) -> u32 {
         Object::Channel(_) => rights::READ | rights::WRITE | rights::WAIT,
         Object::PciRoot(_) => rights::READ | rights::MANAGE,
         Object::PciDevice(_) => rights::READ | rights::WRITE | rights::MANAGE,
+        Object::MmioRegion(_) => rights::READ | rights::WRITE | rights::MAP,
+        Object::IoPortRange(_) => rights::READ | rights::WRITE,
     }
 }
 

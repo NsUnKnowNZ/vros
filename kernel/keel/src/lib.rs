@@ -20,6 +20,7 @@ pub mod interrupts;
 pub mod layout;
 pub mod mmio;
 pub mod paging;
+pub mod port;
 pub mod qemu;
 pub mod serial;
 pub mod smp;

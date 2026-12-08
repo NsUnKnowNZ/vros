@@ -657,7 +657,10 @@ fn suite(image: &build::Image, smp: u32, footprint: &mut Footprint) -> Result<bo
             .iter()
             .find_map(|(_, l)| l.split(prefix).nth(1).map(str::to_string))
     };
-    let (ecam, dmar) = (found("kernel: pci: segment "), found("kernel: iommu: DMAR "));
+    let (ecam, dmar) = (
+        found("kernel: pci: segment "),
+        found("kernel: iommu: DMAR "),
+    );
     checks.push(Check {
         name: "PCIe ECAM mapped and VT-d unit listed (MCFG, DMAR)",
         ok: ecam.is_some() && dmar.is_some(),

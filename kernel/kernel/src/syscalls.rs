@@ -18,8 +18,8 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use vros_abi::{
     AccountLimits, AccountStats, Denial, Error, MESSAGE_BYTES_MAX, MESSAGE_HANDLES_MAX,
-    MessageArgs, ProcessRecord, ProvenanceRecord, REASON_MAX, SPAWN_HANDLES_MAX, SpawnArgs,
-    SystemStats, WaitResult, cause, nr, perm, rights, signal, topic,
+    MessageArgs, ProcessRecord, ProvenanceRecord, REASON_MAX, RegionInfo, SPAWN_HANDLES_MAX,
+    SpawnArgs, SystemStats, WaitResult, cause, nr, perm, rights, signal, topic,
 };
 use vros_keel::syscall::Call;
 use vros_keel::user::Perms;
@@ -126,6 +126,8 @@ typed_get! {
     timer => Timer(Timer),
     pci_root => PciRoot(crate::pci::PciRoot),
     pci_device => PciDevice(crate::pci::PciDevice),
+    mmio_region => MmioRegion(crate::pci::MmioRegion),
+    ioport_range => IoPortRange(crate::pci::IoPortRange),
 }
 
 fn handle(call: Call) -> u64 {
@@ -230,6 +232,46 @@ fn dispatch(call: Call) -> Result<usize, Error> {
                     Error::AccessDenied => cx.deny(a0 as u32, 0, None, e),
                     e => e,
                 })
+        }
+        nr::PCI_BAR_GET => {
+            let object = match cx.pci_device(a0, rights::MANAGE)?.bar(a1)? {
+                crate::pci::BarObject::Memory(m) => Object::MmioRegion(Arc::new(m)),
+                crate::pci::BarObject::Ports(p) => Object::IoPortRange(Arc::new(p)),
+            };
+            cx.add(object)
+        }
+        nr::MMIO_MAP => mmio_map(&cx, a0, a1),
+        nr::IOPORT_RANGE_CREATE => {
+            let range = cx
+                .pci_root(a0, rights::MANAGE)?
+                .legacy_ports(a1, a2)
+                .map_err(|e| match e {
+                    Error::AccessDenied => cx.deny(a0 as u32, 0, None, e),
+                    e => e,
+                })?;
+            cx.add(Object::IoPortRange(Arc::new(range)))
+        }
+        nr::IOPORT_READ => {
+            let range = cx.ioport_range(a0, rights::READ)?;
+            let (offset, width) = port_args(a1, a2)?;
+            range
+                .ports
+                .read(offset, width)
+                .map(|v| v as usize)
+                .ok_or(Error::InvalidArgument)
+        }
+        nr::IOPORT_WRITE => {
+            let range = cx.ioport_range(a0, rights::WRITE)?;
+            let (offset, width) = port_args(a1, a2)?;
+            let value = u32::try_from(a3).map_err(|_| Error::InvalidArgument)?;
+            if width < 4 && value >> (8 * width) != 0 {
+                return Err(Error::InvalidArgument);
+            }
+            range
+                .ports
+                .write(offset, width, value)
+                .then_some(0)
+                .ok_or(Error::InvalidArgument)
         }
         _ => Err(Error::UnknownCall),
     };
@@ -523,6 +565,28 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
         (topic::PROCESS, Object::Process(p)) => encode_all(&[p.record()], ProcessRecord::encode),
         (topic::THREAD_CPU, Object::Thread(t)) => t.cpu_time_ns().to_le_bytes().to_vec(),
         (topic::CPUS, Object::Process(_)) => (sched::online_count() as u64).to_le_bytes().to_vec(),
+        (topic::REGION, Object::MmioRegion(m)) => encode_all(
+            &[RegionInfo {
+                kind: RegionInfo::MEMORY,
+                flags: if m.prefetchable {
+                    RegionInfo::PREFETCHABLE
+                } else {
+                    0
+                },
+                base: m.range.phys(),
+                len: m.range.len(),
+            }],
+            RegionInfo::encode,
+        ),
+        (topic::REGION, Object::IoPortRange(p)) => encode_all(
+            &[RegionInfo {
+                kind: RegionInfo::PORTS,
+                flags: 0,
+                base: u64::from(p.ports.base()),
+                len: u64::from(p.ports.len()),
+            }],
+            RegionInfo::encode,
+        ),
         (topic::ACCOUNT_STATS, Object::Account(a)) => {
             encode_all(&[a.stats()], AccountStats::encode)
         }
@@ -548,7 +612,8 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             | topic::THREAD_CPU
             | topic::ACCOUNT_STATS
             | topic::PROCESSES
-            | topic::SYSTEM,
+            | topic::SYSTEM
+            | topic::REGION,
             _,
         ) => return Err(cx.wrong_type(h, rights::INSPECT, &handle)),
         _ => return Err(Error::InvalidArgument),
@@ -659,6 +724,32 @@ fn vm_map(cx: &Cx, h: u64, offset: u64, len: u64, bits: u64) -> Result<usize, Er
     cx.process
         .vm()
         .map(mo, offset, len, wanted, max, None)
+        .map(|addr| addr as usize)
+}
+
+fn port_args(offset: u64, width: u64) -> Result<(u16, u16), Error> {
+    Ok((
+        u16::try_from(offset).map_err(|_| Error::InvalidArgument)?,
+        u16::try_from(width).map_err(|_| Error::InvalidArgument)?,
+    ))
+}
+
+fn mmio_map(cx: &Cx, h: u64, bits: u64) -> Result<usize, Error> {
+    let wanted = perms(bits)?;
+    if wanted.exec {
+        return Err(Error::InvalidArgument);
+    }
+    let needed = rights::MAP | rights::READ | if wanted.write { rights::WRITE } else { 0 };
+    let region = cx.mmio_region(h, needed)?;
+    let held = cx.get(h, needed)?.rights;
+    let max = Perms {
+        write: held & rights::WRITE != 0,
+        exec: false,
+    };
+    let range = region.range;
+    cx.process
+        .vm()
+        .map_device(range, region, wanted, max)
         .map(|addr| addr as usize)
 }
 

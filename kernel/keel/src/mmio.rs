@@ -37,24 +37,57 @@ pub struct Mmio {
     len: u64,
 }
 
-/// Maps `len` bytes of device memory at `phys` (both page aligned).
+/// A page-aligned physical range that holds device registers only: no RAM,
+/// not the framebuffer, not the local APIC (invariant 16).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceRange {
+    phys: u64,
+    len: u64,
+}
+
+impl DeviceRange {
+    /// Checks `[phys, phys + len)` (both page aligned) against the boot
+    /// memory map.
+    pub fn new(info: &BootInfo, phys: u64, len: u64) -> Result<Self, MmioError> {
+        let end = phys.checked_add(len).ok_or(MmioError::BadRange)?;
+        if len == 0 || !phys.is_multiple_of(4096) || !len.is_multiple_of(4096) {
+            return Err(MmioError::BadRange);
+        }
+        let overlaps = |start: u64, size: u64| start < end && phys < start.saturating_add(size);
+        let ram = info
+            .regions()
+            .iter()
+            .any(|r| paging::is_direct_mapped(r.kind) && overlaps(r.start, r.pages * 4096));
+        let fb = info.framebuffer;
+        if ram
+            || (fb.size > 0 && overlaps(fb.phys & !0xFFF, fb.size + (fb.phys & 0xFFF)))
+            || overlaps(crate::interrupts::lapic_phys(), 4096)
+        {
+            return Err(MmioError::BadRange);
+        }
+        Ok(Self { phys, len })
+    }
+
+    /// First physical address.
+    pub fn phys(&self) -> u64 {
+        self.phys
+    }
+
+    /// Length in bytes (a multiple of 4096).
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// Never true: ranges are never empty.
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+}
+
+/// Maps `len` bytes of device memory at `phys` (both page aligned) into
+/// the kernel's device window.
 pub fn map(info: &BootInfo, phys: u64, len: u64) -> Result<Mmio, MmioError> {
-    let end = phys.checked_add(len).ok_or(MmioError::BadRange)?;
-    if len == 0 || !phys.is_multiple_of(4096) || !len.is_multiple_of(4096) {
-        return Err(MmioError::BadRange);
-    }
-    let overlaps = |start: u64, size: u64| start < end && phys < start.saturating_add(size);
-    let ram = info
-        .regions()
-        .iter()
-        .any(|r| paging::is_direct_mapped(r.kind) && overlaps(r.start, r.pages * 4096));
-    let fb = info.framebuffer;
-    if ram
-        || (fb.size > 0 && overlaps(fb.phys & !0xFFF, fb.size + (fb.phys & 0xFFF)))
-        || overlaps(crate::interrupts::lapic_phys(), 4096)
-    {
-        return Err(MmioError::BadRange);
-    }
+    DeviceRange::new(info, phys, len)?;
     // 2 MiB alignment when both allow it, so large windows use big pages.
     let align = if phys.is_multiple_of(2 << 20) && len >= 2 << 20 {
         2 << 20

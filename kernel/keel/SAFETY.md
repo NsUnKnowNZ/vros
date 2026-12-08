@@ -49,8 +49,13 @@ cites it.
    timer and wake hooks do) cannot deadlock against the code it interrupted.
    Handlers copy their hook out of its lock before calling it. No lock is held
    across a context switch.
-9. **Port I/O is limited to legacy devices without DMA** (COM1, PIT, PIC, the
-   PC speaker gate, and QEMU's debug-exit port in test images).
+9. **Port I/O never reaches memory behind the IOMMU's back.** `keel` itself
+   drives only legacy devices without DMA (COM1, PIT, PIC, the PC speaker
+   gate, and QEMU's debug-exit port in test images). Drivers reach ports only
+   through `port::PortRange`, which refuses those ports and the ISA DMA
+   controllers, DMA page registers, CMOS/NMI and PCI configuration ports. A
+   PCI function that masters the bus does so only through its IOMMU domain
+   (bus mastering is gated by the kernel's `pci` module).
 10. **The framebuffer slice is created once** (`framebuffer::take`), only if the
     framebuffer does not overlap usable RAM. It is mapped write-combining
     (PAT entry 1, set identically on every CPU before it can draw).

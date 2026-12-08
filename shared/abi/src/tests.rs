@@ -87,3 +87,23 @@ fn stat_and_dir_entries() {
     );
     assert_eq!(reply_status(&[0, 0, 0, 0, 7]), Ok(&[7u8][..]));
 }
+
+#[test]
+fn region_info_round_trip() {
+    let r = crate::RegionInfo {
+        kind: crate::RegionInfo::MEMORY,
+        flags: crate::RegionInfo::PREFETCHABLE,
+        base: 0x0000_00C0_0000_4000,
+        len: 0x4000,
+    };
+    let mut out = [0u8; crate::RegionInfo::SIZE];
+    r.encode(&mut out);
+    assert_eq!(crate::RegionInfo::decode(&out), r);
+}
+
+#[test]
+fn pci_address_packs_fields() {
+    assert_eq!(crate::pci::address(0, 0, 0, 0), 0);
+    assert_eq!(crate::pci::address(1, 2, 3, 4), 0x0001_021C);
+    assert_eq!(crate::pci::address(0xFFFF, 0xFF, 31, 7), 0xFFFF_FFFF);
+}

@@ -2,7 +2,7 @@
 
 use crate::{Ctx, Outcome, ok_or};
 use vros_rt::sys::{self, Handle};
-use vros_rt::{Error, nr, object_type, pci, rights, startup};
+use vros_rt::{Error, RegionInfo, nr, object_type, pci, perm, rights, startup};
 
 /// The first function on bus 0 with this vendor and device ID.
 fn find(root: Handle, vendor: u16, device: u16) -> Result<Handle, &'static str> {
@@ -137,6 +137,116 @@ pub fn pci_config_access(cx: &mut Ctx) -> Outcome {
         Error::WrongType,
     )?;
     for h in [read_only, input, blk, host] {
+        ok_or(sys::handle_close(h), "close failed")?;
+    }
+    Ok(())
+}
+
+/// The virtio PCI capability of `cfg_type` (1 = common configuration):
+/// (BAR, offset in it).
+fn virtio_cap(d: Handle, cfg_type: u8) -> Result<(u32, u32), &'static str> {
+    let mut at = ok_or(sys::pci_config_read(d, pci::CAPABILITIES, 1), "read failed")? & 0xFC;
+    for _ in 0..48 {
+        if at < 0x40 {
+            break;
+        }
+        let header = ok_or(sys::pci_config_read(d, at, 4), "read failed")?;
+        if header & 0xFF == 0x09 && (header >> 24) as u8 == cfg_type {
+            let bar = ok_or(sys::pci_config_read(d, at + 4, 1), "read failed")?;
+            let offset = ok_or(sys::pci_config_read(d, at + 8, 4), "read failed")?;
+            return Ok((bar, offset));
+        }
+        at = (header >> 8) & 0xFC;
+    }
+    Err("no virtio capability of that type")
+}
+
+pub fn bars_and_ports(cx: &mut Ctx) -> Outcome {
+    let root = startup::PCI_ROOT;
+    let blk = find(root, 0x1AF4, 0x1042)?;
+    let command = ok_or(sys::pci_config_read(blk, pci::COMMAND, 2), "read failed")?;
+    ok_or(
+        sys::pci_config_write(
+            blk,
+            pci::COMMAND,
+            2,
+            command | u32::from(pci::COMMAND_MEMORY),
+        ),
+        "cannot enable memory decoding",
+    )?;
+    let (bar, offset) = virtio_cap(blk, 1)?;
+    let region = ok_or(sys::pci_bar_get(blk, bar), "pci_bar_get failed")?;
+    let (kind, _) = ok_or(sys::handle_info(region), "handle_info failed")?;
+    let info = ok_or(sys::region_info(region), "region_info failed")?;
+    if kind != object_type::MMIO_REGION
+        || info.kind != RegionInfo::MEMORY
+        || info.len < u64::from(offset) + 0x38
+        || info.len % 4096 != 0
+    {
+        return Err("the virtio BAR is not a usable memory region");
+    }
+    if sys::pci_bar_get(blk, 6) != Err(Error::InvalidArgument) {
+        return Err("BAR 6 was accepted");
+    }
+    let host = ok_or(
+        sys::pci_device_get(root, pci::address(0, 0, 0, 0)),
+        "no host bridge",
+    )?;
+    if sys::pci_bar_get(host, 0) != Err(Error::NotFound) {
+        return Err("the host bridge has a BAR 0");
+    }
+    // Map it and talk to the device: select the high feature word, whose
+    // bit 0 (VIRTIO_F_VERSION_1) a modern device always offers.
+    if sys::mmio_map(region, perm::READ | perm::EXECUTE).is_ok() {
+        return Err("device registers were mapped executable");
+    }
+    let regs = ok_or(
+        sys::mmio_map(region, perm::READ | perm::WRITE),
+        "mmio_map failed",
+    )?;
+    let common = offset as usize;
+    let queues = regs.read::<u16>(common + 0x12).unwrap_or(0);
+    regs.write::<u32>(common, 1);
+    let high = regs.read::<u32>(common + 4).unwrap_or(0);
+    let select = regs.read::<u32>(common).unwrap_or(0);
+    regs.write::<u32>(common, 0);
+    if queues == 0 || select != 1 || high & 1 == 0 {
+        return Err("virtio common configuration does not answer through the mapping");
+    }
+    ok_or(regs.unmap(), "unmap failed")?;
+    let read_only = ok_or(
+        sys::handle_duplicate(region, rights::READ | rights::MAP | rights::INSPECT),
+        "duplicate failed",
+    )?;
+    cx.denied(
+        sys::mmio_map(read_only, perm::READ | perm::WRITE),
+        nr::MMIO_MAP,
+        read_only,
+        Error::AccessDenied,
+    )?;
+    let regs = ok_or(sys::mmio_map(read_only, perm::READ), "read-only map failed")?;
+    if regs.read::<u16>(common + 0x12) != Some(queues) {
+        return Err("read-only mapping reads differently");
+    }
+    ok_or(regs.unmap(), "unmap failed")?;
+    // Legacy ports: the i8042 status port reads; others are refused.
+    let status = ok_or(
+        sys::ioport_range_create(root, 0x64, 1),
+        "no i8042 status port",
+    )?;
+    ok_or(sys::ioport_read(status, 0, 1), "i8042 status read failed")?;
+    if sys::ioport_read(status, 0, 2) != Err(Error::InvalidArgument)
+        || sys::ioport_read(status, 1, 1) != Err(Error::InvalidArgument)
+    {
+        return Err("a port outside the range was accepted");
+    }
+    cx.denied(
+        sys::ioport_range_create(root, 0x61, 1),
+        nr::IOPORT_RANGE_CREATE,
+        root,
+        Error::AccessDenied,
+    )?;
+    for h in [status, read_only, region, host, blk] {
         ok_or(sys::handle_close(h), "close failed")?;
     }
     Ok(())

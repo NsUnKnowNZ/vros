@@ -13,6 +13,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use vros_abi::Error;
 use vros_keel::frames::FRAME_SIZE;
+use vros_keel::mmio::DeviceRange;
 use vros_keel::sync::SpinLock;
 use vros_keel::user::{Perms, UserPage, UserSpace};
 
@@ -163,11 +164,23 @@ impl Drop for MemoryObject {
     }
 }
 
-/// One mapping of part of a memory object.
+/// What a mapping shows.
+enum Backing {
+    /// Part of a memory object.
+    Memory(Arc<MemoryObject>),
+    /// Device registers (`mmio_map`); `_owner` keeps the device's object
+    /// alive while mapped.
+    Device {
+        range: DeviceRange,
+        _owner: Arc<dyn Send + Sync>,
+    },
+}
+
+/// One mapping of part of a memory object or of device registers.
 struct Area {
     start: u64,
     len: u64,
-    mo: Arc<MemoryObject>,
+    backing: Backing,
     offset: u64,
     perms: Perms,
     /// Most permissive `perms` the mapping may be changed to (from the
@@ -178,6 +191,23 @@ struct Area {
 impl Area {
     fn end(&self) -> u64 {
         self.start + self.len
+    }
+
+    /// Page `index` of what the area shows.
+    fn page(&self, index: u64) -> Result<Arc<UserPage>, Error> {
+        match &self.backing {
+            Backing::Memory(mo) => mo.page(index),
+            Backing::Device { range, .. } => {
+                UserPage::device(range, index).ok_or(Error::BadAddress)
+            }
+        }
+    }
+
+    /// Forgets the mapping in the memory object's count.
+    fn release(&self) {
+        if let Backing::Memory(mo) = &self.backing {
+            mo.state.lock().mappings -= 1;
+        }
     }
 }
 
@@ -244,6 +274,41 @@ impl Vm {
         max: Perms,
         at: Option<u64>,
     ) -> Result<u64, Error> {
+        let size = mo.size();
+        self.map_backing(Backing::Memory(mo), size, offset, len, perms, max, at)
+    }
+
+    /// Maps all of a device register range (never executable). Returns the
+    /// address.
+    pub fn map_device(
+        &mut self,
+        range: DeviceRange,
+        owner: Arc<dyn Send + Sync>,
+        perms: Perms,
+        max: Perms,
+    ) -> Result<u64, Error> {
+        if perms.exec || max.exec {
+            return Err(Error::InvalidArgument);
+        }
+        let len = range.len();
+        let backing = Backing::Device {
+            range,
+            _owner: owner,
+        };
+        self.map_backing(backing, len, 0, len, perms, max, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn map_backing(
+        &mut self,
+        backing: Backing,
+        size: u64,
+        offset: u64,
+        len: u64,
+        perms: Perms,
+        max: Perms,
+        at: Option<u64>,
+    ) -> Result<u64, Error> {
         if len == 0
             || !offset.is_multiple_of(PAGE)
             || (perms.write && perms.exec)
@@ -254,7 +319,7 @@ impl Vm {
         }
         let len = round_up(len).ok_or(Error::InvalidArgument)?;
         let end = offset.checked_add(len).ok_or(Error::InvalidArgument)?;
-        if end > mo.size() {
+        if end > size {
             return Err(Error::InvalidArgument);
         }
         let start = match at {
@@ -272,14 +337,16 @@ impl Vm {
             }
             None => self.find_free(len).ok_or(Error::OutOfMemory)?,
         };
-        mo.state.lock().mappings += 1;
+        if let Backing::Memory(mo) = &backing {
+            mo.state.lock().mappings += 1;
+        }
         let i = self.areas.partition_point(|a| a.start < start);
         self.areas.insert(
             i,
             Area {
                 start,
                 len,
-                mo,
+                backing,
                 offset,
                 perms,
                 max,
@@ -303,7 +370,7 @@ impl Vm {
         let i = self.area_exact(start, len)?;
         let area = self.areas.remove(i);
         let generation = self.space.unmap(area.start, area.len);
-        area.mo.state.lock().mappings -= 1;
+        area.release();
         Ok(generation)
     }
 
@@ -349,7 +416,7 @@ impl Vm {
         }
         let index = (a.offset + (page_addr - a.start)) / PAGE;
         let perms = a.perms;
-        let Ok(page) = a.mo.page(index) else {
+        let Ok(page) = a.page(index) else {
             return false;
         };
         self.space.map(page_addr, page, perms).is_ok()
@@ -406,14 +473,17 @@ impl Vm {
             .iter()
             .find(|a| a.start <= addr && addr < a.end())
             .ok_or(Error::BadAddress)?;
-        Ok((Arc::as_ptr(&a.mo) as usize, a.offset + (addr - a.start)))
+        let Backing::Memory(mo) = &a.backing else {
+            return Err(Error::InvalidArgument);
+        };
+        Ok((Arc::as_ptr(mo) as usize, a.offset + (addr - a.start)))
     }
 
     /// Removes every mapping (process exit).
     pub fn clear(&mut self) {
         for a in self.areas.drain(..) {
             let _ = self.space.unmap(a.start, a.len);
-            a.mo.state.lock().mappings -= 1;
+            a.release();
         }
     }
 }

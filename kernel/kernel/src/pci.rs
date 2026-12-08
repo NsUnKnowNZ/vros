@@ -17,7 +17,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use vros_abi::{Error, pci};
 use vros_acpi::{Dmar, Ecam, find_table, mcfg};
 use vros_bootinfo::BootInfo;
-use vros_keel::mmio::{self, Mmio};
+use vros_keel::mmio::{self, DeviceRange, Mmio};
+use vros_keel::port::PortRange;
 use vros_keel::sync::SpinLock;
 
 /// All of PCI Express configuration space.
@@ -37,13 +38,56 @@ pub struct PciDevice {
     kernel_ranges: [(u16, u16); 2],
     /// May set the bus master bit (attached to an IOMMU domain).
     dma_allowed: AtomicBool,
+    /// Its base address registers, sized when the object was made.
+    bars: [Option<Bar>; 6],
+}
+
+/// What a base address register decodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bar {
+    /// Memory at `base`, `len` bytes.
+    Memory {
+        /// Physical address.
+        base: u64,
+        /// Size in bytes (a power of two).
+        len: u64,
+        /// Prefetchable.
+        prefetchable: bool,
+    },
+    /// I/O ports.
+    Ports(u16, u16),
+}
+
+/// Device registers a driver may map (one memory BAR).
+pub struct MmioRegion {
+    /// The registers.
+    pub range: DeviceRange,
+    /// Prefetchable BAR.
+    pub prefetchable: bool,
+    /// Keeps the function's object (and so its BAR sizes) alive.
+    _device: Arc<PciDevice>,
+}
+
+/// I/O ports a driver may use.
+pub struct IoPortRange {
+    /// The ports.
+    pub ports: PortRange,
+    /// The function whose BAR they are, if any (kept alive).
+    _device: Option<Arc<PciDevice>>,
 }
 
 static ROOT: SpinLock<Option<Arc<PciRoot>>> = SpinLock::new(None);
+/// The boot information, for checking BAR ranges against the memory map.
+static INFO: SpinLock<Option<&'static BootInfo>> = SpinLock::new(None);
+
+/// Legacy port ranges `ioport_range_create` hands out: the i8042 keyboard
+/// controller's data and command/status ports.
+const LEGACY_PORTS: [(u16, u16); 2] = [(0x60, 1), (0x64, 1)];
 
 /// Maps the ECAM windows from the MCFG and logs what the DMAR says about
 /// the IOMMU. Without an MCFG the root has no windows.
-pub fn init(info: &BootInfo) {
+pub fn init(info: &'static BootInfo) {
+    *INFO.lock() = Some(info);
     let read = |phys: u64, len: usize| vros_keel::smp::firmware_bytes(info, phys, len);
     let mut windows = Vec::new();
     match find_table(&read, info.rsdp, b"MCFG").and_then(mcfg) {
@@ -134,16 +178,78 @@ impl PciRoot {
                 config.write::<u16>(command, bits & !pci::COMMAND_BUS_MASTER);
             }
         }
+        let bars = if header & 0x7F == 0 && class != 0x06 {
+            size_bars(&config)
+        } else {
+            [None; 6]
+        };
         let d = Arc::new(PciDevice {
             config,
             bridge: header & 0x7F != 0,
             kernel_ranges: kernel_ranges(&config),
             dma_allowed: AtomicBool::new(false),
+            bars,
         });
         devices.retain(|_, w| w.strong_count() > 0);
         devices.insert(address, Arc::downgrade(&d));
         Ok(d)
     }
+}
+
+/// Sizes the six BARs of a type 0 header, with decoding off meanwhile
+/// (writing all ones would otherwise move the BAR for a moment).
+fn size_bars(config: &Mmio) -> [Option<Bar>; 6] {
+    let mut bars = [None; 6];
+    let command = u64::from(pci::COMMAND);
+    let saved = config.read::<u16>(command).unwrap_or(0);
+    config.write::<u16>(command, saved & !0b11);
+    let probe = |at: u64| {
+        let original = config.read::<u32>(at).unwrap_or(0);
+        config.write::<u32>(at, u32::MAX);
+        let mask = config.read::<u32>(at).unwrap_or(0);
+        config.write::<u32>(at, original);
+        (original, mask)
+    };
+    let mut i = 0;
+    while i < 6 {
+        let at = u64::from(pci::BAR0) + 4 * i as u64;
+        let (low, low_mask) = probe(at);
+        if low_mask == 0 {
+            i += 1;
+            continue;
+        }
+        if low & 1 != 0 {
+            // I/O: 16-bit decoders may read the upper half as zero.
+            let mask = low_mask & !0b11;
+            let mask = if mask >> 16 == 0 {
+                mask | 0xFFFF_0000
+            } else {
+                mask
+            };
+            let len = (!mask).wrapping_add(1);
+            let base = low & !0b11;
+            if base != 0 && len != 0 && u64::from(base) + u64::from(len) <= 0x1_0000 {
+                bars[i] = Some(Bar::Ports(base as u16, len as u16));
+            }
+            i += 1;
+            continue;
+        }
+        let wide = (low >> 1) & 0b11 == 0b10 && i < 5;
+        let (high, high_mask) = if wide { probe(at + 4) } else { (0, u32::MAX) };
+        let mask = (u64::from(high_mask) << 32) | u64::from(low_mask & !0xF);
+        let len = (!mask).wrapping_add(1);
+        let base = (u64::from(high) << 32) | u64::from(low & !0xF);
+        if base != 0 && len != 0 {
+            bars[i] = Some(Bar::Memory {
+                base,
+                len,
+                prefetchable: low & 0x8 != 0,
+            });
+        }
+        i += if wide { 2 } else { 1 };
+    }
+    config.write::<u16>(command, saved);
+    bars
 }
 
 /// The byte ranges of the MSI and MSI-X capabilities (empty if absent).
@@ -187,7 +293,61 @@ fn access(offset: u64, width: u64) -> Result<(), Error> {
     ok.then_some(()).ok_or(Error::InvalidArgument)
 }
 
+impl PciRoot {
+    /// A legacy port range (only the i8042's ports).
+    pub fn legacy_ports(&self, base: u64, len: u64) -> Result<IoPortRange, Error> {
+        let (base, len) = (
+            u16::try_from(base).map_err(|_| Error::InvalidArgument)?,
+            u16::try_from(len).map_err(|_| Error::InvalidArgument)?,
+        );
+        if !LEGACY_PORTS.contains(&(base, len)) {
+            return Err(Error::AccessDenied);
+        }
+        Ok(IoPortRange {
+            ports: PortRange::new(base, len).ok_or(Error::AccessDenied)?,
+            _device: None,
+        })
+    }
+}
+
+/// An `MmioRegion` or `IoPortRange` for a BAR.
+pub enum BarObject {
+    /// Memory BAR.
+    Memory(MmioRegion),
+    /// I/O BAR.
+    Ports(IoPortRange),
+}
+
 impl PciDevice {
+    /// BAR `index` as an object for a driver.
+    pub fn bar(self: &Arc<Self>, index: u64) -> Result<BarObject, Error> {
+        let bar = usize::try_from(index)
+            .ok()
+            .and_then(|i| self.bars.get(i).copied())
+            .ok_or(Error::InvalidArgument)?
+            .ok_or(Error::NotFound)?;
+        match bar {
+            Bar::Memory {
+                base,
+                len,
+                prefetchable,
+            } => {
+                let info = INFO.lock().ok_or(Error::NotFound)?;
+                let range =
+                    DeviceRange::new(info, base, len).map_err(|_| Error::InvalidArgument)?;
+                Ok(BarObject::Memory(MmioRegion {
+                    range,
+                    prefetchable,
+                    _device: self.clone(),
+                }))
+            }
+            Bar::Ports(base, len) => Ok(BarObject::Ports(IoPortRange {
+                ports: PortRange::new(base, len).ok_or(Error::AccessDenied)?,
+                _device: Some(self.clone()),
+            })),
+        }
+    }
+
     /// Reads `width` bytes at `offset`.
     pub fn read(&self, offset: u64, width: u64) -> Result<u32, Error> {
         access(offset, width)?;

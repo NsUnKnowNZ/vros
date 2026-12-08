@@ -46,21 +46,40 @@ fn user_range(virt: u64, len: u64) -> Option<u64> {
     (end <= USER_TOP).then_some(end)
 }
 
-/// One 4 KiB page of memory for user space: zeroed when allocated, freed
-/// when the last reference goes.
+/// One 4 KiB page for user space: either memory (zeroed when allocated,
+/// freed when the last reference goes) or a page of device registers
+/// (mapped uncached and never executable, never freed, never copied by
+/// the kernel).
 #[derive(Debug)]
 pub struct UserPage {
     phys: u64,
+    device: bool,
 }
 
 impl UserPage {
     /// A fresh zeroed page.
     pub fn new() -> Option<Arc<Self>> {
-        frames::alloc().map(|phys| Arc::new(Self { phys }))
+        frames::alloc().map(|phys| {
+            Arc::new(Self {
+                phys,
+                device: false,
+            })
+        })
+    }
+
+    /// Page `index` of a device register range.
+    pub fn device(range: &crate::mmio::DeviceRange, index: u64) -> Option<Arc<Self>> {
+        let offset = index.checked_mul(FRAME_SIZE)?;
+        (offset < range.len()).then(|| {
+            Arc::new(Self {
+                phys: range.phys() + offset,
+                device: true,
+            })
+        })
     }
 
     fn bytes(&self, offset: usize, len: usize) -> Option<*mut u8> {
-        (offset.checked_add(len)? <= FRAME_SIZE as usize)
+        (!self.device && offset.checked_add(len)? <= FRAME_SIZE as usize)
             .then(|| (PHYS_OFFSET + self.phys + offset as u64) as *mut u8)
     }
 
@@ -90,7 +109,9 @@ impl UserPage {
 
 impl Drop for UserPage {
     fn drop(&mut self) {
-        let _ = frames::free(self.phys);
+        if !self.device {
+            let _ = frames::free(self.phys);
+        }
     }
 }
 
@@ -198,7 +219,7 @@ impl UserSpace {
 
     /// Maps `page` at `virt` with `perms`.
     pub fn map(&mut self, virt: u64, page: Arc<UserPage>, perms: Perms) -> Result<(), MapError> {
-        if perms.write && perms.exec {
+        if perms.write && perms.exec || page.device && perms.exec {
             return Err(MapError::BadAddress);
         }
         if !virt.is_multiple_of(FRAME_SIZE) || virt == 0 || user_range(virt, FRAME_SIZE).is_none() {
@@ -207,7 +228,15 @@ impl UserSpace {
         if self.pages_mut().contains_key(&virt) {
             return Err(MapError::AlreadyMapped);
         }
-        self.space_mut().map_4k(virt, page.phys, perms.bits())?;
+        // Device registers: uncached (PAT entry 3), as in the kernel's
+        // window (invariant 16).
+        let cache = if page.device {
+            flags::NO_CACHE | flags::WRITE_THROUGH
+        } else {
+            0
+        };
+        self.space_mut()
+            .map_4k(virt, page.phys, perms.bits() | cache)?;
         self.pages_mut().insert(virt, page);
         Ok(())
     }
@@ -249,11 +278,16 @@ impl UserSpace {
             return Err(MapError::BadAddress);
         }
         let end = start.saturating_add(len);
+        let mut device = false;
         let virts: Vec<u64> = self
             .pages_mut()
             .range(start..end)
+            .inspect(|(_, p)| device |= p.device)
             .map(|(&v, _)| v)
             .collect();
+        if device && perms.exec {
+            return Err(MapError::BadAddress);
+        }
         for v in virts {
             self.space_mut().protect_4k(v, perms.bits());
         }

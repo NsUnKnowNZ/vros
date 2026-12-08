@@ -694,3 +694,130 @@ pub fn pci_config_write(device: Handle, offset: u32, width: u32, value: u32) -> 
     )
     .map(|_| ())
 }
+
+/// Base address register `bar` (0-5) of a PCI function, as an
+/// `MmioRegion` or `IoPortRange` handle.
+pub fn pci_bar_get(device: Handle, bar: u32) -> Result<Handle, Error> {
+    call(nr::PCI_BAR_GET, [device as usize, bar as usize, 0, 0, 0]).map(h)
+}
+
+/// What an `MmioRegion` or `IoPortRange` covers.
+pub fn region_info(region: Handle) -> Result<vros_abi::RegionInfo, Error> {
+    let mut buf = [0u8; vros_abi::RegionInfo::SIZE];
+    object_inspect(region, vros_abi::topic::REGION, &mut buf)?;
+    Ok(vros_abi::RegionInfo::decode(&buf))
+}
+
+/// Integer types a register access may use.
+pub trait Register: Copy + register::Sealed {}
+impl Register for u8 {}
+impl Register for u16 {}
+impl Register for u32 {}
+impl Register for u64 {}
+
+mod register {
+    pub trait Sealed {}
+    impl Sealed for u8 {}
+    impl Sealed for u16 {}
+    impl Sealed for u32 {}
+    impl Sealed for u64 {}
+}
+
+/// A mapped `MmioRegion`: device registers, accessed only with volatile
+/// loads and stores of naturally aligned integers.
+#[derive(Debug)]
+pub struct Registers {
+    addr: usize,
+    len: usize,
+}
+
+/// Maps a whole `MmioRegion` (`perms`: `perm::READ`, optionally
+/// `perm::WRITE`).
+pub fn mmio_map(region: Handle, perms: u64) -> Result<Registers, Error> {
+    let len = region_info(region)?.len as usize;
+    let addr = call(nr::MMIO_MAP, [region as usize, perms as usize, 0, 0, 0])?;
+    Ok(Registers { addr, len })
+}
+
+impl Registers {
+    /// Start address.
+    pub fn addr(&self) -> usize {
+        self.addr
+    }
+
+    /// Length in bytes.
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Always false: regions are never empty.
+    pub fn is_empty(&self) -> bool {
+        false
+    }
+
+    fn ptr<T>(&self, offset: usize) -> Option<*mut T> {
+        let size = core::mem::size_of::<T>();
+        (offset.is_multiple_of(size) && offset.checked_add(size)? <= self.len)
+            .then_some((self.addr + offset) as *mut T)
+    }
+
+    /// Reads the register at `offset`; `None` if out of range or unaligned.
+    pub fn read<T: Register>(&self, offset: usize) -> Option<T> {
+        let p = self.ptr::<T>(offset)?;
+        // SAFETY: `p` is aligned and inside the mapping, which stays until
+        // `unmap` consumes `self`. It is device memory, never a Rust value;
+        // `T` is a plain integer, valid for any bits.
+        Some(unsafe { p.read_volatile() })
+    }
+
+    /// Writes the register at `offset`; false if out of range or unaligned.
+    /// (On a read-only mapping the write ends the thread: a page fault, not
+    /// undefined behaviour.)
+    pub fn write<T: Register>(&self, offset: usize, value: T) -> bool {
+        let Some(p) = self.ptr::<T>(offset) else {
+            return false;
+        };
+        // SAFETY: as in `read`; the store reaches only the device.
+        unsafe { p.write_volatile(value) };
+        true
+    }
+
+    /// Removes the mapping.
+    pub fn unmap(self) -> Result<(), Error> {
+        call(nr::VM_UNMAP, [self.addr, self.len, 0, 0, 0]).map(|_| ())
+    }
+}
+
+/// A legacy port range (the i8042's 0x60 or 0x64); needs `MANAGE` on the
+/// `PciRoot`.
+pub fn ioport_range_create(root: Handle, base: u16, len: u16) -> Result<Handle, Error> {
+    call(
+        nr::IOPORT_RANGE_CREATE,
+        [root as usize, base as usize, len as usize, 0, 0],
+    )
+    .map(h)
+}
+
+/// Reads `width` (1, 2 or 4) bytes at `offset` in a port range.
+pub fn ioport_read(range: Handle, offset: u16, width: u16) -> Result<u32, Error> {
+    call(
+        nr::IOPORT_READ,
+        [range as usize, offset as usize, width as usize, 0, 0],
+    )
+    .map(|v| v as u32)
+}
+
+/// Writes `width` (1, 2 or 4) bytes at `offset` in a port range.
+pub fn ioport_write(range: Handle, offset: u16, width: u16, value: u32) -> Result<(), Error> {
+    call(
+        nr::IOPORT_WRITE,
+        [
+            range as usize,
+            offset as usize,
+            width as usize,
+            value as usize,
+            0,
+        ],
+    )
+    .map(|_| ())
+}

@@ -103,6 +103,7 @@ const TESTS: &[Test] = &[
     ("process::layout_is_randomised", procs::layout_is_randomised),
     ("random::random_bytes", random::random_bytes),
     ("devices::pci_config_access", devices::pci_config_access),
+    ("devices::bars_and_ports", devices::bars_and_ports),
     // Last: every call refused above must be in the denials ring.
     ("caps::every_denial_recorded", denials_recorded),
 ];
