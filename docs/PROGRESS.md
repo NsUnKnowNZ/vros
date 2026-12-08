@@ -253,7 +253,12 @@ golden screenshots, so the window and VROS draw the same pixels.
 
 Reserved class (suite, KVM): a reserved thread next to four Fair spinners
 wakes at worst 28 µs late on 1 vCPU and 694 µs on 4 (Fair, same load: 3.0
-and 1.7 ms); an overrunning reserved thread is held to its budget plus its
+and 1.7 ms; AMD EPYC host), and 17 / 26 µs on an Intel Xeon 6975P host
+(run 48184117966, every one of the 30 wake-ups under 1 ms). Two other runs
+on Intel hosts saw a worst wake-up of 2.0 and 2.8 ms on 4 vCPUs while the
+Fair thread's was 4.8 and 5.9 ms (about 3 ms more than usual for both), so
+the whole virtual machine stalled; the harness now allows one of the 30
+wake-ups over 1 ms and reports the rest; an overrunning reserved thread is held to its budget plus its
 Fair share (60% against the Fair spinner's 39%). Under TCG on the Windows
 CI host the wake-up was up to 70 ms late and the Fair share 29%; the
 guest's own bounds there are now "wakes at all" and "at least 20%", and the
