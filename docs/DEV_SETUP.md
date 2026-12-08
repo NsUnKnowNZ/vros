@@ -41,7 +41,7 @@ KVM is used automatically when `/dev/kvm` is accessible.
 |---|---|
 | `cargo xtask build` | Builds `build/vros.img` (64 MiB GPT disk with a FAT32 EFI system partition) and prints its SHA-256. |
 | `cargo xtask run` | Builds and boots VROS in a QEMU window. Serial output appears in the terminal. |
-| `cargo xtask test` | Builds the test image and runs the current milestone's exit test headless. Writes `build/test-report.txt` and `build/screen.png`. |
+| `cargo xtask test` | Builds the test images and runs the exit tests of M1 and M2 headless: the boot test, the kernel and user suites on 1 and 4 vCPUs, and two 60 s idle measurements (about 3 minutes in all). Writes `build/test-report.txt`, `build/suite-smp*-report.txt`, `build/idle-smp*-report.txt`, `build/footprint.md` and `build/screen.png`. |
 | `cargo xtask test --bless` | Same, but replaces the golden screenshot in `tests/golden/` (look at it before committing). |
 | `cargo xtask repro` | Builds the test image twice from empty target directories and checks the two are identical. |
 | `cargo xtask lint` | The unsafe-code gate (`unsafe-allowlist.toml`) and clippy with warnings as errors on every target. |

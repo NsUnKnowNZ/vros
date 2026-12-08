@@ -26,10 +26,29 @@ history.
 | Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `db32b31c…f7b0` both times |
 | Same image from the Windows and Linux CI jobs | PASS (CI run 6): `db32b31c…f7b0` from both; bootloader, kernel and init each byte-identical |
 
-### Milestone 2: kernel core (in progress)
+### Milestone 2: kernel core
 
-Steps of `docs/plans/M2.md` verified so far, by `cargo xtask test` locally
-(Linux, QEMU 8.2, TCG). The suite image runs the kernel tests, then the user
+Exit criterion run on 2026-12-08 by `cargo xtask test` in CI run
+48103893109 (commit `c846dbb`, branch `m2-core`, not yet merged to `main`):
+Linux runner with KVM and Windows runner with TCG, every check green, images
+identical from both OSes. Values are from the KVM runner unless marked.
+
+| Exit criterion (ROADMAP.md M2) | 1 vCPU | 4 vCPUs |
+|---|---|---|
+| Kernel and user test suites pass | PASS: kernel 14/14, user 29/29 | PASS: kernel 14/14, user 29/29 |
+| Capability test: unheld handles and ungranted rights refused, each refusal in the denials ring | PASS: 18 of 18 refusals recorded | PASS: 18 of 18 |
+| Quota test: spinners in an account limited to 20% measure 19–21% over 10 s | PASS: 19.9% (Windows/TCG 20.0%) | PASS: 19.9% (TCG 19.9%) |
+| Commit test: 64 MiB limit, `OutOfMemory` at the crossing allocation, nothing else affected | PASS: refused at 66,322,432 of 67,108,864 bytes | PASS: same |
+| IPC round-trip benchmark recorded (target ≤ 2 µs on KVM) | **2.51 µs: recorded, target not met** | **2.54 µs: target not met** |
+| With only `init` idle, whole-system wake-ups ≤ 5/s over 60 s (KVM) | PASS: 0.01/s (1 interrupt in 60 s) | PASS: 0.03/s (2 interrupts in 60 s) |
+
+The IPC figure varies with the CI host: the same code measured 3.1–3.3 µs
+in the previous run (with 8-byte messages). The harness enforces the 5 µs
+hard ceiling of ARCHITECTURE.md §12 on KVM and reports the target as met or
+not; see "IPC round trip" below.
+
+Steps of `docs/plans/M2.md`, verified by `cargo xtask test` locally
+(Linux, QEMU 8.2, TCG) and in CI. The suite image runs the kernel tests, then the user
 test program `suite` in place of `init`, once with 1 and once with 4 vCPUs.
 M1's checks keep passing on the normal test image. CI runs the same on
 Linux (KVM) and Windows (TCG) and prints every `measure:` line in the job
@@ -44,18 +63,44 @@ log.
 | 5. SMP (MADT via the safe `vros-acpi` reader, INIT-SIPI-SIPI trampoline in `keel`, per-CPU queues, wake placement on the least loaded CPU, idle CPUs steal queued threads, wake IPIs) | `kernel: smp: 4 of 4 CPUs online` on the 4-vCPU run (checked by `cargo xtask test`); kernel `smp::threads_run_in_parallel`: one kernel thread per CPU spins until all have arrived, which only succeeds if they run at once. All other tests pass on 1 and 4 vCPUs, three runs in a row |
 | 6. Memory objects and mappings (commit charged to the account at create/grow, demand-zero pages through the user page-fault hook, `vm_map` / `vm_unmap` / `vm_protect` on whole mappings, rights cap mapping permissions, W^X, TLB shootdown with IPI `0xF1` and deferred freeing) | user `memory::over_commit_refused` (60 GiB object refused with `OutOfMemory`, recorded as a denial), `memory::rights_limit_mappings`, `memory::mapped_writes_reach_object`, `memory::unmapped_access_ends_thread`: a thread on CPU 3 keeps reading a mapping that the main thread unmaps; its next read faults and the kernel ends only that thread (`page fault at rip … (address 0x100000000000, error 0x4); thread ended`). Passes on 1 and 4 vCPUs locally (TCG) |
 | 7. Accounts and processes (account tree with subtree-wide limits on CPU weight, CPU quota, affinity, commit, handles, threads and processes; `account_create` / `account_set_limits` / `account_move`; `process_spawn` from an executable memory object with a provenance record; `process_kill`; `object_inspect` topics `ACCOUNT_STATS`, `PROCESSES`, `PROCESS`, `PROVENANCE`, `SYSTEM`) | user `accounts::*` (6) and `process::*` (3), each on 1 and 4 vCPUs (TCG, local): a child spawned from the suite's own image records parent, account, cause `SPAWNED`, the spawner's reason and the same BLAKE3 image id as the suite; spawning needs `EXECUTE` on the image and `MANAGE` on the account; `process_kill` ends a process with three spinning threads and one sleeping thread in 1–5 ms and its account's counts return to zero; thread and process limits refuse the call that would pass them (`LimitReached`, in the denials ring); a moved process's counts and CPU time follow it. **Exit criteria:** `accounts::cpu_quota_20pct`: an account limited to 20 ms per 100 ms, running two spinning threads, used **19.9%** of a CPU over 10.0 s (on 1 and on 4 vCPUs); `accounts::commit_limit_64mib`: a child committing 1 MiB at a time is refused with `OutOfMemory` exactly at the allocation that would cross 64 MiB (at 63.24 MiB committed, the rest being its code and stack), the refusal charges nothing, a 4 KiB allocation that still fits succeeds, the account is back to 0 bytes once the child exits, and the suite can still allocate. `caps::every_denial_recorded` now runs last: all 16 calls refused on purpose are in the ring |
+| 8. IPC and waiting (channels carrying bytes and handles, at most 64 messages / 256 KiB queued per endpoint and charged to the sender's account; kernel-stamped sender pid and account; `channel_call` with scheduling-context donation; `channel_recv` that can reply first; `object_wait_one`, events, wait sets; futex keyed by memory object and offset) | user `ipc::*` (4) and `futex::wait_and_wake`, each on 1 and 4 vCPUs: a handle sent with a message leaves the sender's table and works in the receiver's; neither end of a channel can be sent through it; queued bytes appear in the sender's commit and leave it when the receiver closes; a 65th message gets `ShouldWait` and `WRITABLE` drops until a receive; a closed peer gives `PeerClosed`; a too-small buffer gets `BufferTooSmall` and the message stays queued; replying while receiving needs `WRITE`; 20 calls that each spin 2 ms in the server bill 0 ms to the server's account (all to the caller's); a futex sleeper wakes on `futex_wake` |
+| 9. Exit criterion (idle image whose `init` sleeps 60 s and reads the kernel's counters; harness checks on KVM for idle wake-ups and the IPC ceiling; footprint report) | the table above; CI job summaries carry the footprint table |
 
 Measured under TCG (not the KVM targets of the exit criterion): kernel
 event round trip 34–49 µs; 5 ms sleep worst case 6.5–7.2 ms; user timer
 lateness 0.6–2.6 ms over 5 ms deadlines; boot-time 10 ms sleep 12.8–13.8 ms.
-On CI with KVM (commit `305437d`): kernel event round trip 32 µs (1 vCPU)
-and 52 µs (4 vCPUs), 5 ms sleep worst case 6.1 ms, user timer lateness
-0.1 ms, fair share 150/150 ms, longest console write 0.73 ms.
+On CI with KVM (commit `c846dbb`): kernel event round trip 1.4 µs (1 vCPU)
+and 58 µs (4 vCPUs, where the woken thread runs on another, halted CPU), 5 ms
+sleep worst case 6.0 ms, user timer lateness 0.05 ms, fair share 150/151 ms,
+`process_kill` to exit 1 ms, null system call 0.09 µs, longest console write
+0.32 ms.
+
+Footprint (KVM, idle image, 4 vCPUs): 4.3 MiB of RAM in use after boot
+(112 KiB committed by user processes), idle CPU use 0.000%, boot timeline
+bootloader 44 ms and kernel entry to `init` 103 ms (that includes the 10 ms
+timer check of test images and starting three APs). `keel` is 3,114
+non-blank lines.
+
+**IPC round trip.** The first KVM measurement after step 8 was 21–22 µs.
+Most of it was the TSC-deadline timer being rewritten on every switch (each
+write is a VM exit): the timer is now re-armed only to fire earlier. A
+profile on KVM then showed the scheduler's accounting doing about thirty
+128-bit divisions per switch to convert between TSC ticks and nanoseconds;
+those are now a multiply and a shift. Accounts without a CPU quota skip the
+quota bookkeeping, setting a signal no longer allocates, a message's commit
+no longer allocates, copies to and from user memory walk the page tables
+once, and a server replies and receives in one call. Result: 2.5–3.3 µs
+depending on the CI host. What remains, measured on KVM: two address-space
+switches per round trip at about 110 ns each plus the TLB refills after
+them (no PCID yet), the scheduler's locking and accounting, and three
+system calls. Reaching 2 µs likely needs PCIDs (with matching changes to
+TLB shootdown) and a direct call path that skips the run queue.
 
 Changed along the way: M1 exit criterion 3 counted 100 Hz periodic ticks;
 the timer is one-shot now, so that check measures a 10 ms sleep instead
 (ROADMAP.md M1, item 3). `keel`'s `unsafe` budget went from 90 to 150 lines
-(context switch, per-CPU state, SMP start-up, user page access); 128 are used.
+(context switch, per-CPU state, SMP start-up, user page access); 129 are used
+at M2's exit run (one more for the write-combining PAT setup).
 
 First runs on CI found two problems that TCG hides. Under KVM the TSC-deadline
 timer was re-armed for a deadline already past whenever the running thread's
@@ -171,5 +216,11 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   memory objects stay charged to the account that created them.
 - **A fault** in a thread ends that thread only (there is no user-level
   exception handling yet); the process ends when its last thread does.
+- **IPC round trip** is 2.5–3.3 µs on KVM against the 2 µs target
+  (ARCHITECTURE.md §12; within the 5 µs ceiling). PCIDs and a direct call
+  path are the next steps if the target is to be met.
+- **Idle and footprint measurements** use a test image whose `init` sleeps;
+  the "desktop idle" condition of ARCHITECTURE.md §12 needs the desktop
+  (Phase 2).
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).
