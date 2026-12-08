@@ -85,7 +85,12 @@ fn accelerators() -> Vec<String> {
         return vec![accel];
     }
     if cfg!(windows) {
-        vec!["whpx".into(), "tcg".into()]
+        // TCG by default: on an AMD Ryzen 7 8700G with Windows build 26300 and
+        // QEMU 10.1.0, WHPX crashed inside OVMF ("Failed to emulate MMIO
+        // access") with every CPU and irqchip setting tried. QEMU's fallback
+        // to TCG only covers WHPX failing to start, not failing at run time.
+        // Opt in with VROS_ACCEL=whpx.
+        vec!["tcg".into()]
     } else if Path::new("/dev/kvm").exists() {
         vec!["kvm".into(), "tcg".into()]
     } else {

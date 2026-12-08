@@ -69,6 +69,16 @@ history.
   Not yet run: WHPX acceleration on a real Windows machine (CI runners
   have no WHPX).
 
+### On the Windows dev PC (2026-12-08)
+
+Ryzen 7 8700G, Windows 11 build 26300, QEMU 10.1.0 (MSYS2). The image built
+there is identical to CI's (`db32b31c…f7b0`). With TCG all 8 checks pass
+(1.001 s, 100 ticks in 1007 ms, golden exact, 3.6 s). With WHPX, QEMU
+crashes inside OVMF before the bootloader runs ("WHPX: Failed to emulate
+MMIO access"), with `-cpu max`, `-cpu qemu64`, and `kernel-irqchip=off`.
+That is a QEMU/WHPX problem on this host, not VROS code, but it means WHPX is
+unverified: `xtask` now defaults to TCG on Windows and WHPX is opt-in.
+
 What runs, concretely:
 
 - `vros-boot` (UEFI application) reads `\VROS\KERNEL`, `\VROS\INIT` and

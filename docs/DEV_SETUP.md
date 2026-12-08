@@ -21,11 +21,13 @@ Linux (CI). There is no Nix and no shell scripting: everything goes through
    2026-12-05 build (Chocolatey `qemu` 2026.12.5) hung at start-up on the CI
    runner, even for `--version`; if `cargo xtask test` waits forever for the
    serial port, switch to the MSYS2 build.
-3. **Acceleration (optional, recommended):** enable the Windows feature
-   "Windows Hypervisor Platform" and reboot. `xtask` asks QEMU for WHPX and
-   falls back to software emulation (TCG) if it is unavailable. If QEMU
-   refuses to start with WHPX, set `VROS_ACCEL=tcg`; if it rejects the CPU
-   model, set `VROS_QEMU_CPU=qemu64`.
+3. **Acceleration (optional, currently off by default):** on Windows `xtask`
+   uses software emulation (TCG), which runs the M1 test in about 4 s. WHPX
+   is opt-in with `VROS_ACCEL=whpx` after enabling the Windows feature
+   "Windows Hypervisor Platform". On the reference dev PC (Ryzen 7 8700G,
+   Windows build 26300, QEMU 10.1.0 from MSYS2) WHPX crashes inside the
+   OVMF firmware ("WHPX: Failed to emulate MMIO access"), with `-cpu max` or
+   `qemu64` and with `kernel-irqchip=off` alike, before VROS starts.
 4. **git**, to clone the repository.
 
 ## Linux
