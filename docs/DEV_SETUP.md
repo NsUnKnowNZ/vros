@@ -10,12 +10,17 @@ Linux (CI). There is no Nix and no shell scripting: everything goes through
    the repository installs the pinned nightly from `rust-toolchain.toml`
    (with `rust-src`, `clippy`, `rustfmt`, `llvm-tools` and the UEFI and
    bare-metal targets).
-2. **QEMU:** install QEMU for Windows, either
-   `winget install SoftwareFreedomConservancy.QEMU` or the installer from
-   <https://qemu.weilnetz.de/w64/>. The default location
-   `C:\Program Files\qemu` is found automatically; otherwise set `VROS_QEMU`
-   to the full path of `qemu-system-x86_64.exe`. QEMU ships the OVMF firmware
-   (`share\edk2-x86_64-code.fd`), which `xtask` finds next to the binary.
+2. **QEMU:** the version CI uses is QEMU from MSYS2. Install MSYS2
+   (<https://www.msys2.org/>), then run `pacman -S mingw-w64-ucrt-x86_64-qemu`
+   in the UCRT64 shell. Set `VROS_QEMU` to
+   `C:\msys64\ucrt64\bin\qemu-system-x86_64.exe`; `xtask` finds the OVMF
+   firmware (`ucrt64\share\qemu\edk2-x86_64-code.fd` and
+   `edk2-i386-vars.fd`) next to it. The QEMU for Windows installer
+   (<https://qemu.weilnetz.de/w64/>, also packaged by Chocolatey and winget)
+   is still found automatically at `C:\Program Files\qemu`, but its
+   2026-12-05 build (Chocolatey `qemu` 2026.12.5) hung at start-up on the CI
+   runner, even for `--version`; if `cargo xtask test` waits forever for the
+   serial port, switch to the MSYS2 build.
 3. **Acceleration (optional, recommended):** enable the Windows feature
    "Windows Hypervisor Platform" and reboot. `xtask` asks QEMU for WHPX and
    falls back to software emulation (TCG) if it is unavailable. If QEMU

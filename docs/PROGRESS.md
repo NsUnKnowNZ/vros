@@ -8,9 +8,12 @@ result changes.
 
 ### Milestone 1: first boot and first process
 
-Verified 2026-12-08 by `cargo xtask test` on Linux under QEMU 8.2 with TCG
-(software emulation, no KVM), OVMF from Ubuntu 24.04. CI results on Windows
-and Linux are recorded below once the first CI run completes.
+Verified 2026-12-08 by `cargo xtask test`: locally on Linux under QEMU 8.2
+with TCG (software emulation), and in CI run 6 (commit `138cd8d`) on both
+the Linux runner (KVM, Ubuntu 24.04 OVMF) and the Windows runner (TCG, QEMU
+11.1.3 from MSYS2 with its edk2 firmware). Every check below passed in all
+three places; the table gives the local values, CI values are under CI
+history.
 
 | Exit criterion (ROADMAP.md M1) | Result |
 |---|---|
@@ -21,7 +24,7 @@ and Linux are recorded below once the first CI run completes.
 | 5. QEMU exits through `isa-debug-exit` with the success status (33) | PASS |
 | Within 30 s | PASS: 3.6–5.5 s for the whole QEMU run |
 | Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `db32b31c…f7b0` both times |
-| Same image from the Windows and Linux CI jobs | Bootloader and kernel identical since run 4; `init` fix (`.comment`) pending CI run 6 |
+| Same image from the Windows and Linux CI jobs | PASS (CI run 6): `db32b31c…f7b0` from both; bootloader, kernel and init each byte-identical |
 
 ### CI history
 
@@ -59,6 +62,12 @@ and Linux are recorded below once the first CI run completes.
   Linux toolchains (`/checkout/src/llvm-project/llvm` vs the GitHub URL).
   The code was identical. `targets/user.ld` now discards `.comment` for user
   programs, as the kernel's linker script already did.
+- **Run 6** (commit `138cd8d`): **all jobs green.** Linux/KVM: 1.001 s,
+  101 ticks in 1013 ms, golden exact, exit 33, 3.0 s. Windows/TCG: 1.000 s,
+  101 ticks in 1013 ms, golden exact, exit 33, 5.1 s. Same image from both
+  OSes: `db32b31cda2e36ce5ecae199a62d06127bcac4d8e3b9e3bc0c09a189ca8ef7b0`.
+  Not yet run: WHPX acceleration on a real Windows machine (CI runners
+  have no WHPX).
 
 What runs, concretely:
 
