@@ -1,0 +1,121 @@
+# The base theme: every token has a value here, and every other theme
+# inherits from it (DESIGN.md §9). The values are the default dark theme,
+# "graphite"; `system/themes/graphite/theme.toml` only names it.
+#
+# Not yet here (DESIGN.md §9.3 lists them): `wallpaper`, `cursor`. M5 draws
+# no wallpaper (the background is `surface.sunken`) and no cursor.
+
+[meta]
+name        = "base"
+version     = "1.0.0"
+schema      = 1
+appearance  = "dark"
+
+[color.surface]                 # back to front
+sunken      = "oklch(0.17 0.006 70)"
+base        = "oklch(0.20 0.006 70)"
+raised      = "oklch(0.24 0.006 70)"
+overlay     = "oklch(0.27 0.006 70)"
+backdrop    = "oklch(0.10 0.004 70 / 0.55)"
+
+[color.text]
+primary     = "oklch(0.95 0.005 80)"
+secondary   = "oklch(0.78 0.006 80)"
+muted       = "oklch(0.62 0.006 80)"
+inverse     = "oklch(0.18 0.006 70)"
+
+[color.line]
+hairline    = "oklch(0.32 0.006 70)"
+strong      = "oklch(0.45 0.006 70)"
+
+[color.task]
+lightness   = 0.74
+chroma      = 0.11
+hues        = [25, 55, 85, 115, 145, 175, 205, 235, 265, 295, 325, 355]
+
+[color.state]
+ok          = "oklch(0.76 0.12 150)"
+warn        = "oklch(0.80 0.13 85)"
+error       = "oklch(0.68 0.17 28)"
+info        = "oklch(0.76 0.09 235)"
+
+[color.focus]
+ring        = "task"
+selection   = "oklch(0.40 0.05 250 / 0.55)"
+
+[color.data]
+cpu         = "oklch(0.76 0.11 235)"
+memory      = "oklch(0.76 0.11 295)"
+disk        = "oklch(0.78 0.11 85)"
+network     = "oklch(0.76 0.11 175)"
+
+[color.derive]
+hover_lightness   = 0.03
+pressed_lightness = -0.03
+disabled_alpha    = 0.45
+
+[type.family]
+ui          = ["IBM Plex Sans", "fallback:sans"]
+mono        = ["IBM Plex Mono", "fallback:mono"]
+
+[type.scale]                    # name = [size_px, line_height_px, weight]
+caption     = [11, 16, 450]
+small       = [12, 16, 450]
+body        = [13, 20, 400]
+strong      = [13, 20, 600]
+title       = [16, 24, 600]
+heading     = [20, 28, 600]
+display     = [28, 36, 500]
+mono        = [13, 20, 400]
+
+[type.features]
+numbers     = ["tnum"]
+
+[space]
+"0"  = 0
+"1"  = 2
+"2"  = 4
+"3"  = 8
+"4"  = 12
+"5"  = 16
+"6"  = 24
+"7"  = 32
+"8"  = 48
+
+[radius]
+none        = 0
+small       = 4
+medium      = 6
+large       = 10
+full        = 9999
+
+[stroke]
+hairline    = "1phys"
+focus       = 2
+
+[layout]
+window_gap      = 8
+title_strip     = 28
+rail_width      = 4
+spine_width     = 240
+command_width   = 640
+log_drawer      = 0.33
+grid_columns    = 12
+
+[motion]
+reduce          = false
+quick           = 90
+standard        = 140
+slow            = 220
+ease_enter      = [0.0, 0.0, 0.2, 1.0]
+ease_exit       = [0.4, 0.0, 1.0, 1.0]
+ease_move       = [0.2, 0.0, 0.0, 1.0]
+
+[icon]
+grid            = 20
+stroke          = 1.5
+cap             = "round"
+join            = "round"
+corner          = 2
+app_tile        = 64
+app_glyph       = 40

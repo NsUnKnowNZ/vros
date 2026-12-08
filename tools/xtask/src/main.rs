@@ -11,6 +11,7 @@
 //! cargo xtask repro              build twice from clean target dirs and compare images
 //! cargo xtask lint               unsafe-code gate + clippy on every target
 //! cargo xtask sysroot            prepare the patched std sources (target/vros-std)
+//! cargo xtask theme-check [DIR]  validate a theme (default system/themes/graphite; DESIGN.md §9.4)
 //! ```
 #![forbid(unsafe_code)]
 
@@ -36,6 +37,31 @@ pub fn root() -> PathBuf {
         .ancestors()
         .nth(2)
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+/// `cargo xtask theme-check [DIR]`: resolves `DIR/theme.toml` and applies
+/// the validation rules of DESIGN.md §9.4.
+fn theme_check(dir: Option<String>) -> Result<()> {
+    let dir = dir.map_or_else(|| root().join("system/themes/graphite"), PathBuf::from);
+    let path = dir.join("theme.toml");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let tokens =
+        vros_tokens::Tokens::from_toml(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let problems = vros_tokens::check(&tokens);
+    for p in &problems {
+        println!("theme-check: {p}");
+    }
+    if problems.is_empty() {
+        println!("theme-check: {} {} passes", tokens.name, tokens.version);
+        Ok(())
+    } else {
+        Err(format!(
+            "{} problem(s) in {}",
+            problems.len(),
+            path.display()
+        ))
+    }
 }
 
 fn main() -> ExitCode {
@@ -70,6 +96,7 @@ fn main() -> ExitCode {
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
+        Some("theme-check") => theme_check(std::env::args().nth(2)),
         Some("sysroot") => sysroot::prepare().map(|_| ()),
         _ => {
             println!(

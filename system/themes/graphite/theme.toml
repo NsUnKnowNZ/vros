@@ -1,0 +1,8 @@
+# The default dark theme (DESIGN.md §7, §9.3). Its values are the base
+# theme's, so it only names itself.
+[meta]
+name        = "graphite"
+version     = "1.0.0"
+schema      = 1
+inherits    = "base"
+appearance  = "dark"
