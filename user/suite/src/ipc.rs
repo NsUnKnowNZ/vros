@@ -207,19 +207,28 @@ pub fn call_and_benchmark(_: &mut Ctx) -> Outcome {
     if server_ms > 10 {
         return Err("a server's time on calls was billed to the server, not the caller");
     }
-    // Benchmark: small round trips.
+    // Benchmark (ARCHITECTURE.md §12): round trips of a 64-byte message,
+    // which the server echoes.
+    let mut message = [0u8; 64];
+    for (i, b) in message.iter_mut().enumerate() {
+        *b = i as u8 ^ 0x5a;
+    }
     for _ in 0..100 {
-        ok_or(call(&mut buf, b"ping1234"), "call failed")?;
+        ok_or(call(&mut buf, &message), "call failed")?;
     }
     let irq_before = ok_or(sys::system_stats(startup::ACCOUNT), "system stats")?.interrupts;
     let start = clock_ns();
+    let mut last = 0;
     for _ in 0..ROUND_TRIPS {
-        ok_or(call(&mut buf, b"ping1234"), "call failed")?;
+        last = ok_or(call(&mut buf, &message), "call failed")?.bytes;
     }
     let ns = (clock_ns() - start) / ROUND_TRIPS;
     let irqs = ok_or(sys::system_stats(startup::ACCOUNT), "system stats")?.interrupts - irq_before;
+    if last != 64 || buf != message {
+        return Err("the echoed message differs");
+    }
     println!(
-        "measure: user::ipc_round_trip_ns {ns} ({irqs} interrupts in {ROUND_TRIPS} round trips)"
+        "measure: user::ipc_round_trip_ns {ns} (64 bytes; {irqs} interrupts in {ROUND_TRIPS} round trips)"
     );
     // The cheapest system call, for comparison.
     let start = clock_ns();
