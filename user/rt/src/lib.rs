@@ -5,31 +5,44 @@
 //! All `unsafe` in user space lives in this crate.
 #![no_std]
 
-use vros_abi::nr;
-pub use vros_abi::{Error, ProcessRecord, state};
+pub use vros_abi::nr;
+pub use vros_abi::{
+    Denial, Error, ProcessRecord, WaitResult, object_type, rights, signal, startup, state, topic,
+};
+
+pub mod sys;
 
 #[inline(always)]
-fn syscall2(number: usize, a0: usize, a1: usize) -> usize {
+fn syscall(number: usize, args: [usize; 5]) -> usize {
     let ret: usize;
     // SAFETY: `syscall` enters the kernel, which only reads/writes user memory
     // after validating the pointers it is given. The kernel clobbers rcx and r11
-    // (return address and flags) and preserves everything else except rax.
+    // (return address and flags) and may clobber the argument registers;
+    // everything else except rax is preserved.
     unsafe {
         core::arch::asm!(
             "syscall",
             inlateout("rax") number => ret,
-            in("rdi") a0,
-            in("rsi") a1,
+            inlateout("rdi") args[0] => _,
+            inlateout("rsi") args[1] => _,
+            inlateout("rdx") args[2] => _,
+            inlateout("r10") args[3] => _,
+            inlateout("r8") args[4] => _,
             lateout("rcx") _,
             lateout("r11") _,
-            lateout("rdx") _,
-            lateout("r8") _,
             lateout("r9") _,
-            lateout("r10") _,
             options(nostack),
         );
     }
     ret
+}
+
+fn syscall2(number: usize, a0: usize, a1: usize) -> usize {
+    syscall(number, [a0, a1, 0, 0, 0])
+}
+
+fn call(number: usize, args: [usize; 5]) -> Result<usize, Error> {
+    Error::decode(syscall(number, args))
 }
 
 /// Writes UTF-8 text to the kernel log and console.

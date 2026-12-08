@@ -9,6 +9,7 @@ members = [
     "shared/elf",
     "user/rt",
     "user/init",
+    "user/suite",
     "tools/xtask",
 ]
 # Plain `cargo build` at the root only builds the host tool; every other crate is

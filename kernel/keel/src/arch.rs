@@ -90,3 +90,29 @@ pub unsafe fn sti() {
     // SAFETY: the caller upholds this function's contract.
     unsafe { asm!("sti", options(nomem, nostack)) }
 }
+
+/// Whether interrupts are enabled (RFLAGS.IF).
+pub fn interrupts_enabled() -> bool {
+    let flags: u64;
+    // SAFETY: reading RFLAGS through the stack has no side effects.
+    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(nomem, preserves_flags)) };
+    flags & 0x200 != 0
+}
+
+/// Enables interrupts and halts in one step, so an interrupt that arrives
+/// between the two still wakes the CPU (STI's one-instruction shadow).
+///
+/// # Safety
+/// As [`sti`].
+pub unsafe fn sti_hlt() {
+    // SAFETY: the caller upholds this function's contract.
+    unsafe { asm!("sti", "hlt", options(nomem, nostack)) }
+}
+
+/// The task register's selector (identifies this CPU's TSS).
+pub fn task_register() -> u16 {
+    let sel: u16;
+    // SAFETY: STR only reads the task register.
+    unsafe { asm!("str {:x}", out(reg) sel, options(nomem, nostack, preserves_flags)) };
+    sel
+}

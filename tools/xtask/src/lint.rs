@@ -133,7 +133,7 @@ fn clippy() -> Result<()> {
         (&["vros-boot"], "x86_64-unknown-uefi", &[]),
         (&["vros-kernel", "vros-keel"], "x86_64-unknown-none", &[]),
         (
-            &["init", "vros-rt"],
+            &["init", "suite", "vros-rt"],
             &user_target,
             &[
                 "-Zbuild-std=core",

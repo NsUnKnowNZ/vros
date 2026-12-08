@@ -175,7 +175,8 @@ pub enum Kind {
     Normal,
     /// `build/vros-test.img`: exits QEMU when `init` exits (M1 exit test).
     Test,
-    /// `build/vros-suite.img`: also runs the kernel test suite before `init`.
+    /// `build/vros-suite.img`: runs the kernel test suite, then the user
+    /// test program `suite` in place of `init`.
     Suite,
 }
 
@@ -205,8 +206,10 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         "-Clink-arg=-T{}",
         root().join("targets").join("user.ld").display()
     );
+    // The suite image runs the user test program as its first process.
+    let init_crate = if kind == Kind::Suite { "suite" } else { "init" };
     let init = cargo(
-        "init",
+        init_crate,
         &user_target.to_string_lossy(),
         &[&user_script],
         &[
@@ -216,7 +219,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         ],
         &target_dir,
     )?
-    .join("init");
+    .join(init_crate);
 
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -241,14 +244,17 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let disk = image::disk(&files)?;
 
     let out_dir = root().join("build");
-    // The individual files too, so CI can compare them across build machines.
-    let pieces_dir = out_dir.join("pieces");
-    std::fs::create_dir_all(&pieces_dir)
-        .map_err(|e| format!("cannot create build/pieces/: {e}"))?;
-    for (name, bytes) in &files[..3] {
-        let file = pieces_dir.join(name.rsplit('/').next().unwrap_or(name));
-        std::fs::write(&file, bytes)
-            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    // The individual files too, so CI can compare them across build machines
+    // (not for the suite image, whose INIT is the test program).
+    if kind != Kind::Suite {
+        let pieces_dir = out_dir.join("pieces");
+        std::fs::create_dir_all(&pieces_dir)
+            .map_err(|e| format!("cannot create build/pieces/: {e}"))?;
+        for (name, bytes) in &files[..3] {
+            let file = pieces_dir.join(name.rsplit('/').next().unwrap_or(name));
+            std::fs::write(&file, bytes)
+                .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        }
     }
     let name = match kind {
         Kind::Normal => "vros.img",

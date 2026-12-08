@@ -1,0 +1,729 @@
+//! Threads and the scheduler policy (ARCHITECTURE.md §5): per-CPU run queues,
+//! the Fair class (weighted, virtual deadlines), tickless one-shot timers
+//! with slack, blocking and waking. The context switch itself is
+//! `vros_keel::task`.
+//!
+//! The kernel is not preemptible: a thread switches only when it blocks or
+//! exits, or on the way back to user mode (timer or wake interrupt taken in
+//! user mode, or the end of a system call).
+
+use crate::account::Account;
+use crate::process::Process;
+use alloc::boxed::Box;
+use alloc::string::String;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU64, Ordering};
+use vros_keel::layout::MAX_CPUS;
+use vros_keel::sync::SpinLock;
+use vros_keel::task::{self, Context};
+use vros_keel::{clock, cpu, interrupts};
+
+/// Weight of a thread with default priority.
+pub const NICE0: u64 = 1024;
+/// Time a thread runs before another runnable thread on its CPU gets a turn.
+pub const SLICE_NS: u64 = 3_000_000;
+/// Default timer slack for Fair threads (ARCHITECTURE.md §5.3).
+pub const DEFAULT_SLACK_NS: u64 = 1_000_000;
+
+const RUNNABLE: u8 = 0; // on a run queue, or picked and about to run
+const RUNNING: u8 = 1;
+const BLOCKING: u8 = 2; // going to sleep; a wake before the switch cancels it
+const BLOCKED: u8 = 3;
+const DEAD: u8 = 4;
+
+/// What a new thread does when it first runs.
+pub enum Start {
+    /// Run `f` in the kernel, then exit.
+    Kernel(Box<dyn FnOnce() + Send>),
+    /// Drop to user mode at `entry` with stack `stack` and `rdi` = `arg`.
+    User { entry: u64, stack: u64, arg: u64 },
+}
+
+struct SchedInfo {
+    vruntime: u64,
+    weight: u64,
+    last_cpu: usize,
+    affinity: u64,
+    ran_since: u64,
+}
+
+/// A schedulable thread.
+#[expect(dead_code, reason = "id and name are read by inspection (M2 step 7)")]
+pub struct Thread {
+    /// Thread id, never reused within a boot.
+    pub id: u64,
+    /// Name for logs and inspection.
+    pub name: String,
+    ctx: Arc<Context>,
+    state: AtomicU8,
+    sched: SpinLock<SchedInfo>,
+    start: SpinLock<Option<Start>>,
+    /// Owning process (`None` for kernel threads).
+    pub process: Option<Arc<Process>>,
+    /// Account billed for this thread's CPU time.
+    pub account: Arc<Account>,
+    /// CPU time used, in nanoseconds.
+    pub cpu_ns: AtomicU64,
+    started: AtomicBool,
+    /// Set by a timer that ended this thread's last wait.
+    timed_out: AtomicBool,
+    /// Exit code once dead.
+    pub exit_code: AtomicI64,
+    /// Signalled (`signal::TERMINATED`) when the thread exits.
+    pub signals: crate::wait::Signals,
+    idle: bool,
+}
+
+impl Thread {
+    /// Whether the thread has exited.
+    pub fn is_dead(&self) -> bool {
+        self.state.load(Ordering::Acquire) == DEAD
+    }
+
+    /// Sets the CPUs this thread may run on (bit `i` = CPU `i`); takes effect
+    /// the next time it is queued.
+    pub fn set_affinity(&self, mask: u64) {
+        self.sched.lock().affinity = mask;
+    }
+
+    /// CPU time used so far, in nanoseconds (up to its last switch or
+    /// timer interrupt).
+    pub fn cpu_time_ns(&self) -> u64 {
+        self.cpu_ns.load(Ordering::Relaxed)
+    }
+}
+
+/// What a pending timer does when it expires.
+enum Expiry {
+    /// Wake a sleeping thread.
+    Wake(Arc<Thread>),
+    /// Fire a timer object.
+    Fire(Arc<crate::object::Timer>),
+}
+
+struct TimerEntry {
+    deadline: u64,
+    latest: u64,
+    what: Expiry,
+}
+
+struct Cpu {
+    online: bool,
+    apic_id: u32,
+    current: Option<Arc<Thread>>,
+    idle: Option<Arc<Thread>>,
+    queue: Vec<Arc<Thread>>,
+    zombie: Option<Arc<Thread>>,
+    need_resched: bool,
+    slice_end: u64,
+    timers: Vec<TimerEntry>,
+    /// Interrupts (timer and wake IPIs) taken, for the wake-up statistics.
+    interrupts: u64,
+}
+
+impl Cpu {
+    const fn new() -> Self {
+        Self {
+            online: false,
+            apic_id: 0,
+            current: None,
+            idle: None,
+            queue: Vec::new(),
+            zombie: None,
+            need_resched: false,
+            slice_end: 0,
+            timers: Vec::new(),
+            interrupts: 0,
+        }
+    }
+}
+
+static CPUS: [SpinLock<Cpu>; MAX_CPUS] = [const { SpinLock::new(Cpu::new()) }; MAX_CPUS];
+static NEXT_TID: AtomicU64 = AtomicU64::new(1);
+
+fn this_cpu() -> &'static SpinLock<Cpu> {
+    &CPUS[cpu::index()]
+}
+
+fn tsc_to_ns(tsc: u64) -> u64 {
+    (u128::from(tsc) * 1_000_000_000 / u128::from(clock::tsc_hz().max(1))) as u64
+}
+
+/// Converts nanoseconds to TSC ticks.
+pub fn ns_to_tsc(ns: u64) -> u64 {
+    (u128::from(ns) * u128::from(clock::tsc_hz()) / 1_000_000_000) as u64
+}
+
+/// The thread running on this CPU.
+pub fn current() -> Arc<Thread> {
+    this_cpu()
+        .lock()
+        .current
+        .clone()
+        .expect("scheduler not started on this CPU")
+}
+
+/// Creates and starts a kernel thread running `f`.
+pub fn spawn_kernel(
+    name: &str,
+    f: impl FnOnce() + Send + 'static,
+) -> Result<Arc<Thread>, task::OutOfMemory> {
+    let account = current().account.clone();
+    let t = create(name, Start::Kernel(Box::new(f)), None, account)?;
+    start(&t);
+    Ok(t)
+}
+
+/// Creates a thread (not yet runnable; see [`start`]).
+pub fn create(
+    name: &str,
+    start_with: Start,
+    process: Option<Arc<Process>>,
+    account: Arc<Account>,
+) -> Result<Arc<Thread>, task::OutOfMemory> {
+    let ctx = Arc::new(Context::new(thread_entry, 0)?);
+    let weight = account.cpu_weight();
+    let affinity = account.affinity();
+    Ok(Arc::new(Thread {
+        id: NEXT_TID.fetch_add(1, Ordering::Relaxed),
+        name: String::from(name),
+        ctx,
+        state: AtomicU8::new(BLOCKED),
+        sched: SpinLock::new(SchedInfo {
+            vruntime: 0,
+            weight,
+            last_cpu: cpu::index(),
+            affinity,
+            ran_since: 0,
+        }),
+        start: SpinLock::new(Some(start_with)),
+        started: AtomicBool::new(false),
+        process,
+        account,
+        cpu_ns: AtomicU64::new(0),
+        timed_out: AtomicBool::new(false),
+        exit_code: AtomicI64::new(0),
+        signals: crate::wait::Signals::new(),
+        idle: false,
+    }))
+}
+
+/// Makes a new thread runnable. Returns `false` if it was already started.
+pub fn start(thread: &Arc<Thread>) -> bool {
+    if thread.start.lock().is_none() || thread.started.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    thread.account.thread_started();
+    wake(thread)
+}
+
+extern "C" fn thread_entry(_: usize) -> ! {
+    reap();
+    let start_with = {
+        let me = current();
+        // Edition 2024: the guard drops before `me`.
+        me.start.lock().take()
+    };
+    match start_with {
+        Some(Start::Kernel(f)) => {
+            interrupts::enable();
+            f();
+            exit_current(0)
+        }
+        Some(Start::User { entry, stack, arg }) => vros_keel::user::enter(entry, stack, arg),
+        None => exit_current(-1),
+    }
+}
+
+/// Registers this CPU with the scheduler: the code calling this becomes the
+/// CPU's first thread (`name`), and an idle thread is created. Interrupts
+/// must be masked.
+pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemory> {
+    let boot_ctx = Arc::new(Context::current());
+    task::adopt(boot_ctx.clone());
+    let me = Arc::new(Thread {
+        id: NEXT_TID.fetch_add(1, Ordering::Relaxed),
+        name: String::from(name),
+        ctx: boot_ctx,
+        state: AtomicU8::new(RUNNING),
+        sched: SpinLock::new(SchedInfo {
+            vruntime: 0,
+            weight: NICE0,
+            last_cpu: cpu::index(),
+            affinity: u64::MAX,
+            ran_since: clock::raw_tsc(),
+        }),
+        start: SpinLock::new(None),
+        started: AtomicBool::new(true),
+        process: None,
+        account: account.clone(),
+        cpu_ns: AtomicU64::new(0),
+        timed_out: AtomicBool::new(false),
+        exit_code: AtomicI64::new(0),
+        signals: crate::wait::Signals::new(),
+        idle: false,
+    });
+    account.thread_started();
+    let idle = Arc::new(Thread {
+        id: NEXT_TID.fetch_add(1, Ordering::Relaxed),
+        name: alloc::format!("idle{}", cpu::index()),
+        ctx: Arc::new(Context::new(idle_entry, 0)?),
+        state: AtomicU8::new(RUNNABLE),
+        sched: SpinLock::new(SchedInfo {
+            vruntime: 0,
+            weight: 1,
+            last_cpu: cpu::index(),
+            affinity: 1 << cpu::index(),
+            ran_since: 0,
+        }),
+        start: SpinLock::new(None),
+        started: AtomicBool::new(true),
+        process: None,
+        account,
+        cpu_ns: AtomicU64::new(0),
+        timed_out: AtomicBool::new(false),
+        exit_code: AtomicI64::new(0),
+        signals: crate::wait::Signals::new(),
+        idle: true,
+    });
+    let mut c = this_cpu().lock();
+    c.online = true;
+    c.apic_id = interrupts::lapic_id();
+    c.current = Some(me);
+    c.idle = Some(idle);
+    Ok(())
+}
+
+/// Installs the timer and wake hooks and switches this CPU's timer to
+/// one-shot (tickless) mode.
+pub fn start_ticking() {
+    interrupts::set_timer_hook(on_timer);
+    interrupts::set_wake_hook(on_wake);
+    interrupts::oneshot_mode();
+}
+
+extern "C" fn idle_entry(_: usize) -> ! {
+    reap();
+    loop {
+        cpu::disable_interrupts();
+        let work = {
+            let c = this_cpu().lock();
+            c.need_resched || c.queue.iter().any(|t| runnable_here(t))
+        };
+        if work {
+            schedule();
+        } else {
+            cpu::wait_for_interrupt();
+        }
+    }
+}
+
+/// Drops the thread that exited on this CPU (its context has finished
+/// switching away by the time anything else runs here).
+fn reap() {
+    let zombie = this_cpu().lock().zombie.take();
+    drop(zombie);
+}
+
+fn runnable_here(t: &Thread) -> bool {
+    !t.account.throttled(clock::raw_tsc())
+}
+
+/// Charges the running thread for the time since it last started running.
+fn charge(t: &Thread, now: u64) {
+    if t.idle {
+        t.sched.lock().ran_since = now;
+        return;
+    }
+    let ns = {
+        let mut s = t.sched.lock();
+        let ns = tsc_to_ns(now.saturating_sub(s.ran_since));
+        s.ran_since = now;
+        s.vruntime += ns * NICE0 / s.weight;
+        ns
+    };
+    t.cpu_ns.fetch_add(ns, Ordering::Relaxed);
+    t.account.charge_cpu(ns, now);
+}
+
+/// Picks the next thread from `c`'s queue: among threads whose account is not
+/// throttled, those with `vruntime` at or below the queue average are
+/// eligible, and the one with the earliest virtual deadline wins.
+fn pick(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
+    let candidates: Vec<(usize, u64, u64)> = c
+        .queue
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.account.throttled(now))
+        .map(|(i, t)| {
+            let s = t.sched.lock();
+            (i, s.vruntime, s.vruntime + SLICE_NS * NICE0 / s.weight)
+        })
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let avg = candidates.iter().map(|&(_, v, _)| v).sum::<u64>() / candidates.len() as u64;
+    let best = candidates
+        .iter()
+        .filter(|&&(_, v, _)| v <= avg)
+        .min_by_key(|&&(_, _, d)| d)
+        .or_else(|| candidates.iter().min_by_key(|&&(_, _, d)| d))?;
+    Some(c.queue.swap_remove(best.0))
+}
+
+/// Programs this CPU's timer for the next thing that needs it, or turns it
+/// off: the end of the running thread's slice if others wait, the moment its
+/// account's quota runs out, the end of a throttled account's period, or the
+/// latest acceptable expiry of the earliest-expiring sleeping timer.
+fn program_timer(c: &mut Cpu, now: u64) {
+    let mut next = u64::MAX;
+    let current_account = c
+        .current
+        .as_ref()
+        .filter(|t| !t.idle)
+        .map(|t| t.account.clone());
+    if !c.queue.is_empty() && current_account.is_some() {
+        next = next.min(c.slice_end);
+    }
+    if let Some(account) = &current_account
+        && let Some(at) = account.quota_exhausted_at(now)
+    {
+        next = next.min(at);
+    }
+    for t in &c.queue {
+        if let Some(at) = t.account.throttled_until(now) {
+            next = next.min(at);
+        }
+    }
+    if let Some(latest) = c.timers.iter().map(|t| t.latest).min() {
+        next = next.min(latest);
+    }
+    if next == u64::MAX {
+        interrupts::disarm();
+    } else {
+        interrupts::arm(next);
+    }
+}
+
+/// Switches to the best runnable thread on this CPU (possibly the current
+/// one). The current thread must already be marked if it is blocking or
+/// exiting. Returns when this thread runs again.
+pub fn schedule() {
+    let irq = cpu::interrupts_enabled();
+    cpu::disable_interrupts();
+    let next_ctx = {
+        let now = clock::raw_tsc();
+        let mut c = this_cpu().lock();
+        c.need_resched = false;
+        let prev = c.current.take().expect("scheduler not started on this CPU");
+        charge(&prev, now);
+        let mut keep_prev = false;
+        match prev.state.load(Ordering::Acquire) {
+            RUNNING if !prev.idle => keep_prev = true,
+            BLOCKING => {
+                if prev
+                    .state
+                    .compare_exchange(BLOCKING, BLOCKED, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    keep_prev = true; // woken before it got to sleep
+                }
+            }
+            DEAD => c.zombie = Some(prev.clone()),
+            _ => {}
+        }
+        let mut migrate = None;
+        if keep_prev {
+            prev.state.store(RUNNABLE, Ordering::Release);
+            if prev.sched.lock().affinity & (1 << cpu::index()) != 0 {
+                c.queue.push(prev.clone());
+            } else {
+                // Its affinity changed: queue it elsewhere once this lock is
+                // released (the other CPU waits for the switch to finish).
+                migrate = Some(prev.clone());
+            }
+        }
+        let next = pick(&mut c, now)
+            .or_else(|| c.idle.clone())
+            .expect("no idle thread");
+        next.state.store(RUNNING, Ordering::Release);
+        {
+            let mut s = next.sched.lock();
+            s.last_cpu = cpu::index();
+            s.ran_since = now;
+        }
+        c.slice_end = now + ns_to_tsc(SLICE_NS);
+        c.current = Some(next.clone());
+        program_timer(&mut c, now);
+        if let Some(p) = &next.process {
+            let same = prev.process.as_ref().is_some_and(|q| Arc::ptr_eq(p, q));
+            if !same {
+                p.activate();
+            }
+        }
+        let switch = if Arc::ptr_eq(&prev, &next) {
+            None
+        } else {
+            Some(next.ctx.clone())
+        };
+        drop(c);
+        if let Some(t) = migrate {
+            enqueue(&t);
+        }
+        switch
+    };
+    if let Some(ctx) = next_ctx {
+        // No `Arc<Thread>` is held here: an exiting thread never comes back.
+        task::switch_to(ctx).expect("CPU has no current context");
+        reap();
+    }
+    if irq {
+        interrupts::enable();
+    }
+}
+
+/// Switches if the scheduler asked for it (end of slice, quota, a wake-up
+/// that should preempt). Called on the way back to user mode.
+pub fn preempt_point() {
+    let due = this_cpu().lock().need_resched;
+    if due {
+        schedule();
+    }
+}
+
+/// Marks the current thread as going to sleep. Call before releasing the
+/// lock that makes it findable by a waker, then call [`schedule`]; a wake in
+/// between turns the sleep into a no-op.
+pub fn prepare_to_block() {
+    current().state.store(BLOCKING, Ordering::Release);
+}
+
+/// Makes `t` runnable if it is asleep. Returns whether it was woken.
+pub fn wake(t: &Arc<Thread>) -> bool {
+    loop {
+        match t.state.load(Ordering::Acquire) {
+            BLOCKING => {
+                if t.state
+                    .compare_exchange(BLOCKING, RUNNING, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return true;
+                }
+            }
+            BLOCKED => {
+                if t.state
+                    .compare_exchange(BLOCKED, RUNNABLE, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    t.account.count_wakeup();
+                    enqueue(t);
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Puts a runnable thread on a CPU's queue: the CPU it last ran on if its
+/// affinity allows, else the allowed online CPU with the shortest queue.
+fn enqueue(t: &Arc<Thread>) {
+    let (last, affinity) = {
+        let s = t.sched.lock();
+        (s.last_cpu, s.affinity)
+    };
+    let allowed = |i: usize| affinity & (1 << i) != 0;
+    let target = if allowed(last) && CPUS[last].lock().online {
+        last
+    } else {
+        (0..MAX_CPUS)
+            .filter(|&i| allowed(i))
+            .filter_map(|i| {
+                let c = CPUS[i].lock();
+                c.online.then_some((c.queue.len(), i))
+            })
+            .min()
+            .map_or(last, |(_, i)| i)
+    };
+    let here = cpu::index();
+    let (kick, apic) = {
+        let mut c = CPUS[target].lock();
+        // A sleeper does not keep credit from long ago: start no further back
+        // than one slice behind the least-advanced thread on this CPU.
+        let floor = c
+            .queue
+            .iter()
+            .chain(c.current.iter().filter(|t| !t.idle))
+            .map(|q| q.sched.lock().vruntime)
+            .min();
+        if let Some(floor) = floor {
+            let mut s = t.sched.lock();
+            s.vruntime = s.vruntime.max(floor.saturating_sub(SLICE_NS));
+        }
+        c.queue.push(t.clone());
+        let idle = c.current.as_ref().is_none_or(|cur| cur.idle);
+        if idle {
+            c.need_resched = true;
+        }
+        (idle && target != here, c.apic_id)
+    };
+    if kick {
+        interrupts::send_wake(apic);
+    }
+}
+
+/// Ends the current thread with `code`. Never returns.
+pub fn exit_current(code: i64) -> ! {
+    {
+        let me = current();
+        me.exit_code.store(code, Ordering::Relaxed);
+        me.state.store(DEAD, Ordering::Release);
+        me.account.thread_exited();
+        me.signals.set(crate::wait::signal::TERMINATED);
+        if let Some(p) = &me.process {
+            p.thread_exited(&me);
+        }
+    }
+    schedule();
+    unreachable!("a dead thread was resumed");
+}
+
+/// Blocks the current thread until `deadline` (TSC) or a wake, whichever is
+/// first; returns `true` if the deadline passed. The wake-up may be delayed
+/// by up to `slack` TSC ticks so it can share an interrupt with others.
+/// The caller registers the thread wherever wakers look first, then calls
+/// [`prepare_to_block`], then this.
+pub fn block_until(deadline: Option<u64>, slack: u64) -> bool {
+    let me = current();
+    me.timed_out.store(false, Ordering::Relaxed);
+    if let Some(deadline) = deadline {
+        let mut c = this_cpu().lock();
+        c.timers.push(TimerEntry {
+            deadline,
+            latest: deadline.saturating_add(slack),
+            what: Expiry::Wake(me.clone()),
+        });
+        let now = clock::raw_tsc();
+        program_timer(&mut c, now);
+    }
+    drop(me);
+    schedule();
+    let me = current();
+    if deadline.is_some() {
+        cancel_timers(&me);
+    }
+    me.timed_out.load(Ordering::Relaxed)
+}
+
+fn cancel_timers(t: &Arc<Thread>) {
+    for c in CPUS.iter() {
+        let mut c = c.lock();
+        if c.online {
+            c.timers
+                .retain(|e| !matches!(&e.what, Expiry::Wake(w) if Arc::ptr_eq(w, t)));
+        }
+    }
+}
+
+/// Arms timer object `timer` on this CPU to fire at TSC `deadline`, up to
+/// `slack` ticks late. Cancel any earlier arming first.
+pub fn arm_timer(timer: &Arc<crate::object::Timer>, deadline: u64, slack: u64) {
+    let mut c = this_cpu().lock();
+    c.timers.push(TimerEntry {
+        deadline,
+        latest: deadline.saturating_add(slack),
+        what: Expiry::Fire(timer.clone()),
+    });
+    let now = clock::raw_tsc();
+    program_timer(&mut c, now);
+}
+
+/// Removes every pending arming of `timer`.
+pub fn cancel_timer(timer: &Arc<crate::object::Timer>) {
+    for c in CPUS.iter() {
+        let mut c = c.lock();
+        if c.online {
+            c.timers
+                .retain(|e| !matches!(&e.what, Expiry::Fire(f) if Arc::ptr_eq(f, timer)));
+        }
+    }
+}
+
+/// Sleeps the current thread until TSC `deadline` (with default slack).
+pub fn sleep_until(deadline: u64) {
+    prepare_to_block();
+    block_until(Some(deadline), ns_to_tsc(DEFAULT_SLACK_NS));
+}
+
+fn on_timer(from_user: bool) {
+    let now = clock::raw_tsc();
+    let mut expired = Vec::new();
+    {
+        let mut c = this_cpu().lock();
+        c.interrupts += 1;
+        let mut i = 0;
+        while i < c.timers.len() {
+            if c.timers[i].deadline <= now {
+                expired.push(c.timers.swap_remove(i).what);
+            } else {
+                i += 1;
+            }
+        }
+        if let Some(cur) = c.current.clone()
+            && !cur.idle
+        {
+            charge(&cur, now);
+            let others = !c.queue.is_empty();
+            if (others && now >= c.slice_end) || cur.account.throttled(now) {
+                c.need_resched = true;
+            }
+        }
+        if c.queue.iter().any(|t| !t.account.throttled(now))
+            && c.current.as_ref().is_none_or(|t| t.idle)
+        {
+            c.need_resched = true;
+        }
+        program_timer(&mut c, now);
+    }
+    for e in &expired {
+        match e {
+            Expiry::Wake(t) => {
+                t.timed_out.store(true, Ordering::Relaxed);
+                wake(t);
+            }
+            Expiry::Fire(timer) => timer.fire(),
+        }
+    }
+    drop(expired);
+    if from_user {
+        preempt_point();
+    }
+}
+
+fn on_wake(from_user: bool) {
+    this_cpu().lock().interrupts += 1;
+    if from_user {
+        preempt_point();
+    }
+}
+
+/// Timer and wake interrupts taken by all CPUs so far.
+pub fn interrupt_count() -> u64 {
+    CPUS.iter().map(|c| c.lock().interrupts).sum()
+}
+
+/// Gives other runnable threads on this CPU a turn.
+pub fn yield_now() {
+    this_cpu().lock().need_resched = true;
+    schedule();
+}
+
+/// Bit mask of the CPUs registered with the scheduler.
+pub fn online_mask() -> u64 {
+    CPUS.iter()
+        .enumerate()
+        .filter(|(_, c)| c.lock().online)
+        .fold(0, |m, (i, _)| m | 1 << i)
+}

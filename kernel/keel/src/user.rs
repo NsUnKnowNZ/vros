@@ -105,6 +105,44 @@ impl UserSpace {
     }
 }
 
+impl UserSpace {
+    /// Makes this the active address space on this CPU.
+    pub fn activate(&self) {
+        self.space.activate();
+    }
+}
+
+/// Drops to user mode at `entry` with stack pointer `stack_top` and `rdi` =
+/// `arg`, interrupts enabled, in the address space already active on this
+/// CPU. Used by a thread's first entry to user mode; its kernel stack is
+/// reused from the top on the next system call or interrupt.
+pub fn enter(entry: u64, stack_top: u64, arg: u64) -> ! {
+    // SAFETY: as in `UserSpace::enter`: the iretq frame drops to CPL 3 with
+    // user selectors, so user code can only touch user pages; registers other
+    // than `rdi` are cleared so no kernel values leak.
+    unsafe {
+        core::arch::asm!(
+            "push {ss}",
+            "push {rsp}",
+            "push {rflags}",
+            "push {cs}",
+            "push {rip}",
+            "xor eax, eax", "xor ebx, ebx", "xor ecx, ecx", "xor edx, edx",
+            "xor esi, esi", "xor ebp, ebp",
+            "xor r8d, r8d", "xor r9d, r9d", "xor r10d, r10d", "xor r11d, r11d",
+            "xor r12d, r12d", "xor r13d, r13d", "xor r14d, r14d", "xor r15d, r15d",
+            "iretq",
+            ss = in(reg) u64::from(selector::USER_DATA),
+            rsp = in(reg) stack_top,
+            rflags = in(reg) 0x202u64,
+            cs = in(reg) u64::from(selector::USER_CODE),
+            rip = in(reg) entry,
+            in("rdi") arg,
+            options(noreturn),
+        )
+    }
+}
+
 /// Checks that every page of `[addr, addr + len)` is user-accessible in the
 /// current address space (and writable if `write`).
 fn check(addr: u64, len: usize, write: bool) -> Result<(), BadAddress> {

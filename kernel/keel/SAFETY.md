@@ -32,17 +32,29 @@ cites it.
    `user::read` / `user::write`, which first check that every page in the range
    is present and user-accessible (and writable for writes) in the active
    address space, and bracket the copy with `stac`/`clac` when SMAP is on.
-   Milestone 1 runs one process on one CPU and user code cannot change its
-   mappings, so a checked range stays valid for the copy.
+   User code cannot change its mappings yet (no `vm_unmap` until M2 step 6,
+   which must revisit this), so a checked range stays valid for the copy.
 6. **W^X for user mappings.** `UserSpace::map_zeroed` refuses writable and
    executable at once.
-7. **Single CPU, setup before use.** `SetupCell` statics (GDT, TSS, IDT, per-CPU
-   area, stacks) are written only during `init`, on the boot CPU, before any
-   interrupt or user code can observe them.
-8. **Interrupt handlers take no locks.** The timer handler only increments an
-   atomic and writes the APIC EOI register, so it cannot deadlock against code
-   holding a `SpinLock`.
+7. **Per-CPU entries belong to their CPU.** `SetupCell` statics (GDT, TSS,
+   IDT, stacks) are written during `init` on the boot CPU before any interrupt
+   or user code can observe them, except for per-CPU entries (TSS `rsp0`, the
+   `syscall` per-CPU area, the context slots in `task`), which only their own
+   CPU touches, with interrupts masked. A CPU finds its entry by its task
+   register (`gdt::cpu_index`), never by a value user code can change (GS is
+   only swapped for the four instructions of the `syscall` stub).
+8. **Locks mask interrupts.** `SpinLock` masks interrupts on the local CPU
+   while held, so an interrupt handler that takes a lock (the scheduler's
+   timer and wake hooks do) cannot deadlock against the code it interrupted.
+   Handlers copy their hook out of its lock before calling it. No lock is held
+   across a context switch.
 9. **Port I/O is limited to legacy devices without DMA** (COM1, PIT, PIC, the
    PC speaker gate, and QEMU's debug-exit port in test images).
 10. **The framebuffer slice is created once** (`framebuffer::take`), only if the
     framebuffer does not overlap usable RAM.
+11. **A context runs on one CPU at a time.** `task::switch_to` claims the
+    target context's `running` flag before loading its stack, and
+    `vros_switch` clears the old context's flag only after its last write to
+    that stack. A context, and so its kernel stack, is dropped only after the
+    switch away from it has completed (`Slots::previous`), and dropping a
+    running context panics.

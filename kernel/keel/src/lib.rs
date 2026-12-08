@@ -22,6 +22,7 @@ pub mod qemu;
 pub mod serial;
 pub mod sync;
 pub mod syscall;
+pub mod task;
 pub mod user;
 
 use vros_bootinfo::{BOOTINFO_VERSION, BootInfo};
@@ -68,13 +69,13 @@ pub struct InitReport {
 /// `syscall`. Interrupts stay disabled; call `interrupts::start_timer` and
 /// `interrupts::enable` next.
 pub fn init(info: &BootInfo) -> Result<InitReport, InitError> {
-    gdt::init();
+    gdt::init_cpu(0, gdt::boot_stack_top());
     let nx = cpu::enable_efer_and_wp();
     frames::init(info).map_err(InitError::Frames)?;
     paging::init(info, nx, interrupts::lapic_phys()).map_err(InitError::Paging)?;
     let protections = cpu::enable_cr4_protections(nx);
     interrupts::init();
-    syscall::init();
+    syscall::init_cpu(gdt::boot_stack_top());
     Ok(InitReport {
         protections,
         frames: frames::stats(),

@@ -26,6 +26,16 @@ pub fn ns_since_tsc(tsc: u64) -> u64 {
     tsc_to_ns(rdtsc().saturating_sub(tsc))
 }
 
+/// The TSC value at `ns` nanoseconds since the clock was initialised (the
+/// inverse of [`now_ns`]), saturating.
+pub fn tsc_at_ns(ns: u64) -> u64 {
+    let hz = TSC_HZ.load(Ordering::Relaxed);
+    let ticks = u128::from(ns) * u128::from(hz) / 1_000_000_000;
+    TSC_AT_START
+        .load(Ordering::Relaxed)
+        .saturating_add(u64::try_from(ticks).unwrap_or(u64::MAX))
+}
+
 /// Calibrated TSC frequency.
 pub fn tsc_hz() -> u64 {
     TSC_HZ.load(Ordering::Relaxed)

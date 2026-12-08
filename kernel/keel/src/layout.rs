@@ -2,6 +2,9 @@
 
 pub use vros_bootinfo::PHYS_OFFSET;
 
+/// Most CPUs the kernel will start.
+pub const MAX_CPUS: usize = 16;
+
 /// Where the boot framebuffer is mapped (write-through).
 pub const FRAMEBUFFER_VIRT: u64 = 0xFFFF_E000_0000_0000;
 /// Where the local APIC registers are mapped (uncached).
@@ -19,6 +22,6 @@ pub mod selector {
     pub const USER_DATA: u16 = 0x18 | 3;
     /// User code (RPL 3).
     pub const USER_CODE: u16 = 0x20 | 3;
-    /// Task state segment.
+    /// Task state segment of CPU 0; CPU `i`'s is at `TSS + 16 * i`.
     pub const TSS: u16 = 0x28;
 }

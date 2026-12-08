@@ -1,14 +1,17 @@
 //! IDT, exception reporting, legacy PIC shutdown, PIT calibration and the
 //! local APIC timer.
 
-use crate::arch::{inb, outb, rdmsr, rdtsc};
+use crate::arch::{cpuid, inb, outb, rdmsr, rdtsc, wrmsr};
 use crate::gdt::SetupCell;
 use crate::layout::{LAPIC_VIRT, selector};
+use crate::sync::SpinLock;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Vector of the LAPIC timer.
 pub const TIMER_VECTOR: u8 = 0x20;
+/// Vector of the inter-processor "look at your run queue" interrupt.
+pub const WAKE_VECTOR: u8 = 0xF0;
 const SPURIOUS_VECTOR: u8 = 0xFF;
 const PIC_BASE: u8 = 0xE0;
 
@@ -163,9 +166,40 @@ exceptions! {
     21 => control_protection, code;
 }
 
-extern "x86-interrupt" fn timer(_frame: Frame) {
+/// Called after the timer or wake interrupt is acknowledged, with interrupts
+/// masked, on the interrupted thread's kernel stack. The argument says
+/// whether user code was interrupted (the handler may switch threads then;
+/// the kernel is not preemptible, so it must not when kernel code was).
+pub type Hook = fn(from_user: bool);
+
+static TIMER_HOOK: SpinLock<Option<Hook>> = SpinLock::new(None);
+static WAKE_HOOK: SpinLock<Option<Hook>> = SpinLock::new(None);
+
+extern "x86-interrupt" fn timer(frame: Frame) {
     TICKS.fetch_add(1, Ordering::Relaxed);
     lapic_write(0xB0, 0); // EOI
+    let hook = *TIMER_HOOK.lock();
+    if let Some(hook) = hook {
+        hook(frame.cs & 3 == 3);
+    }
+}
+
+extern "x86-interrupt" fn wake(frame: Frame) {
+    lapic_write(0xB0, 0); // EOI
+    let hook = *WAKE_HOOK.lock();
+    if let Some(hook) = hook {
+        hook(frame.cs & 3 == 3);
+    }
+}
+
+/// Registers the function run on every timer interrupt.
+pub fn set_timer_hook(hook: Hook) {
+    *TIMER_HOOK.lock() = Some(hook);
+}
+
+/// Registers the function run on every wake IPI.
+pub fn set_wake_hook(hook: Hook) {
+    *WAKE_HOOK.lock() = Some(hook);
 }
 
 extern "x86-interrupt" fn ignore(_frame: Frame) {}
@@ -185,6 +219,9 @@ pub(crate) fn init() {
     let timer_gate = Gate::new(timer as *const () as u64, 0);
     // SAFETY: as above.
     unsafe { (*idt)[TIMER_VECTOR as usize] = timer_gate };
+    let wake_gate = Gate::new(wake as *const () as u64, 0);
+    // SAFETY: as above.
+    unsafe { (*idt)[WAKE_VECTOR as usize] = wake_gate };
 
     #[repr(C, packed)]
     struct Pointer {
@@ -255,8 +292,9 @@ pub struct TimerInfo {
     pub tsc_hz: u64,
     /// LAPIC timer frequency after the divide-by-16 prescaler.
     pub lapic_hz: u64,
-    /// Timer interrupts per second.
-    pub tick_hz: u64,
+    /// Whether the one-shot timer uses TSC-deadline mode (else LAPIC
+    /// one-shot mode).
+    pub tsc_deadline: bool,
 }
 
 /// Measures the TSC and LAPIC timer against a 50 ms PIT interval.
@@ -290,23 +328,96 @@ fn calibrate() -> (u64, u64) {
     ((tsc1 - tsc0) * 20, lapic_elapsed * 20)
 }
 
-/// Enables the local APIC, calibrates, and starts a periodic timer at `hz`.
-pub fn start_timer(hz: u64) -> TimerInfo {
+/// Enables the boot CPU's local APIC, calibrates the TSC and LAPIC timer,
+/// and puts the timer in one-shot mode (see [`oneshot_mode`]). Nothing fires
+/// until [`arm`] is called.
+pub fn start_timer() -> TimerInfo {
     lapic_write(0x80, 0); // accept all priorities
     lapic_write(0xF0, 0x100 | u32::from(SPURIOUS_VECTOR)); // software enable
     let (tsc_hz, lapic_hz) = calibrate();
     crate::clock::init(tsc_hz);
-    lapic_write(0x3E0, 0x3);
-    lapic_write(0x320, (1 << 17) | u32::from(TIMER_VECTOR)); // periodic
-    lapic_write(0x380, (lapic_hz / hz).max(1) as u32);
+    LAPIC_HZ.store(lapic_hz, Ordering::Relaxed);
+    oneshot_mode();
     TimerInfo {
         tsc_hz,
         lapic_hz,
-        tick_hz: hz,
+        tsc_deadline: uses_tsc_deadline(),
     }
 }
 
 /// Timer interrupts received so far.
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
+}
+
+const IA32_TSC_DEADLINE: u32 = 0x6E0;
+static TSC_DEADLINE: AtomicBool = AtomicBool::new(false);
+static LAPIC_HZ: AtomicU64 = AtomicU64::new(0);
+
+/// Switches this CPU's timer to one-shot use with [`arm`]: TSC-deadline mode
+/// when the CPU has it, else LAPIC one-shot mode. Nothing fires until
+/// [`arm`] is called. Requires `start_timer` (calibration) on the boot CPU.
+pub fn oneshot_mode() {
+    let deadline = cpuid(1, 0).ecx & (1 << 24) != 0;
+    TSC_DEADLINE.store(deadline, Ordering::Relaxed);
+    lapic_write(0x380, 0); // stop any periodic count
+    lapic_write(0x3E0, 0x3); // divide by 16
+    let mode = if deadline { 0b10 << 17 } else { 0 };
+    lapic_write(0x320, mode | u32::from(TIMER_VECTOR));
+}
+
+/// Whether the timer uses TSC-deadline mode.
+pub fn uses_tsc_deadline() -> bool {
+    TSC_DEADLINE.load(Ordering::Relaxed)
+}
+
+/// Programs this CPU's timer to interrupt once at TSC value `deadline`
+/// (immediately if it has passed). Replaces any earlier deadline.
+pub fn arm(deadline: u64) {
+    if TSC_DEADLINE.load(Ordering::Relaxed) {
+        // SAFETY: IA32_TSC_DEADLINE exists when CPUID says TSC-deadline is
+        // supported, which `oneshot_mode` checked; writing it only schedules
+        // the timer interrupt, whose handler is installed.
+        unsafe { wrmsr(IA32_TSC_DEADLINE, deadline.max(1)) };
+    } else {
+        let now = rdtsc();
+        let tsc_hz = crate::clock::tsc_hz().max(1);
+        let lapic_hz = LAPIC_HZ.load(Ordering::Relaxed);
+        let ticks =
+            u128::from(deadline.saturating_sub(now)) * u128::from(lapic_hz) / u128::from(tsc_hz);
+        lapic_write(0x380, ticks.clamp(1, u128::from(u32::MAX)) as u32);
+    }
+}
+
+/// Cancels this CPU's pending timer interrupt.
+pub fn disarm() {
+    if TSC_DEADLINE.load(Ordering::Relaxed) {
+        // SAFETY: as in `arm`; zero disarms the deadline.
+        unsafe { wrmsr(IA32_TSC_DEADLINE, 0) };
+    } else {
+        lapic_write(0x380, 0);
+    }
+}
+
+/// This CPU's local APIC ID.
+pub fn lapic_id() -> u32 {
+    lapic_read(0x20) >> 24
+}
+
+/// Sends the wake IPI to the CPU with local APIC ID `apic_id`.
+pub fn send_wake(apic_id: u32) {
+    // The two ICR writes must not be split by an interrupt handler that
+    // sends an IPI of its own.
+    let enabled = crate::arch::interrupts_enabled();
+    crate::arch::cli();
+    while lapic_read(0x300) & (1 << 12) != 0 {
+        core::hint::spin_loop(); // previous IPI still being delivered
+    }
+    lapic_write(0x310, apic_id << 24);
+    lapic_write(0x300, u32::from(WAKE_VECTOR)); // fixed delivery, assert
+    if enabled {
+        // SAFETY: interrupts were enabled on entry, so the IDT is installed;
+        // this restores the caller's state.
+        unsafe { crate::arch::sti() };
+    }
 }

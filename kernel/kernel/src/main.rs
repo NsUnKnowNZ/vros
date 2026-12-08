@@ -1,7 +1,9 @@
 //! The VROS kernel (ARCHITECTURE.md §2–§7).
 //!
-//! Milestone 1: bring the machine up through `keel`, show the boot log on the
-//! framebuffer, start one user process (`init`) and serve its system calls.
+//! Bring the machine up through `keel`, show the boot log on the framebuffer,
+//! start the scheduler, then start `init` as the first user process and serve
+//! system calls. The boot path itself becomes the thread `kmain`, which exits
+//! once `init` is started.
 //!
 //! This crate contains no `unsafe` code except the attribute that exports the
 //! entry symbol `_start`, which the linker script names as the entry point.
@@ -11,14 +13,20 @@
 
 extern crate alloc;
 
+mod account;
 mod console;
 mod ktest;
 mod log;
+mod object;
 mod process;
+mod sched;
 mod syscalls;
+mod wait;
+mod waitset;
 
+use account::Account;
 use vros_bootinfo::{FLAG_KERNEL_TESTS, FLAG_TEST_EXIT};
-use vros_keel::{cpu, interrupts};
+use vros_keel::{clock, cpu, interrupts};
 
 #[global_allocator]
 static HEAP: vros_keel::KernelHeap = vros_keel::KernelHeap::new();
@@ -65,31 +73,60 @@ fn main(boot_info: u64) -> ! {
         kprintln!("kernel: no usable framebuffer; serial only");
     }
 
-    let timer = interrupts::start_timer(100);
+    let timer = interrupts::start_timer();
+    let root = Account::root();
+    if sched::init_cpu("kmain", root.clone()).is_err() {
+        fail(format_args!("kernel: FATAL: no memory for the idle thread"));
+    }
+    sched::start_ticking();
     interrupts::enable();
     kprintln!(
-        "kernel: timer on ({} Hz; TSC {} MHz, LAPIC {} MHz)",
-        timer.tick_hz,
+        "kernel: timer on (one-shot, {}; TSC {} MHz, LAPIC {} MHz)",
+        if timer.tsc_deadline {
+            "TSC deadline"
+        } else {
+            "LAPIC count"
+        },
         timer.tsc_hz / 1_000_000,
         timer.lapic_hz / 1_000_000
     );
+    if test_image {
+        timer_check();
+    }
 
     if info.flags & FLAG_KERNEL_TESTS != 0 {
         ktest::run();
     }
 
     syscalls::install();
-    let (space, entry, stack_top) = match process::load_init(info) {
+    let (init, thread) = match process::load_init(info, root) {
         Ok(loaded) => loaded,
         Err(e) => fail(format_args!("kernel: FATAL: cannot start init: {e}")),
     };
-    let now = vros_keel::clock::raw_tsc();
-    let loader_ms = vros_keel::clock::tsc_interval_ms(info.boot_tsc, entry_tsc);
-    let kernel_ms = vros_keel::clock::tsc_interval_ms(entry_tsc, now);
+    let now = clock::raw_tsc();
+    let loader_ms = clock::tsc_interval_ms(info.boot_tsc, entry_tsc);
+    let kernel_ms = clock::tsc_interval_ms(entry_tsc, now);
     kprintln!(
         "kernel: init spawned (pid 1); boot timeline: bootloader {loader_ms} ms, kernel {kernel_ms} ms"
     );
-    space.enter(entry, stack_top)
+    if init.start_thread(&thread).is_err() {
+        fail(format_args!("kernel: FATAL: cannot start init's thread"));
+    }
+    drop((init, thread));
+    sched::exit_current(0)
+}
+
+/// Test images only: sleeps 10 ms on the one-shot timer and reports how
+/// long the sleep took, for `cargo xtask test`.
+fn timer_check() {
+    let interrupts_before = sched::interrupt_count();
+    let start = clock::raw_tsc();
+    sched::sleep_until(start + sched::ns_to_tsc(10_000_000));
+    let us = clock::ns_since_tsc(start) / 1000;
+    kprintln!(
+        "kernel: timer check: 10 ms sleep took {us} us ({} interrupts)",
+        sched::interrupt_count() - interrupts_before
+    );
 }
 
 /// Reports a fatal boot error and stops (exiting QEMU with failure in tests).

@@ -1,40 +1,239 @@
-//! The process table and loading of `init` (Milestone 1: one process).
+//! Processes: an address space, a handle table, threads, an account, and the
+//! record of recently denied calls (ARCHITECTURE.md §5, §6.1, §7).
 
+use crate::account::Account;
+use crate::object::{Handle, HandleTable, Object};
+use crate::sched::{self, Start, Thread};
+use crate::wait::{Signals, signal};
+use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use vros_abi::{ProcessRecord, state};
+use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
+use vros_abi::{Denial, Error, ProcessRecord, rights, startup, state};
 use vros_bootinfo::BootInfo;
 use vros_elf::{Elf, flags};
 use vros_keel::sync::SpinLock;
 use vros_keel::user::{Perms, UserSpace};
 
-/// Where the user stack ends (exclusive) and how big it is.
+/// Where the first thread's user stack ends (exclusive) and how big it is.
 const USER_STACK_TOP: u64 = 0x0000_7FFF_FFFF_0000;
 const USER_STACK_PAGES: u64 = 16;
+/// Entries kept in each process's recent-denials ring.
+pub const DENIALS_KEPT: usize = 64;
 
-/// One entry of the process table.
-#[derive(Clone, Copy, Debug)]
+/// A process.
 pub struct Process {
-    /// Process id (never reused within a boot).
+    /// Process id, never reused within a boot.
     pub pid: u64,
     /// Parent pid; 0 means "started by the kernel".
     pub parent: u64,
-    /// `vros_abi::state` value.
-    pub state: u32,
-    /// Exit code once exited.
-    pub exit_code: i64,
     /// Name, zero padded.
     pub name: [u8; 16],
+    account: SpinLock<Arc<Account>>,
+    space: SpinLock<UserSpace>,
+    handles: SpinLock<HandleTable>,
+    denials: SpinLock<VecDeque<Denial>>,
+    /// Denials ever recorded (the ring keeps the last [`DENIALS_KEPT`]).
+    pub denial_count: AtomicU64,
+    state: AtomicU32,
+    exit_code: AtomicI64,
+    exit_requested: core::sync::atomic::AtomicBool,
+    live_threads: AtomicU64,
+    /// `TERMINATED` once the last thread has exited.
+    pub signals: Signals,
 }
 
-static TABLE: SpinLock<Vec<Process>> = SpinLock::new(Vec::new());
+static TABLE: SpinLock<Vec<Arc<Process>>> = SpinLock::new(Vec::new());
+static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 
-/// The pid of the process currently running (only `init` in Milestone 1).
-pub const CURRENT_PID: u64 = 1;
+impl Process {
+    fn new(name: &str, parent: u64, account: Arc<Account>, space: UserSpace) -> Arc<Self> {
+        let mut padded = [0; 16];
+        let n = name.len().min(16);
+        padded[..n].copy_from_slice(&name.as_bytes()[..n]);
+        account.processes.fetch_add(1, Ordering::Relaxed);
+        let p = Arc::new(Self {
+            pid: NEXT_PID.fetch_add(1, Ordering::Relaxed),
+            parent,
+            name: padded,
+            account: SpinLock::new(account),
+            space: SpinLock::new(space),
+            handles: SpinLock::new(HandleTable::new()),
+            denials: SpinLock::new(VecDeque::new()),
+            denial_count: AtomicU64::new(0),
+            state: AtomicU32::new(state::RUNNING),
+            exit_code: AtomicI64::new(0),
+            exit_requested: core::sync::atomic::AtomicBool::new(false),
+            live_threads: AtomicU64::new(0),
+            signals: Signals::new(),
+        });
+        TABLE.lock().push(p.clone());
+        p
+    }
 
-/// Loads the `init` image the bootloader provided into a fresh address space
-/// and records it in the process table. Returns the space, entry point and
-/// initial stack pointer.
-pub fn load_init(info: &BootInfo) -> Result<(UserSpace, u64, u64), &'static str> {
+    /// The account the process belongs to.
+    pub fn account(&self) -> Arc<Account> {
+        self.account.lock().clone()
+    }
+
+    /// Makes the process's address space the active one on this CPU.
+    pub fn activate(&self) {
+        self.space.lock().activate();
+    }
+
+    /// Whether the process has exited.
+    pub fn exited(&self) -> bool {
+        self.state.load(Ordering::Acquire) == state::EXITED
+    }
+
+    /// Creates a thread in this process (not started).
+    pub fn create_thread(
+        self: &Arc<Self>,
+        name: &str,
+        entry: u64,
+        stack: u64,
+        arg: u64,
+    ) -> Result<Arc<Thread>, Error> {
+        if self.exited() {
+            return Err(Error::InvalidArgument);
+        }
+        let t = sched::create(
+            name,
+            Start::User { entry, stack, arg },
+            Some(self.clone()),
+            self.account(),
+        )
+        .map_err(|_| Error::OutOfMemory)?;
+        Ok(t)
+    }
+
+    /// Starts a thread of this process, if the process is still running and
+    /// the account's thread limit allows.
+    pub fn start_thread(&self, t: &Arc<Thread>) -> Result<(), Error> {
+        let account = self.account();
+        let limit = account.limits().threads;
+        if limit != 0 && account.threads.load(Ordering::Relaxed) >= limit {
+            return Err(Error::LimitReached);
+        }
+        // Counted before the exit check, so a concurrent last-thread exit
+        // either sees this thread or has already marked the process exited.
+        self.live_threads.fetch_add(1, Ordering::AcqRel);
+        if self.exited() {
+            self.live_threads.fetch_sub(1, Ordering::AcqRel);
+            return Err(Error::InvalidArgument);
+        }
+        if !sched::start(t) {
+            self.live_threads.fetch_sub(1, Ordering::AcqRel);
+            return Err(Error::InvalidArgument);
+        }
+        Ok(())
+    }
+
+    /// Called by the scheduler when one of the process's threads exits.
+    pub fn thread_exited(&self, t: &Arc<Thread>) {
+        if self.live_threads.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.finish(t.exit_code.load(Ordering::Relaxed));
+        }
+    }
+
+    fn finish(&self, code: i64) {
+        if self
+            .state
+            .compare_exchange(
+                state::RUNNING,
+                state::EXITED,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return;
+        }
+        if !self.exit_requested.load(Ordering::Acquire) {
+            self.exit_code.store(code, Ordering::Relaxed);
+        }
+        let handles = self.handles.lock().drain();
+        drop(handles);
+        self.account().processes.fetch_sub(1, Ordering::Relaxed);
+        self.signals.set(signal::TERMINATED);
+    }
+
+    /// Records the exit code the process asked for; the process ends when
+    /// its last thread does.
+    pub fn set_exit_code(&self, code: i64) {
+        self.exit_code.store(code, Ordering::Relaxed);
+        self.exit_requested.store(true, Ordering::Release);
+    }
+
+    /// Adds a handle to `object` with `rights`.
+    pub fn add_handle(&self, object: Object, rights: u32) -> Result<u32, Error> {
+        let account = self.account();
+        let limit = account.limits().handles;
+        let mut table = self.handles.lock();
+        if limit != 0 && account.handles.load(Ordering::Relaxed) >= limit {
+            return Err(Error::LimitReached);
+        }
+        let h = table.insert(Handle { object, rights })?;
+        account.handles.fetch_add(1, Ordering::Relaxed);
+        Ok(h)
+    }
+
+    /// Removes a handle, returning it (to be dropped outside any lock).
+    pub fn take_handle(&self, value: u32) -> Option<Handle> {
+        let h = self.handles.lock().remove(value);
+        if h.is_some() {
+            self.account().handles.fetch_sub(1, Ordering::Relaxed);
+        }
+        h
+    }
+
+    /// The handle with this value, if any.
+    pub fn handle(&self, value: u32) -> Option<Handle> {
+        self.handles.lock().get(value).cloned()
+    }
+
+    /// Gives a new process its start-up handles (`vros_abi::startup`): itself
+    /// and its account.
+    fn add_startup_handles(self: &Arc<Self>) -> Result<(), Error> {
+        let me = self.add_handle(Object::Process(self.clone()), rights::ALL)?;
+        let account = self.add_handle(Object::Account(self.account()), rights::ALL)?;
+        debug_assert_eq!((me, account), (startup::PROCESS, startup::ACCOUNT));
+        Ok(())
+    }
+
+    /// Appends to the recent-denials ring.
+    pub fn record_denial(&self, d: Denial) {
+        self.denial_count.fetch_add(1, Ordering::Relaxed);
+        let mut ring = self.denials.lock();
+        if ring.len() == DENIALS_KEPT {
+            ring.pop_front();
+        }
+        ring.push_back(d);
+    }
+
+    /// The recent-denials ring, oldest first.
+    pub fn denials(&self) -> Vec<Denial> {
+        self.denials.lock().iter().copied().collect()
+    }
+
+    /// This process as an ABI record.
+    pub fn record(&self) -> ProcessRecord {
+        ProcessRecord {
+            pid: self.pid,
+            parent: self.parent,
+            state: self.state.load(Ordering::Acquire),
+            cpl: 3,
+            name: self.name,
+        }
+    }
+}
+
+/// Loads the `init` image the bootloader provided into a new process under
+/// `account` and returns the process and its first thread (not started).
+pub fn load_init(
+    info: &BootInfo,
+    account: Arc<Account>,
+) -> Result<(Arc<Process>, Arc<Thread>), &'static str> {
     let image = vros_keel::user::boot_file(info, info.init_phys, info.init_len)
         .ok_or("init image is not in boot memory")?;
     let elf = Elf::parse(image).map_err(|_| "init is not a valid ELF executable")?;
@@ -65,40 +264,18 @@ pub fn load_init(info: &BootInfo) -> Result<(UserSpace, u64, u64), &'static str>
             },
         )
         .map_err(|_| "cannot map init stack")?;
-
-    let mut name = [0; 16];
-    name[..4].copy_from_slice(b"init");
-    TABLE.lock().push(Process {
-        pid: CURRENT_PID,
-        parent: 0,
-        state: state::RUNNING,
-        exit_code: 0,
-        name,
-    });
-    // Process entry ABI: rsp ≡ 8 (mod 16) at the entry point, as if it had been
-    // called, so `_start` can be an ordinary `extern "C"` function.
-    Ok((space, elf.entry, USER_STACK_TOP - 8))
+    let p = Process::new("init", 0, account, space);
+    // Process entry ABI: rsp ≡ 8 (mod 16) at the entry point, as if it had
+    // been called, so `_start` can be an ordinary `extern "C"` function.
+    let t = p
+        .create_thread("init", elf.entry, USER_STACK_TOP - 8, 0)
+        .map_err(|_| "out of memory")?;
+    p.add_startup_handles()
+        .map_err(|_| "cannot create init's handles")?;
+    Ok((p, t))
 }
 
-/// Snapshot of the table as ABI records.
+/// Snapshot of the process table as ABI records.
 pub fn records() -> Vec<ProcessRecord> {
-    TABLE
-        .lock()
-        .iter()
-        .map(|p| ProcessRecord {
-            pid: p.pid,
-            parent: p.parent,
-            state: p.state,
-            cpl: 3,
-            name: p.name,
-        })
-        .collect()
-}
-
-/// Marks `pid` as exited.
-pub fn mark_exited(pid: u64, code: i64) {
-    if let Some(p) = TABLE.lock().iter_mut().find(|p| p.pid == pid) {
-        p.state = state::EXITED;
-        p.exit_code = code;
-    }
+    TABLE.lock().iter().map(|p| p.record()).collect()
 }

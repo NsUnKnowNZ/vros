@@ -97,3 +97,28 @@ pub fn idle_forever() -> ! {
         crate::arch::hlt();
     }
 }
+
+/// This CPU's index (0 for the boot CPU), from its task register.
+pub fn index() -> usize {
+    crate::gdt::cpu_index()
+}
+
+/// Masks interrupts on this CPU.
+pub fn disable_interrupts() {
+    crate::arch::cli();
+}
+
+/// Whether interrupts are enabled on this CPU.
+pub fn interrupts_enabled() -> bool {
+    crate::arch::interrupts_enabled()
+}
+
+/// Waits for the next interrupt with interrupts enabled, then masks them
+/// again. Enabling and halting are one step, so an interrupt pending when
+/// this is called still ends the wait.
+pub fn wait_for_interrupt() {
+    // SAFETY: only called after `interrupts::init`, which installs handlers
+    // for every enabled source.
+    unsafe { crate::arch::sti_hlt() };
+    crate::arch::cli();
+}

@@ -322,17 +322,25 @@ fn suite(image: &build::Image, smp: u32) -> Result<bool> {
         .copied()
         .filter(|t| !t.ends_with("... ok"))
         .collect();
-    let summary = session
+    let summaries: Vec<&str> = session
         .lines
         .iter()
-        .find_map(|(_, l)| l.strip_prefix("tests: "));
+        .filter_map(|(_, l)| l.strip_prefix("tests: "))
+        .collect();
+    let has = |suite: &str| summaries.iter().any(|s| s.starts_with(suite));
     checks.push(Check {
-        name: "kernel test suite",
+        name: "kernel and user test suites",
         ok: !tests.is_empty()
             && failed.is_empty()
-            && summary.is_some_and(|s| s.ends_with(" 0 failed")),
+            && has("kernel:")
+            && has("user:")
+            && summaries.iter().all(|s| s.ends_with(" 0 failed")),
         detail: if failed.is_empty() {
-            summary.unwrap_or("no summary line").to_string()
+            if summaries.is_empty() {
+                "no summary line".to_string()
+            } else {
+                summaries.join("; ")
+            }
         } else {
             format!("failed: {}", failed.join("; "))
         },
@@ -401,7 +409,7 @@ fn m1(bless: bool) -> Result<bool> {
         detail: row.unwrap_or_else(|| "no row matching `1  init  running`".into()),
     });
 
-    // 3. Time: host-measured interval and timer tick rate.
+    // 3. Time: host-measured interval and the one-shot timer.
     let at = |needle: &str| {
         lines
             .iter()
@@ -417,33 +425,30 @@ fn m1(bless: bool) -> Result<bool> {
         ok: interval.is_some_and(|s| (0.8..=1.6).contains(&s)),
         detail: interval.map_or("clock lines missing".into(), |s| format!("{s:.3} s")),
     });
-    let ticks = text.iter().find_map(|l| {
-        let rest = l.split("kernel: timer ticks=").nth(1)?;
-        let (n, rest) = rest.split_once(" in ")?;
-        let ms = rest.strip_suffix(" ms")?;
-        Some((n.parse::<f64>().ok()?, ms.parse::<f64>().ok()?))
+    // The timer is one-shot (tickless) since Milestone 2: a test image sleeps
+    // 10 ms on it at boot. Wake-ups may be up to 1 ms late by design (timer
+    // slack, ARCHITECTURE.md §5.3); 2 ms more is allowed for the emulator.
+    // Under TCG the guest's notion of time is too coarse to hold that bound,
+    // so there the check only requires that the sleep ended and was not early
+    // (ARCHITECTURE.md §12).
+    let sleep = text.iter().find_map(|l| {
+        let rest = l.split("kernel: timer check: 10 ms sleep took ").nth(1)?;
+        let (us, rest) = rest.split_once(" us (")?;
+        let n = rest.strip_suffix(" interrupts)")?;
+        Some((us.parse::<u64>().ok()?, n.parse::<u64>().ok()?))
     });
-    // Under TCG, QEMU drops periodic timer interrupts when the host falls
-    // behind (75-100 per second seen on Windows), so the rate is reported but
-    // only enforced with hardware acceleration (ARCHITECTURE.md §12); without
-    // it the check only requires that the timer fired.
-    let enforce_rate = qemu::accelerated();
+    let enforce_bound = qemu::accelerated();
+    let upper = if enforce_bound { 13_000 } else { 100_000 };
     checks.push(Check {
-        name: "timer interrupts at 100 Hz (+-25%)",
-        ok: ticks.is_some_and(|(n, ms)| {
-            ms > 0.0
-                && if enforce_rate {
-                    (0.75..=1.25).contains(&(n / (ms / 10.0)))
-                } else {
-                    n > 0.0
-                }
-        }),
-        detail: ticks.map_or("tick report missing".into(), |(n, ms)| {
-            if enforce_rate {
-                format!("{n} ticks in {ms} ms")
+        name: "one-shot timer ends a 10 ms sleep on time",
+        ok: sleep.is_some_and(|(us, n)| (10_000..=upper).contains(&us) && n > 0),
+        detail: sleep.map_or("timer check missing".into(), |(us, n)| {
+            let bound = if enforce_bound {
+                "limit 13000 us"
             } else {
-                format!("{n} ticks in {ms} ms (rate not enforced under TCG)")
-            }
+                "limit 100000 us under TCG"
+            };
+            format!("{us} us, {n} timer interrupts ({bound})")
         }),
     });
 

@@ -84,7 +84,11 @@ QEMU and passes when, within 30 s:
    within 25% (enforced with hardware acceleration; under TCG the count is
    reported only, per ARCHITECTURE.md §12, since QEMU drops ticks when the
    host falls behind). (Sharpened during M1: the original wording, "two reads 100 ms
-   apart differ by 90–150 ms", only compared the clock with itself.)
+   apart differ by 90–150 ms", only compared the clock with itself.) Since M2
+   made the timer tickless there is no tick count; instead the test image
+   sleeps 10 ms on the one-shot timer at boot, and the sleep must take
+   10–13 ms (1 ms timer slack plus 2 ms margin; under TCG only 10–100 ms is
+   required, for the same reason).
 4. A QMP screenshot of the framebuffer region holding the process table header
    matches its golden image exactly.
 5. `init` exits through `isa-debug-exit` with the success code.

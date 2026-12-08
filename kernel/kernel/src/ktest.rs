@@ -6,8 +6,14 @@
 //! then `tests: kernel: <n> passed, <m> failed`.
 
 use crate::kprintln;
+use crate::object::{Event, Handle, HandleTable, Object};
+use crate::sched;
+use crate::wait::{Signals, WaitError, signal};
+use crate::waitset::WaitSet;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use vros_keel::frames;
+use core::sync::atomic::{AtomicU64, Ordering};
+use vros_keel::{clock, frames};
 
 type Test = (&'static str, fn() -> Result<(), &'static str>);
 
@@ -27,6 +33,12 @@ const TESTS: &[Test] = &[
     ("frames::order_for", order_for),
     ("frames::accounting", accounting),
     ("heap::large_allocation_returns_frames", heap_large),
+    ("handles::stale_value_rejected", handles_generation),
+    ("sched::threads_run_and_exit", threads_run),
+    ("sched::sleep_wakes_on_time", sleep_on_time),
+    ("sched::ping_pong", ping_pong),
+    ("wait::deadline_times_out", wait_timeout),
+    ("waitset::reports_ready_members", waitset_ready),
 ];
 
 fn order_for() -> Result<(), &'static str> {
@@ -77,6 +89,178 @@ fn heap_large() -> Result<(), &'static str> {
     (frames::stats().free == before)
         .then_some(())
         .ok_or("frames not returned when the allocation was dropped")
+}
+
+fn handles_generation() -> Result<(), &'static str> {
+    let event = || {
+        Object::Event(Arc::new(Event {
+            signals: Signals::new(),
+        }))
+    };
+    let mut table = HandleTable::new();
+    let a = table
+        .insert(Handle {
+            object: event(),
+            rights: 1,
+        })
+        .map_err(|_| "insert failed")?;
+    if a == 0 || table.get(a).is_none() {
+        return Err("fresh handle not found");
+    }
+    table.remove(a).ok_or("remove failed")?;
+    let b = table
+        .insert(Handle {
+            object: event(),
+            rights: 2,
+        })
+        .map_err(|_| "insert failed")?;
+    if a == b || table.get(a).is_some() {
+        return Err("closed handle value still answers after slot reuse");
+    }
+    (table.get(b).map(|h| h.rights) == Some(2) && table.len() == 1)
+        .then_some(())
+        .ok_or("reused slot holds the wrong handle")
+}
+
+fn wait_dead(t: &Arc<sched::Thread>) -> Result<(), &'static str> {
+    let deadline = clock::raw_tsc() + sched::ns_to_tsc(5_000_000_000);
+    t.signals
+        .wait(signal::TERMINATED, Some(deadline))
+        .map(|_| ())
+        .map_err(|_| "thread did not exit within 5 s")
+}
+
+fn threads_run() -> Result<(), &'static str> {
+    let counter = Arc::new(AtomicU64::new(0));
+    let mut threads = Vec::new();
+    for i in 0..8u64 {
+        let c = counter.clone();
+        let t = sched::spawn_kernel("ktest-worker", move || {
+            c.fetch_add(i + 1, Ordering::SeqCst);
+        })
+        .map_err(|_| "out of memory")?;
+        threads.push(t);
+    }
+    for t in &threads {
+        wait_dead(t)?;
+        if !t.is_dead() {
+            return Err("TERMINATED set on a live thread");
+        }
+    }
+    (counter.load(Ordering::SeqCst) == 36)
+        .then_some(())
+        .ok_or("not every thread ran exactly once")
+}
+
+fn sleep_on_time() -> Result<(), &'static str> {
+    let mut worst = 0;
+    for _ in 0..5 {
+        let start = clock::raw_tsc();
+        sched::sleep_until(start + sched::ns_to_tsc(5_000_000));
+        let us = clock::ns_since_tsc(start) / 1000;
+        if us < 5_000 {
+            return Err("woke before the deadline");
+        }
+        worst = worst.max(us);
+    }
+    kprintln!("measure: kernel::sleep_5ms_worst_us {worst}");
+    // The tight bound is checked by `cargo xtask test`, which knows whether
+    // the emulator has hardware acceleration.
+    (worst < 100_000)
+        .then_some(())
+        .ok_or("a 5 ms sleep took over 100 ms")
+}
+
+fn ping_pong() -> Result<(), &'static str> {
+    const ROUNDS: u64 = 2000;
+    let ping = Arc::new(Event {
+        signals: Signals::new(),
+    });
+    let pong = Arc::new(Event {
+        signals: Signals::new(),
+    });
+    let (p2, q2) = (ping.clone(), pong.clone());
+    let t = sched::spawn_kernel("ktest-pong", move || {
+        for _ in 0..ROUNDS {
+            if p2.signals.wait(signal::SIGNALED, None).is_err() {
+                return;
+            }
+            p2.signals.clear(signal::SIGNALED);
+            q2.signals.set(signal::SIGNALED);
+        }
+    })
+    .map_err(|_| "out of memory")?;
+    let start = clock::raw_tsc();
+    for _ in 0..ROUNDS {
+        ping.signals.set(signal::SIGNALED);
+        let deadline = clock::raw_tsc() + sched::ns_to_tsc(1_000_000_000);
+        pong.signals
+            .wait(signal::SIGNALED, Some(deadline))
+            .map_err(|_| "no answer within 1 s")?;
+        pong.signals.clear(signal::SIGNALED);
+    }
+    let ns = clock::ns_since_tsc(start) / ROUNDS;
+    kprintln!("measure: kernel::event_round_trip_ns {ns}");
+    wait_dead(&t)
+}
+
+fn wait_timeout() -> Result<(), &'static str> {
+    let e = Event {
+        signals: Signals::new(),
+    };
+    let start = clock::raw_tsc();
+    let deadline = start + sched::ns_to_tsc(2_000_000);
+    match e.signals.wait(signal::SIGNALED, Some(deadline)) {
+        Err(WaitError::TimedOut) if clock::raw_tsc() >= deadline => Ok(()),
+        Err(WaitError::TimedOut) => Err("timed out before the deadline"),
+        Ok(_) => Err("wait succeeded with no signal set"),
+    }
+}
+
+fn waitset_ready() -> Result<(), &'static str> {
+    let events: Vec<Arc<Event>> = (0..3)
+        .map(|_| {
+            Arc::new(Event {
+                signals: Signals::new(),
+            })
+        })
+        .collect();
+    let ws = WaitSet::new();
+    for (key, e) in events.iter().enumerate() {
+        ws.add(Object::Event(e.clone()), signal::SIGNALED, key as u64 + 10)
+            .map_err(|_| "add failed")?;
+    }
+    let deadline = || Some(clock::raw_tsc() + sched::ns_to_tsc(2_000_000));
+    if ws.wait(8, deadline()) != Err(vros_abi::Error::TimedOut) {
+        return Err("empty wait set did not time out");
+    }
+    events[0].signals.set(signal::SIGNALED);
+    events[2].signals.set(signal::SIGNALED);
+    let mut keys: Vec<u64> = ws
+        .wait(8, deadline())
+        .map_err(|_| "ready members not reported")?
+        .iter()
+        .map(|r| r.key)
+        .collect();
+    keys.sort_unstable();
+    if keys != [10, 12] {
+        return Err("wrong members reported");
+    }
+    // Level-triggered: still set, so reported again.
+    let again = ws
+        .wait(8, deadline())
+        .map_err(|_| "level-triggered report missing")?;
+    if again.len() != 2 {
+        return Err("set signals not reported again");
+    }
+    events[0].signals.clear(signal::SIGNALED);
+    events[2].signals.clear(signal::SIGNALED);
+    ws.remove(10).map_err(|_| "remove failed")?;
+    events[0].signals.set(signal::SIGNALED);
+    if ws.wait(8, deadline()) != Err(vros_abi::Error::TimedOut) {
+        return Err("removed member still reported");
+    }
+    Ok(())
 }
 
 /// Runs every test and returns whether all passed.
