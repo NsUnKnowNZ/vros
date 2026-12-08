@@ -11,6 +11,8 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static WORST_NS: AtomicU64 = AtomicU64::new(0);
 /// Wake-ups `periodic` made.
 static WAKES: AtomicU64 = AtomicU64::new(0);
+/// Each wake-up's lateness, ns.
+static LATE: [AtomicU64; 30] = [const { AtomicU64::new(0) }; 30];
 
 const PERIOD_NS: u64 = 10_000_000;
 const BUDGET_NS: u64 = 2_000_000;
@@ -34,6 +36,7 @@ fn periodic(arg: usize) {
         thread::sleep_until(target);
         let late = clock_ns() - target;
         WORST_NS.fetch_max(late, Ordering::Relaxed);
+        LATE[k as usize].store(late, Ordering::Relaxed);
         WAKES.fetch_add(1, Ordering::Relaxed);
         let until = clock_ns() + 1_000_000;
         while clock_ns() < until {
@@ -161,6 +164,15 @@ fn periodic_under_load(reserved: bool) -> Result<u64, &'static str> {
 
 pub fn wakes_on_time(_: &mut Ctx) -> Outcome {
     let reserved = periodic_under_load(true)?;
+    // Which wake-ups were late, for the record: (lateness in us, wake-up).
+    let mut late: [(u64, usize); 30] =
+        core::array::from_fn(|k| (LATE[k].load(Ordering::Relaxed) / 1000, k));
+    late.sort_unstable_by(|a, b| b.cmp(a));
+    let over = late.iter().filter(|(us, _)| *us > 1000).count();
+    println!(
+        "measure: user::reserved_wake_late_worst_us {:?} ({over} of 30 over 1 ms; (us, wake-up))",
+        &late[..5]
+    );
     let fair = periodic_under_load(false)?;
     println!(
         "measure: user::reserved_wake_late_max_us {} (Fair, same load: {})",
