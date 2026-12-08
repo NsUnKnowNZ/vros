@@ -44,13 +44,18 @@ KVM is used automatically when `/dev/kvm` is accessible.
 | `cargo xtask test` | Builds the test images and runs the exit tests of M1 and M2 headless: the boot test, the kernel and user suites on 1 and 4 vCPUs, and two 60 s idle measurements, and (M3) the std program `stdcheck` on 1 and 4 vCPUs (about 4 minutes in all). Writes `build/test-report.txt`, `build/suite-smp*-report.txt`, `build/idle-smp*-report.txt`, `build/std-smp*-report.txt`, `build/footprint.md` and `build/screen.png`. |
 | `cargo xtask test --std` | Only the std check (`build/vros-std.img`). |
 | `cargo xtask test --m3` | The M3 exit criterion: builds the regex, serde_json, hashbrown and crossbeam-channel test suites and `m3exit` into `build/vros-m3.img` and runs them on 4 and 1 vCPUs (needs network and `git` the first time; see `tools/crate-tests/README.md`). Writes `build/m3-smp*-report.txt`. About 7 minutes under TCG after the first build. |
+| `cargo xtask test --m4` | The M4 checks (supervisor, devmgr, drivers) on `build/vros-m4.img`, 4 and 1 vCPUs. |
+| `cargo xtask test --m5` | The M5 checks: the shell's golden screenshots at scale 1.0 and 1.5 (`tests/golden/shell-*.png`; add `--bless` to replace them), then `build/vros-m5.img`: composition checked pixel by pixel and a 60 s animation with the compositor's frame times. Writes `build/m5-*-report.txt`. |
+| `cargo xtask shell-host [--scale 1.5] [--size 1920x1080]` | The shell in a window on this machine (`platform-host`: winit and softbuffer, never in an image). Its frame is the same as in VROS: a test compares it with the golden screenshots. On Linux under X11 it needs `libxkbcommon-x11`. |
+| `cargo xtask theme-check [DIR]` | Checks a theme (`DIR/theme.toml`, default `system/themes/graphite`) against DESIGN.md §9.4. |
 | `cargo xtask sysroot` | Prepares the patched std sources in `target/vros-std/library` (also done on demand by the commands above). The first std build downloads std's own dependencies from crates.io. |
 | `cargo xtask test --bless` | Same, but replaces the golden screenshot in `tests/golden/` (look at it before committing). |
 | `cargo xtask repro` | Builds the test image twice from empty target directories and checks the two are identical. |
-| `cargo xtask lint` | The unsafe-code gate (`unsafe-allowlist.toml`) and clippy with warnings as errors on every target. |
+| `cargo xtask lint` | The unsafe-code gate (`unsafe-allowlist.toml`), the dependency-tree check (no host-only crate in an image crate's tree), clippy with warnings as errors on every target, and the host unit tests. |
 
 Environment overrides: `VROS_QEMU`, `VROS_OVMF_CODE`, `VROS_OVMF_VARS`,
-`VROS_ACCEL`, `VROS_QEMU_CPU`, `VROS_TEST_TIMEOUT` (seconds, default 30).
+`VROS_ACCEL`, `VROS_QEMU_CPU`, `VROS_TEST_TIMEOUT` (seconds, default 30),
+`VROS_M4_TIMEOUT`, `VROS_M5_TIMEOUT` (extra seconds for those runs).
 
 ## Host tools that are not Rust
 

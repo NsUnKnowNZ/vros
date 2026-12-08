@@ -231,6 +231,85 @@ fn clippy() -> Result<()> {
     Ok(())
 }
 
+/// Crates that go into VROS images (bootloader, kernel, programs).
+const IMAGE_CRATES: [&str; 19] = [
+    "vros-boot",
+    "vros-kernel",
+    "vros-keel",
+    "init",
+    "suite",
+    "runner",
+    "stdcheck",
+    "m3exit",
+    "fs",
+    "supervisor",
+    "devmgr",
+    "m4check",
+    "blk-virtio",
+    "input-virtio",
+    "input-ps2",
+    "display",
+    "m5check",
+    "shell",
+    "platform-vros",
+];
+
+/// Crates for the development machine only (docs/plans/M5.md step 9).
+const HOST_ONLY: [&str; 5] = [
+    "platform-host",
+    "shell-host",
+    "winit",
+    "softbuffer",
+    "xtask",
+];
+
+/// No image crate depends, on any target, on a host-only crate.
+fn dependency_tree() -> Result<()> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let mut args = vec![
+        "tree",
+        "--locked",
+        "--target",
+        "all",
+        "-e",
+        "normal,build",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+    ];
+    for c in IMAGE_CRATES {
+        args.extend(["-p", c]);
+    }
+    let out = Command::new(cargo)
+        .current_dir(root())
+        .args(&args)
+        .output()
+        .map_err(|e| format!("cannot run cargo tree: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "cargo tree failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut found: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|name| HOST_ONLY.contains(name))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "host-only crates in an image crate's dependency tree: {}",
+            found.join(", ")
+        ))
+    }
+}
+
 /// Host-side unit tests of the shared crates that have them.
 fn host_tests() -> Result<()> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
@@ -262,6 +341,8 @@ fn host_tests() -> Result<()> {
             "vros-ui",
             "-p",
             "vros-shell",
+            "-p",
+            "shell-host",
             "--features",
             "vros-archive/alloc",
         ])
@@ -277,6 +358,8 @@ fn host_tests() -> Result<()> {
 pub fn run() -> Result<()> {
     unsafe_gate()?;
     println!("unsafe gate: OK");
+    dependency_tree()?;
+    println!("dependency tree: OK");
     clippy()?;
     println!("clippy: OK");
     host_tests()?;

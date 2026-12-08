@@ -24,12 +24,18 @@ has been copied from other projects.
 | IBM Plex Sans (variable, roman) 1.0.0 | `assets/fonts/IBMPlexSans-Variable.ttf` (553 KB) | SIL Open Font License 1.1 (`assets/fonts/OFL.txt`) | npm `@ibm/plex-sans-variable` 1.0.0 | UI typeface (DESIGN.md §7, §10.3); one file covers weights 100-700, so the type scale's 400, 450, 500 and 600 need no extra files. |
 | IBM Plex Mono Regular 2.005 | `assets/fonts/IBMPlexMono-Regular.ttf` (173 KB) | SIL Open Font License 1.1 | github.com/IBM/plex `packages/plex-mono/fonts/complete/ttf` | Monospace face for code, terminal and numbers. |
 
-## Host tools only (`tools/xtask`)
+## Host tools only (`tools/xtask`, `ui/platform-host`, `tools/shell-host`)
+
+`cargo xtask lint` checks that no crate built into an image has any of
+`platform-host`, `shell-host`, `winit`, `softbuffer` or `xtask` in its
+dependency tree (any target).
 
 | Crate | License | Why |
 |---|---|---|
 | `fatfs` 0.3 | MIT | Writes the FAT32 EFI system partition. |
-| `png` 0.18 | MIT OR Apache-2.0 | Golden screenshots. |
+| `png` 0.18 | MIT OR Apache-2.0 | Golden screenshots (xtask), `shell-host --headless`. |
+| `winit` 0.30 (+ its platform crates: `x11rb`/`x11-dl`, `wayland-*`, `windows-sys`, `objc2-*`, ...) | Apache-2.0 (most dependencies MIT OR Apache-2.0) | `platform-host`: a window and keyboard events on Windows, Linux (X11, Wayland) and macOS (M5 step 9). X11 and Wayland libraries are loaded at run time, so building needs no system packages; running under X11 needs `libxkbcommon-x11`. |
+| `softbuffer` 0.4 | MIT OR Apache-2.0 | `platform-host`: shows the composed frame in the window from the CPU, no GPU API. |
 | `sha2` 0.10 | MIT OR Apache-2.0 | Image hashes for the reproducibility check. |
 
 ## Test inputs only (M3 exit criterion)

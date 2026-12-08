@@ -1,0 +1,16 @@
+[package]
+name = "shell-host"
+description = "The VROS shell in a window on the development machine (cargo xtask shell-host). Host-only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+platform-host = { path = "../../ui/platform-host" }
+png = "0.18"
+vros-shell = { path = "../../ui/shell" }
+vros-ui = { path = "../../ui/ui" }
+
+[lints]
+workspace = true

@@ -39,6 +39,23 @@ pub fn root() -> PathBuf {
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
+/// `cargo xtask shell-host [--scale S] [--size WxH]`: the shell in a
+/// window on this machine (`platform-host`).
+fn shell_host() -> Result<()> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = std::process::Command::new(cargo)
+        .current_dir(root())
+        .args(["run", "--release", "--locked", "-p", "shell-host", "--"])
+        .args(std::env::args().skip(2))
+        .status()
+        .map_err(|e| format!("cannot run cargo: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("shell-host failed".into())
+    }
+}
+
 /// `cargo xtask theme-check [DIR]`: resolves `DIR/theme.toml` and applies
 /// the validation rules of DESIGN.md §9.4.
 fn theme_check(dir: Option<String>) -> Result<()> {
@@ -99,11 +116,12 @@ fn main() -> ExitCode {
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
+        Some("shell-host") => shell_host(),
         Some("theme-check") => theme_check(std::env::args().nth(2)),
         Some("sysroot") => sysroot::prepare().map(|_| ()),
         _ => {
             println!(
-                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5] | run | test [--bless | --std | --m3 | --m4 | --m5] | repro | lint | sysroot>"
+                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5] | run | test [--bless | --std | --m3 | --m4 | --m5] | repro | lint | sysroot | theme-check [DIR] | shell-host [--scale S] [--size WxH]>"
             );
             Ok(())
         }

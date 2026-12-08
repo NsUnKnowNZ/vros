@@ -1,0 +1,15 @@
+[package]
+name = "platform-host"
+description = "The vros-ui Platform on the development machine (winit + softbuffer). Host-only: never part of a VROS image."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+softbuffer = "0.4"
+vros-ui = { path = "../ui" }
+winit = "0.30"
+
+[lints]
+workspace = true

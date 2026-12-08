@@ -36,6 +36,8 @@ members = [
     "ui/ui",
     "ui/shell",
     "ui/platform-vros",
+    "ui/platform-host",
+    "tools/shell-host",
     "tools/xtask",
 ]
 # Plain `cargo build` at the root only builds the host tool; every other crate is
