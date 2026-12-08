@@ -31,6 +31,8 @@ pub struct PciRoot {
 
 /// One PCI function's configuration space.
 pub struct PciDevice {
+    /// Its `vros_abi::pci::address`.
+    address: u32,
     config: Mmio,
     /// Type 1 header (a bridge): no writes at all.
     bridge: bool,
@@ -232,6 +234,7 @@ impl PciRoot {
         };
         let (kernel_ranges, msix) = capabilities(&config);
         let d = Arc::new(PciDevice {
+            address,
             config,
             bridge: header & 0x7F != 0,
             kernel_ranges,
@@ -545,6 +548,24 @@ impl PciDevice {
         self.config
             .write::<u16>(command, cmd | pci::COMMAND_INTX_DISABLE);
         Ok(table)
+    }
+
+    /// Its requester ID (bus << 8 | device << 3 | function), as the IOMMU
+    /// sees it; `None` for bridges and other segments (not supported yet).
+    pub fn requester_id(&self) -> Option<u16> {
+        (!self.bridge && self.address >> 16 == 0).then_some(self.address as u16)
+    }
+
+    /// Allows bus mastering (attached to an IOMMU domain), or forbids it
+    /// and turns it off.
+    pub fn set_dma_allowed(&self, allowed: bool) {
+        self.dma_allowed.store(allowed, Ordering::Release);
+        if !allowed {
+            let command = u64::from(pci::COMMAND);
+            let bits = self.config.read::<u16>(command).unwrap_or(0);
+            self.config
+                .write::<u16>(command, bits & !pci::COMMAND_BUS_MASTER);
+        }
     }
 
     /// Whether a driver may write configuration byte `at`.

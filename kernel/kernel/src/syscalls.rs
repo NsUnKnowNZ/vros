@@ -129,6 +129,7 @@ typed_get! {
     mmio_region => MmioRegion(crate::pci::MmioRegion),
     ioport_range => IoPortRange(crate::pci::IoPortRange),
     interrupt => Interrupt(crate::irq::Interrupt),
+    iommu_domain => IommuDomain(crate::iommu::IommuDomain),
 }
 
 fn handle(call: Call) -> u64 {
@@ -265,6 +266,23 @@ fn dispatch(call: Call) -> Result<usize, Error> {
                 _ => return Err(cx.wrong_type(a0, rights::MANAGE, &h)),
             }?;
             cx.add(Object::Interrupt(interrupt))
+        }
+        nr::IOMMU_DOMAIN_CREATE => {
+            cx.pci_root(a0, rights::MANAGE)?;
+            let domain = crate::iommu::domain_create(cx.process.pid)?;
+            cx.add(Object::IommuDomain(domain))
+        }
+        nr::IOMMU_ATTACH => {
+            let domain = cx.iommu_domain(a0, rights::MANAGE)?;
+            let device = cx.pci_device(a1, rights::MANAGE)?;
+            domain.attach(&device).map(|()| 0)
+        }
+        nr::DMA_BUFFER_CREATE => {
+            let domain = cx.iommu_domain(a0, rights::MANAGE)?;
+            let mo = MemoryObject::new(cx.process.account(), a1)?;
+            let iova = domain.map_buffer(&mo, cx.process.pid)?;
+            cx.process.vm().write(a2, &iova.to_le_bytes())?;
+            cx.add(Object::Memory(mo))
         }
         nr::INTERRUPT_ACK => cx.interrupt(a0, rights::WRITE)?.ack().map(|()| 0),
         nr::IOPORT_RANGE_CREATE => {
@@ -604,6 +622,11 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             }],
             RegionInfo::encode,
         ),
+        (topic::DMA_FAULTS, Object::IommuDomain(d)) => d
+            .faults
+            .load(core::sync::atomic::Ordering::Relaxed)
+            .to_le_bytes()
+            .to_vec(),
         (topic::REGION, Object::IoPortRange(p)) => encode_all(
             &[RegionInfo {
                 kind: RegionInfo::PORTS,
@@ -639,7 +662,8 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             | topic::ACCOUNT_STATS
             | topic::PROCESSES
             | topic::SYSTEM
-            | topic::REGION,
+            | topic::REGION
+            | topic::DMA_FAULTS,
             _,
         ) => return Err(cx.wrong_type(h, rights::INSPECT, &handle)),
         _ => return Err(Error::InvalidArgument),

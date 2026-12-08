@@ -7,6 +7,7 @@
 
 use crate::account::Account;
 use crate::channel::Endpoint;
+use crate::iommu::IommuDomain;
 use crate::irq::Interrupt;
 use crate::memory::MemoryObject;
 use crate::pci::{IoPortRange, MmioRegion, PciDevice, PciRoot};
@@ -87,6 +88,8 @@ pub enum Object {
     IoPortRange(Arc<IoPortRange>),
     /// A bound device interrupt.
     Interrupt(Arc<Interrupt>),
+    /// A DMA address space.
+    IommuDomain(Arc<IommuDomain>),
 }
 
 impl Object {
@@ -106,6 +109,7 @@ impl Object {
             Object::MmioRegion(_) => object_type::MMIO_REGION,
             Object::IoPortRange(_) => object_type::IOPORT_RANGE,
             Object::Interrupt(_) => object_type::INTERRUPT,
+            Object::IommuDomain(_) => object_type::IOMMU_DOMAIN,
         }
     }
 
@@ -124,7 +128,8 @@ impl Object {
             | Object::PciRoot(_)
             | Object::PciDevice(_)
             | Object::MmioRegion(_)
-            | Object::IoPortRange(_) => None,
+            | Object::IoPortRange(_)
+            | Object::IommuDomain(_) => None,
         }
     }
 }
@@ -148,6 +153,7 @@ pub fn default_rights(object: &Object) -> u32 {
         Object::MmioRegion(_) => rights::READ | rights::WRITE | rights::MAP,
         Object::IoPortRange(_) => rights::READ | rights::WRITE,
         Object::Interrupt(_) => rights::WAIT | rights::WRITE,
+        Object::IommuDomain(_) => rights::MANAGE,
     }
 }
 

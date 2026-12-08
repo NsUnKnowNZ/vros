@@ -32,6 +32,8 @@ struct MoState {
     size: u64,
     pages: BTreeMap<u64, Arc<UserPage>>,
     mappings: usize,
+    /// A DMA buffer: every page exists and the size is fixed.
+    pinned: bool,
 }
 
 /// A memory object.
@@ -58,6 +60,7 @@ impl MemoryObject {
                 size,
                 pages: BTreeMap::new(),
                 mappings: 0,
+                pinned: false,
             }),
             account,
         }))
@@ -77,6 +80,9 @@ impl MemoryObject {
             .ok_or(Error::InvalidArgument)?;
         let dropped = {
             let mut s = self.state.lock();
+            if s.pinned && new != s.size {
+                return Err(Error::InvalidArgument);
+            }
             if new > s.size {
                 self.account.commit(new - s.size)?;
                 s.size = new;
@@ -95,6 +101,17 @@ impl MemoryObject {
         };
         drop(dropped);
         Ok(())
+    }
+
+    /// Creates every page and fixes the size (a DMA buffer); returns the
+    /// pages in order.
+    pub fn pin(&self) -> Result<Vec<Arc<UserPage>>, Error> {
+        let count = self.size() / PAGE;
+        let pages = (0..count)
+            .map(|i| self.page(i))
+            .collect::<Result<Vec<_>, Error>>()?;
+        self.state.lock().pinned = true;
+        Ok(pages)
     }
 
     /// The page at `index`, created (zeroed) on first use.

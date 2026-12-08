@@ -1,8 +1,9 @@
 //! PCI configuration access through `PciRoot` and `PciDevice` (M4 step 2).
 
 use crate::{Ctx, Outcome, ms_from_now, ok_or};
-use vros_rt::sys::{self, Handle};
+use vros_rt::sys::{self, Handle, Registers};
 use vros_rt::{Error, RegionInfo, nr, object_type, pci, perm, rights, signal, startup};
+use vros_virtio::{Part, Queue, Transport};
 
 /// The first function on bus 0 with this vendor and device ID.
 fn find(root: Handle, vendor: u16, device: u16) -> Result<Handle, &'static str> {
@@ -329,6 +330,7 @@ pub fn interrupts(cx: &mut Ctx) -> Outcome {
     let fired = sys::object_wait_one(irq1, signal::SIGNALED, ms_from_now(1000));
     let byte = i8042_read(status, data);
     ok_or(sys::interrupt_ack(irq1), "ack failed")?;
+    let after_ack = sys::object_wait_one(irq1, signal::SIGNALED, ms_from_now(5));
     i8042_command(status, data, 0x60, Some(config))?;
     i8042_drain(status, data)?;
     if fired.is_err() {
@@ -337,7 +339,7 @@ pub fn interrupts(cx: &mut Ctx) -> Outcome {
     if byte? != 0xAB {
         return Err("the i8042 returned another byte");
     }
-    if sys::object_wait_one(irq1, signal::SIGNALED, ms_from_now(1)) != Err(Error::TimedOut) {
+    if after_ack != Err(Error::TimedOut) {
         return Err("acknowledged interrupt still signaled");
     }
     // MSI-X: entries of virtio-blk.
@@ -375,4 +377,118 @@ pub fn interrupts(cx: &mut Ctx) -> Outcome {
         ok_or(sys::handle_close(h), "close failed")?;
     }
     Ok(())
+}
+
+/// Reads one sector of the data disk through virtio-blk; returns the first
+/// 8 bytes (the sector's LBA, as the harness wrote it).
+fn blk_read(
+    transport: &Transport,
+    queue: &mut Queue,
+    irq: Handle,
+    buf: &Registers,
+    buf_iova: u64,
+    sector: u64,
+    data_addr: u64,
+) -> Result<u64, &'static str> {
+    // Header: type 0 (read), reserved, sector.
+    buf.write::<u32>(0, 0);
+    buf.write::<u32>(4, 0);
+    buf.write::<u64>(8, sector);
+    buf.write::<u8>(16, 0xFF);
+    let parts = [
+        Part {
+            addr: buf_iova,
+            len: 16,
+            device_writes: false,
+        },
+        Part {
+            addr: data_addr,
+            len: 512,
+            device_writes: true,
+        },
+        Part {
+            addr: buf_iova + 16,
+            len: 1,
+            device_writes: true,
+        },
+    ];
+    queue.submit(&parts).ok_or("queue full")?;
+    transport.notify(queue);
+    ok_or(
+        sys::object_wait_one(irq, signal::SIGNALED, ms_from_now(2000)),
+        "no completion interrupt",
+    )?;
+    ok_or(sys::interrupt_ack(irq), "ack failed")?;
+    queue.take_used().ok_or("interrupt without a used entry")?;
+    if buf.read::<u8>(16) != Some(0) {
+        return Err("the device reported an error");
+    }
+    Ok(buf.read::<u64>(1024).unwrap_or(u64::MAX))
+}
+
+pub fn dma_through_iommu(_: &mut Ctx) -> Outcome {
+    let root = startup::PCI_ROOT;
+    let blk = find(root, 0x1AF4, 0x1042)?;
+    let domain = ok_or(sys::iommu_domain_create(root), "no IOMMU domain")?;
+    ok_or(sys::iommu_attach(domain, blk), "attach failed")?;
+    let transport = ok_or(Transport::new(blk), "no virtio transport")?;
+    ok_or(transport.negotiate(0), "feature negotiation failed")?;
+    let size = transport.queue_max(0).min(16);
+    let mut queue = ok_or(Queue::new(domain, size), "no queue")?;
+    let irq = ok_or(sys::interrupt_bind(blk, 0), "cannot bind MSI-X entry 0")?;
+    ok_or(
+        transport.queue_enable(0, &mut queue, 0),
+        "queue setup failed",
+    )?;
+    transport.driver_ok();
+    let command = ok_or(sys::pci_config_read(blk, pci::COMMAND, 2), "read failed")?;
+    ok_or(
+        sys::pci_config_write(
+            blk,
+            pci::COMMAND,
+            2,
+            command | u32::from(pci::COMMAND_MEMORY | pci::COMMAND_BUS_MASTER),
+        ),
+        "bus mastering refused after attach",
+    )?;
+    let (mo, iova) = ok_or(sys::dma_buffer_create(domain, 4096), "no DMA buffer")?;
+    let buf = Registers::from_mapping(ok_or(
+        sys::vm_map(mo, 0, 4096, perm::READ | perm::WRITE),
+        "cannot map the buffer",
+    )?);
+    for sector in [0u64, 1, 12345, 524_287] {
+        if blk_read(&transport, &mut queue, irq, &buf, iova, sector, iova + 1024)? != sector {
+            return Err("a sector read through DMA holds the wrong data");
+        }
+    }
+    // A buffer outside the domain: the IOMMU blocks the device's write.
+    let mut faults = [0u8; 8];
+    let outside = iova + (1 << 30);
+    let _ = blk_read(&transport, &mut queue, irq, &buf, iova, 7, outside);
+    let end = vros_rt::clock_ns() + 1_000_000_000;
+    while vros_rt::clock_ns() < end {
+        ok_or(
+            sys::object_inspect(domain, vros_rt::topic::DMA_FAULTS, &mut faults),
+            "cannot read the fault count",
+        )?;
+        if u64::from_le_bytes(faults) > 0 {
+            break;
+        }
+        sys::thread_yield();
+    }
+    if u64::from_le_bytes(faults) == 0 {
+        return Err("DMA outside the domain was not reported");
+    }
+    ok_or(transport.reset(), "reset failed")?;
+    ok_or(buf.unmap(), "unmap failed")?;
+    for h in [irq, mo, domain] {
+        ok_or(sys::handle_close(h), "close failed")?;
+    }
+    // Without its domain the function may not master the bus.
+    let command = ok_or(sys::pci_config_read(blk, pci::COMMAND, 2), "read failed")?;
+    if command & u32::from(pci::COMMAND_BUS_MASTER) != 0 {
+        return Err("bus mastering stayed on after the domain went");
+    }
+    ok_or(transport.unmap(), "unmap failed")?;
+    ok_or(sys::handle_close(blk), "close failed")
 }

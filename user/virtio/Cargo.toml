@@ -1,0 +1,13 @@
+[package]
+name = "vros-virtio"
+description = "virtio 1.x over PCI (modern transport) and split virtqueues, for VROS drivers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-rt = { path = "../rt" }
+
+[lints]
+workspace = true

@@ -97,3 +97,11 @@ cites it.
     on (so every address space shares it). Window addresses are handed out
     once and never unmapped, so an `Mmio` stays valid forever. The window's
     page tables change only inside `mmio::map`, under its lock.
+17. **Hardware tables are words, not values.** `hwtable::HwTable` pages
+    (IOMMU root, context, page and interrupt remapping tables, and its
+    invalidation queue) are frames the kernel owns, never mapped into user
+    space, and reached only by aligned 64-bit volatile loads and stores
+    through the direct map. The kernel frees one only after the hardware can
+    no longer reach it: a page table or context table is unlinked and the
+    IOMMU's caches invalidated (and that invalidation waited for) before its
+    `HwTable` is dropped.

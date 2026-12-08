@@ -836,3 +836,85 @@ pub fn interrupt_bind(source: Handle, index: u32) -> Result<Handle, Error> {
 pub fn interrupt_ack(interrupt: Handle) -> Result<(), Error> {
     call(nr::INTERRUPT_ACK, [interrupt as usize, 0, 0, 0, 0]).map(|_| ())
 }
+
+/// An empty DMA address space (needs `MANAGE` on the `PciRoot`).
+pub fn iommu_domain_create(root: Handle) -> Result<Handle, Error> {
+    call(nr::IOMMU_DOMAIN_CREATE, [root as usize, 0, 0, 0, 0]).map(h)
+}
+
+/// Sends a PCI function's DMA through `domain` (and lets it master the bus).
+pub fn iommu_attach(domain: Handle, device: Handle) -> Result<(), Error> {
+    call(
+        nr::IOMMU_ATTACH,
+        [domain as usize, device as usize, 0, 0, 0],
+    )
+    .map(|_| ())
+}
+
+/// A DMA buffer of `size` bytes in `domain`: its memory object and its
+/// device address.
+pub fn dma_buffer_create(domain: Handle, size: usize) -> Result<(Handle, u64), Error> {
+    let mut addr = [0u8; 8];
+    let mo = call(
+        nr::DMA_BUFFER_CREATE,
+        [domain as usize, size, addr.as_mut_ptr() as usize, 0, 0],
+    )?;
+    Ok((h(mo), u64::from_le_bytes(addr)))
+}
+
+impl Registers {
+    /// Volatile access to an ordinary mapping, such as a DMA buffer that a
+    /// device reads and writes while this process does.
+    pub fn from_mapping(mapping: Mapping) -> Self {
+        let (addr, len) = mapping.into_raw();
+        Self { addr, len }
+    }
+
+    /// Copies bytes out with volatile loads (8 at a time where aligned).
+    /// False if the range is outside the mapping.
+    pub fn copy_out(&self, offset: usize, buf: &mut [u8]) -> bool {
+        if offset
+            .checked_add(buf.len())
+            .is_none_or(|end| end > self.len)
+        {
+            return false;
+        }
+        let mut i = 0;
+        while i < buf.len() {
+            let at = offset + i;
+            if at.is_multiple_of(8) && buf.len() - i >= 8 {
+                let v = self.read::<u64>(at).unwrap_or(0);
+                buf[i..i + 8].copy_from_slice(&v.to_le_bytes());
+                i += 8;
+            } else {
+                buf[i] = self.read::<u8>(at).unwrap_or(0);
+                i += 1;
+            }
+        }
+        true
+    }
+
+    /// Copies bytes in with volatile stores. False if outside the mapping.
+    pub fn copy_in(&self, offset: usize, data: &[u8]) -> bool {
+        if offset
+            .checked_add(data.len())
+            .is_none_or(|end| end > self.len)
+        {
+            return false;
+        }
+        let mut i = 0;
+        while i < data.len() {
+            let at = offset + i;
+            if at.is_multiple_of(8) && data.len() - i >= 8 {
+                let mut word = [0u8; 8];
+                word.copy_from_slice(&data[i..i + 8]);
+                self.write::<u64>(at, u64::from_le_bytes(word));
+                i += 8;
+            } else {
+                self.write::<u8>(at, data[i]);
+                i += 1;
+            }
+        }
+        true
+    }
+}

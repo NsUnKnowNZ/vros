@@ -8,8 +8,11 @@
 //! `SIGNALED`. The driver waits on the object, serves the device, and calls
 //! `interrupt_ack`, which clears `SIGNALED` and unmasks the source.
 //!
-//! Every interrupt goes to the boot CPU. Messages use the compatibility
-//! format until interrupt remapping is on (M4 step 5).
+//! Every interrupt goes to the boot CPU. With interrupt remapping on (the
+//! `iommu` module), each interrupt has a remapping entry and its MSI-X
+//! message or I/O APIC route names that entry; MSI-X entries are checked
+//! against the function's requester ID. Without it, the compatibility
+//! format is used.
 
 use crate::kprintln;
 use crate::pci::PciDevice;
@@ -34,7 +37,12 @@ pub struct Interrupt {
     pub signals: Signals,
     vector: u8,
     source: Source,
+    /// Its interrupt remapping entry, when remapping is on.
+    remap: core::sync::atomic::AtomicU32,
 }
+
+/// `remap` value meaning "no remapping entry".
+const NO_REMAP: u32 = u32::MAX;
 
 enum Source {
     /// MSI-X entry `index` of `device` (`entry` is its 16 table bytes).
@@ -57,8 +65,18 @@ struct IoApic {
     bound: BTreeSet<u32>,
 }
 
-static VECTORS: SpinLock<[Option<Weak<Interrupt>>; VECTOR_COUNT]> =
-    SpinLock::new([const { None }; VECTOR_COUNT]);
+/// What a device vector is for.
+#[derive(Clone)]
+enum Slot {
+    Free,
+    /// A driver's interrupt object.
+    User(Weak<Interrupt>),
+    /// A kernel handler (the IOMMU's fault event).
+    Kernel(fn()),
+}
+
+static VECTORS: SpinLock<[Slot; VECTOR_COUNT]> =
+    SpinLock::new([const { Slot::Free }; VECTOR_COUNT]);
 static IOAPIC: SpinLock<Option<IoApic>> = SpinLock::new(None);
 /// APIC ID of the CPU every device interrupt goes to.
 static TARGET: AtomicU32 = AtomicU32::new(0);
@@ -74,11 +92,10 @@ impl IoApic {
         self.registers.write::<u32>(0x10, value);
     }
 
-    /// Sets redirection entry `pin` (low word; the high word holds the
-    /// destination).
-    fn route(&self, pin: u32, low: u32, dest: u32) {
+    /// Sets redirection entry `pin`.
+    fn route(&self, pin: u32, low: u32, high: u32) {
         self.write(0x10 + 2 * pin, low | MASKED);
-        self.write(0x11 + 2 * pin, dest << 24);
+        self.write(0x11 + 2 * pin, high);
         self.write(0x10 + 2 * pin, low);
     }
 
@@ -147,15 +164,19 @@ pub fn init(info: &BootInfo) {
     *IOAPIC.lock() = Some(apic);
 }
 
-/// Takes a free vector for `interrupt`.
-fn claim_vector(interrupt: &Weak<Interrupt>) -> Result<u8, Error> {
+/// Takes a free vector for `slot`.
+fn claim_vector(slot: Slot) -> Result<u8, Error> {
     let mut table = VECTORS.lock();
-    let slot = table
+    let free = table
         .iter()
-        .position(|v| v.as_ref().is_none_or(|w| w.strong_count() == 0))
+        .position(|v| match v {
+            Slot::Free => true,
+            Slot::User(w) => w.strong_count() == 0,
+            Slot::Kernel(_) => false,
+        })
         .ok_or(Error::LimitReached)?;
-    table[slot] = Some(interrupt.clone());
-    Ok(DEVICE_VECTORS.start + slot as u8)
+    table[free] = slot;
+    Ok(DEVICE_VECTORS.start + free as u8)
 }
 
 fn release_vector(vector: u8) {
@@ -163,8 +184,18 @@ fn release_vector(vector: u8) {
         .lock()
         .get_mut(usize::from(vector - DEVICE_VECTORS.start))
     {
-        *slot = None;
+        *slot = Slot::Free;
     }
+}
+
+/// A vector for a kernel handler, run in interrupt context.
+pub fn kernel_vector(handler: fn()) -> Option<u8> {
+    claim_vector(Slot::Kernel(handler)).ok()
+}
+
+/// APIC ID of the CPU device interrupts go to.
+pub fn target() -> u32 {
+    TARGET.load(Ordering::Relaxed)
 }
 
 /// Binds MSI-X entry `index` of `device`.
@@ -172,7 +203,7 @@ pub fn bind_msix(device: &Arc<PciDevice>, index: u64) -> Result<Arc<Interrupt>, 
     let entry = device.msix_claim(index)?;
     let mut failed = None;
     let interrupt = Arc::new_cyclic(|me| {
-        let vector = claim_vector(me).unwrap_or_else(|e| {
+        let vector = claim_vector(Slot::User(me.clone())).unwrap_or_else(|e| {
             failed = Some(e);
             0
         });
@@ -184,16 +215,30 @@ pub fn bind_msix(device: &Arc<PciDevice>, index: u64) -> Result<Arc<Interrupt>, 
                 index,
                 entry,
             },
+            remap: core::sync::atomic::AtomicU32::new(NO_REMAP),
         }
     });
     if let Some(e) = failed {
         return Err(e); // Drop releases the entry.
     }
-    // Compatibility format: fixed delivery, edge, physical destination.
-    let target = TARGET.load(Ordering::Relaxed);
-    entry.write::<u32>(0, 0xFEE0_0000 | (target << 12));
+    let target = target();
+    let (address, data) =
+        match crate::iommu::irte_alloc(interrupt.vector, target, false, device.requester_id()) {
+            Some(handle) => {
+                interrupt.remap.store(u32::from(handle), Ordering::Relaxed);
+                // Remappable format: the handle names the remapping entry.
+                let h = u32::from(handle);
+                (
+                    0xFEE0_0000 | ((h & 0x7FFF) << 5) | (1 << 4) | ((h >> 15) << 2),
+                    0,
+                )
+            }
+            // Compatibility format: fixed delivery, edge, physical destination.
+            None => (0xFEE0_0000 | (target << 12), u32::from(interrupt.vector)),
+        };
+    entry.write::<u32>(0, address);
     entry.write::<u32>(4, 0);
-    entry.write::<u32>(8, u32::from(interrupt.vector));
+    entry.write::<u32>(8, data);
     entry.write::<u32>(12, 0);
     Ok(interrupt)
 }
@@ -219,7 +264,7 @@ pub fn bind_isa(irq: u64) -> Result<Arc<Interrupt>, Error> {
     let level = (flags >> 2) & 0b11 == 0b11;
     let mut failed = None;
     let interrupt = Arc::new_cyclic(|me| {
-        let vector = claim_vector(me).unwrap_or_else(|e| {
+        let vector = claim_vector(Slot::User(me.clone())).unwrap_or_else(|e| {
             failed = Some(e);
             0
         });
@@ -227,6 +272,7 @@ pub fn bind_isa(irq: u64) -> Result<Arc<Interrupt>, Error> {
             signals: Signals::new(),
             vector,
             source: Source::Legacy { pin, level },
+            remap: core::sync::atomic::AtomicU32::new(NO_REMAP),
         }
     });
     if let Some(e) = failed {
@@ -236,10 +282,21 @@ pub fn bind_isa(irq: u64) -> Result<Arc<Interrupt>, Error> {
         return Err(e);
     }
     apic.bound.insert(pin);
-    let low = u32::from(interrupt.vector)
+    let mut low = u32::from(interrupt.vector)
         | if low_active { 1 << 13 } else { 0 }
         | if level { 1 << 15 } else { 0 };
-    apic.route(pin, low, TARGET.load(Ordering::Relaxed));
+    let target = target();
+    let high = match crate::iommu::irte_alloc(interrupt.vector, target, level, None) {
+        Some(handle) => {
+            interrupt.remap.store(u32::from(handle), Ordering::Relaxed);
+            // Remappable format: handle bits 14:0 in 63:49, bit 15 in 11.
+            let h = u32::from(handle);
+            low |= (h >> 15) << 11;
+            ((h & 0x7FFF) << 17) | (1 << 16)
+        }
+        None => target << 24,
+    };
+    apic.route(pin, low, high);
     Ok(interrupt)
 }
 
@@ -294,6 +351,10 @@ impl Drop for Interrupt {
                 }
             }
         }
+        let remap = self.remap.load(Ordering::Relaxed);
+        if remap != NO_REMAP {
+            crate::iommu::irte_free(remap as u16);
+        }
         if DEVICE_VECTORS.contains(&self.vector) {
             release_vector(self.vector);
         }
@@ -302,12 +363,18 @@ impl Drop for Interrupt {
 
 /// The device interrupt hook.
 fn on_device(vector: u8, from_user: bool) {
-    let interrupt = VECTORS
+    let slot = VECTORS
         .lock()
         .get(usize::from(vector.wrapping_sub(DEVICE_VECTORS.start)))
-        .and_then(|w| w.as_ref()?.upgrade());
-    if let Some(i) = interrupt {
-        i.fire();
+        .cloned();
+    match slot {
+        Some(Slot::User(w)) => {
+            if let Some(i) = w.upgrade() {
+                i.fire();
+            }
+        }
+        Some(Slot::Kernel(handler)) => handler(),
+        _ => {}
     }
     crate::sched::after_device_interrupt(from_user);
 }

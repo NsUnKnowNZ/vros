@@ -17,6 +17,7 @@ mod account;
 mod channel;
 mod console;
 mod futex;
+mod iommu;
 mod irq;
 mod ktest;
 mod log;
@@ -110,6 +111,7 @@ fn main(boot_info: u64) -> ! {
     smp::start_others(info);
     pci::init(info);
     irq::init(info);
+    iommu::init(info);
     if test_image {
         timer_check();
     }

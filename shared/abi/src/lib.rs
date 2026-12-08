@@ -172,6 +172,18 @@ pub mod nr {
     /// `interrupt_ack(h)`: clears `SIGNALED` and unmasks the source (needs
     /// `WRITE`).
     pub const INTERRUPT_ACK: usize = 99;
+    /// `iommu_domain_create(root) -> h`: an empty DMA address space (needs
+    /// `MANAGE` on the `PciRoot`); `NotFound` without a usable IOMMU.
+    pub const IOMMU_DOMAIN_CREATE: usize = 100;
+    /// `iommu_attach(domain, device)`: the function's DMA goes through the
+    /// domain from now on, and it may set its bus master bit (needs
+    /// `MANAGE` on both).
+    pub const IOMMU_ATTACH: usize = 101;
+    /// `dma_buffer_create(domain, size, addr_out) -> h`: a memory object of
+    /// `size` bytes (every page present, size fixed), mapped read-write in
+    /// the domain; its device address is written to `addr_out` (8 bytes).
+    /// Needs `MANAGE` on the domain.
+    pub const DMA_BUFFER_CREATE: usize = 102;
 }
 
 /// Handle rights (ARCHITECTURE.md §6.1).
@@ -244,6 +256,8 @@ pub mod object_type {
     pub const IOPORT_RANGE: u32 = 12;
     /// A bound device interrupt.
     pub const INTERRUPT: u32 = 13;
+    /// A DMA address space (IOMMU domain).
+    pub const IOMMU_DOMAIN: u32 = 14;
 }
 
 /// PCI Express functions (ARCHITECTURE.md §8.2).
@@ -371,6 +385,9 @@ pub mod topic {
     /// What an `MmioRegion` or `IoPortRange` covers: one
     /// [`RegionInfo`](super::RegionInfo).
     pub const REGION: u32 = 9;
+    /// DMA the IOMMU blocked for functions attached to an `IommuDomain`
+    /// (8 bytes: count).
+    pub const DMA_FAULTS: u32 = 10;
 }
 
 /// An `MmioRegion` or `IoPortRange` (`topic::REGION`).

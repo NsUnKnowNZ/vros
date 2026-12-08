@@ -16,6 +16,7 @@ pub mod framebuffer;
 pub mod frames;
 mod gdt;
 mod heap;
+pub mod hwtable;
 pub mod interrupts;
 pub mod layout;
 pub mod mmio;

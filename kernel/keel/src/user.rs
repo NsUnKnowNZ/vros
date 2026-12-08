@@ -78,6 +78,16 @@ impl UserPage {
         })
     }
 
+    /// Its physical address (for an IOMMU mapping of a DMA buffer).
+    pub fn phys(&self) -> u64 {
+        self.phys
+    }
+
+    /// Whether it is device registers rather than memory.
+    pub fn is_device(&self) -> bool {
+        self.device
+    }
+
     fn bytes(&self, offset: usize, len: usize) -> Option<*mut u8> {
         (!self.device && offset.checked_add(len)? <= FRAME_SIZE as usize)
             .then(|| (PHYS_OFFSET + self.phys + offset as u64) as *mut u8)
