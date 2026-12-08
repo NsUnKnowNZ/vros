@@ -1,4 +1,4 @@
-//! The boot framebuffer, mapped write-through at `FRAMEBUFFER_VIRT`.
+//! The boot framebuffer, mapped write-combining at `FRAMEBUFFER_VIRT`.
 
 use crate::layout::FRAMEBUFFER_VIRT;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -36,7 +36,7 @@ pub fn take(info: &BootInfo) -> Option<FrameBuffer> {
     }
     let ptr = (FRAMEBUFFER_VIRT + (fb.phys & 0xFFF)) as *mut u32;
     // SAFETY: `paging::init` mapped `fb.size` bytes of the framebuffer at
-    // `FRAMEBUFFER_VIRT` (write-through). It is device memory outside RAM the
+    // `FRAMEBUFFER_VIRT` (write-combining). It is device memory outside RAM the
     // kernel allocates from (checked above), any `u32` is a valid pixel, and
     // `TAKEN` guarantees this slice is created only once.
     let pixels = unsafe { core::slice::from_raw_parts_mut(ptr, len) };

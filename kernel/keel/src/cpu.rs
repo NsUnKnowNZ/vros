@@ -48,6 +48,25 @@ pub(crate) fn enable_efer_and_wp() -> bool {
     nx
 }
 
+const IA32_PAT: u32 = 0x277;
+/// The power-on PAT (WB, WT, UC-, UC, twice) with entry 1 changed from
+/// write-through to write-combining (`0x01`). Mappings with only
+/// `WRITE_THROUGH` set select entry 1, so they become write-combining.
+const PAT_VALUE: u64 = 0x0007_0406_0007_0106;
+
+/// Makes PAT entry 1 write-combining (for the framebuffer). Must run on every
+/// CPU before it touches a mapping that selects entry 1, with the same value
+/// everywhere.
+pub(crate) fn set_pat() {
+    if cpuid(1, 0).edx & (1 << 16) == 0 {
+        return; // No PAT: entry 1 stays write-through.
+    }
+    // SAFETY: the PAT MSR exists (checked above). Only entry 1 changes, and
+    // no CPU has accessed memory through entry 1 yet (only the framebuffer
+    // mapping uses it, and nothing draws before `set_pat` ran on that CPU).
+    unsafe { wrmsr(IA32_PAT, PAT_VALUE) };
+}
+
 /// Enables SMEP, SMAP and UMIP where supported. Must run after the kernel's
 /// own page tables are active (the bootloader's mark everything as kernel).
 pub(crate) fn enable_cr4_protections(nx: bool) -> Protections {

@@ -21,6 +21,9 @@ pub mod flags {
     pub const WRITE_THROUGH: u64 = 1 << 3;
     /// Caching disabled.
     pub const NO_CACHE: u64 = 1 << 4;
+    /// Write-combining: `WRITE_THROUGH` alone selects PAT entry 1, which
+    /// `cpu::set_pat` makes write-combining.
+    pub const WRITE_COMBINING: u64 = WRITE_THROUGH;
     /// 2 MiB / 1 GiB page.
     pub const HUGE: u64 = 1 << 7;
     /// Not executable.
@@ -356,7 +359,7 @@ pub(crate) fn init(info: &BootInfo, nx: bool, lapic_phys: u64) -> Result<(), Map
             FRAMEBUFFER_VIRT,
             fb.phys & !0xFFF,
             len,
-            WRITABLE | NO_EXECUTE | WRITE_THROUGH,
+            WRITABLE | NO_EXECUTE | WRITE_COMBINING,
         )?;
     }
     space.map_4k(

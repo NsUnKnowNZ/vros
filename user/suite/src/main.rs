@@ -427,11 +427,10 @@ fn waitset_ready(_: &mut Ctx) -> Outcome {
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
-static SPINS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-extern "C" fn spin(i: usize) -> ! {
+extern "C" fn spin(_: usize) -> ! {
     while !STOP.load(Ordering::Relaxed) {
-        SPINS[i & 1].fetch_add(1, Ordering::Relaxed);
+        core::hint::spin_loop();
     }
     sys::thread_exit(0)
 }
@@ -445,20 +444,23 @@ fn fair_share(_: &mut Ctx) -> Outcome {
         )?;
         ok_or(sys::thread_set_affinity(*t, 1), "set_affinity failed")?;
     }
-    let mut marks = [clock_ns(); 4];
-    for (i, &t) in threads.iter().enumerate() {
+    for &t in &threads {
         ok_or(sys::thread_start(t), "thread_start failed")?;
-        marks[i + 1] = clock_ns();
     }
+    // Measure over a window that starts once both spinners have run, so
+    // start-up order does not count.
+    let cpu_now = |t| ok_or(sys::thread_cpu_ns(t), "cannot read thread CPU time");
     let timer = ok_or(sys::timer_create(), "timer_create failed")?;
+    ok_or(
+        sys::timer_set(timer, clock_ns() + 20_000_000, 0),
+        "timer_set failed",
+    )?;
+    ok_or(
+        sys::object_wait_one(timer, signal::SIGNALED, ms_from_now(10_000)),
+        "timer did not fire",
+    )?;
+    let before = [cpu_now(threads[0])?, cpu_now(threads[1])?];
     let start = clock_ns();
-    marks[3] = start;
-    println!(
-        "measure: user::fair_share_start_us {} {} {}",
-        (marks[1] - marks[0]) / 1000,
-        (marks[2] - marks[0]) / 1000,
-        (marks[3] - marks[0]) / 1000
-    );
     ok_or(
         sys::timer_set(timer, start + 300_000_000, 0),
         "timer_set failed",
@@ -467,26 +469,21 @@ fn fair_share(_: &mut Ctx) -> Outcome {
         sys::object_wait_one(timer, signal::SIGNALED, ms_from_now(10_000)),
         "timer did not fire",
     )?;
-    let woke_ms = (clock_ns() - start) / 1_000_000;
+    let after = [cpu_now(threads[0])?, cpu_now(threads[1])?];
+    let window_ms = (clock_ns() - start) / 1_000_000;
     STOP.store(true, Ordering::Relaxed);
-    println!(
-        "measure: user::fair_share_window_ms {woke_ms} spins {} {}",
-        SPINS[0].load(Ordering::Relaxed),
-        SPINS[1].load(Ordering::Relaxed)
-    );
-    let mut cpu = [0u64; 2];
-    for (i, &t) in threads.iter().enumerate() {
+    for &t in &threads {
         ok_or(
             sys::object_wait_one(t, signal::TERMINATED, ms_from_now(5000)),
             "spinner did not stop",
         )?;
-        cpu[i] = ok_or(sys::thread_cpu_ns(t), "cannot read thread CPU time")?;
         ok_or(sys::handle_close(t), "close failed")?;
     }
     ok_or(sys::handle_close(timer), "close failed")?;
+    let cpu = [after[0] - before[0], after[1] - before[1]];
     let ratio_permille = cpu[0].max(cpu[1]) * 1000 / cpu[0].min(cpu[1]).max(1);
     println!(
-        "measure: user::fair_share_cpu_ms {} {} (ratio {}.{:03})",
+        "measure: user::fair_share_cpu_ms {} {} over {window_ms} ms (ratio {}.{:03})",
         cpu[0] / 1_000_000,
         cpu[1] / 1_000_000,
         ratio_permille / 1000,

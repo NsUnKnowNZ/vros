@@ -7,10 +7,19 @@
 //!
 //! Lines logged before the framebuffer is attached are kept (up to 8 KiB) and
 //! replayed, so the whole boot log is visible.
+//!
+//! Drawing goes to a copy of the screen in RAM as well as to the framebuffer,
+//! so scrolling never reads the framebuffer (slow device memory), and the
+//! console scrolls by half a screen at a time, so a full-screen copy happens
+//! once every few dozen lines rather than on every line. The console lock
+//! masks interrupts, so this bounds how long printing holds them off.
 
 use crate::log::Source;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 use noto_sans_mono_bitmap::{FontWeight, RasterHeight, get_raster, get_raster_width};
 use vros_bootinfo::pixel;
+use vros_keel::clock;
 use vros_keel::framebuffer::FrameBuffer;
 use vros_keel::sync::SpinLock;
 
@@ -39,6 +48,8 @@ struct Early {
 
 struct Console {
     fb: Option<FrameBuffer>,
+    /// Copy of the framebuffer's pixels (empty if it could not be allocated).
+    shadow: Vec<u32>,
     col: usize,
     row: usize,
     early: Early,
@@ -46,6 +57,7 @@ struct Console {
 
 static CONSOLE: SpinLock<Console> = SpinLock::new(Console {
     fb: None,
+    shadow: Vec::new(),
     col: 0,
     row: 0,
     early: Early {
@@ -81,19 +93,27 @@ impl Console {
         (fb.height.saturating_sub(2 * MARGIN) / LINE_HEIGHT).max(1)
     }
 
-    fn clear(fb: &mut FrameBuffer) {
+    fn clear(fb: &mut FrameBuffer, shadow: &mut [u32]) {
         let bg = pack(fb, BACKGROUND);
         fb.pixels.fill(bg);
+        shadow.fill(bg);
     }
 
-    fn scroll(fb: &mut FrameBuffer) {
+    /// Moves the text up by `lines` lines and clears the space below it.
+    fn scroll(fb: &mut FrameBuffer, shadow: &mut [u32], lines: usize) {
         let stride = fb.stride;
         let top = MARGIN * stride;
-        let shift = LINE_HEIGHT * stride;
+        let shift = lines * LINE_HEIGHT * stride;
         let end = (MARGIN + Self::rows(fb) * LINE_HEIGHT) * stride;
-        fb.pixels.copy_within(top + shift..end, top);
         let bg = pack(fb, BACKGROUND);
-        fb.pixels[end - shift..end].fill(bg);
+        if shadow.len() == fb.pixels.len() {
+            shadow.copy_within(top + shift..end, top);
+            shadow[end - shift..end].fill(bg);
+            fb.pixels[top..end].copy_from_slice(&shadow[top..end]);
+        } else {
+            fb.pixels.copy_within(top + shift..end, top);
+            fb.pixels[end - shift..end].fill(bg);
+        }
     }
 
     fn newline(&mut self) {
@@ -102,8 +122,9 @@ impl Console {
         if let Some(fb) = self.fb.as_mut()
             && self.row >= Self::rows(fb)
         {
-            Self::scroll(fb);
-            self.row = Self::rows(fb) - 1;
+            let lines = (Self::rows(fb) / 2).max(1);
+            Self::scroll(fb, &mut self.shadow, lines);
+            self.row -= lines;
         }
     }
 
@@ -116,8 +137,12 @@ impl Console {
         for (dy, row) in raster.rows().enumerate() {
             for (dx, &alpha) in row.iter().enumerate() {
                 let index = (y0 + dy) * fb.stride + x0 + dx;
+                let value = pack_with(fb.format, blend(BACKGROUND, color, alpha));
                 if let Some(px) = fb.pixels.get_mut(index) {
-                    *px = pack_with(fb.format, blend(BACKGROUND, color, alpha));
+                    *px = value;
+                }
+                if let Some(px) = self.shadow.get_mut(index) {
+                    *px = value;
                 }
             }
         }
@@ -167,9 +192,14 @@ fn pack_with(format: u32, (r, g, b): (u8, u8, u8)) -> u32 {
 
 /// Starts drawing on `fb`, replaying everything logged so far.
 pub fn attach(mut fb: FrameBuffer) {
-    Console::clear(&mut fb);
+    let mut shadow = Vec::new();
+    if shadow.try_reserve_exact(fb.pixels.len()).is_ok() {
+        shadow.resize(fb.pixels.len(), 0);
+    }
+    Console::clear(&mut fb, &mut shadow);
     let mut console = CONSOLE.lock();
     console.fb = Some(fb);
+    console.shadow = shadow;
     let (bytes, len, pieces, count) = (
         console.early.bytes,
         console.early.len,
@@ -188,7 +218,19 @@ pub fn attach(mut fb: FrameBuffer) {
     }
 }
 
+/// Longest time one `write` took, in TSC ticks.
+static WORST_WRITE_TSC: AtomicU64 = AtomicU64::new(0);
+
 /// Writes text to the console.
 pub fn write(source: Source, s: &str) {
-    CONSOLE.lock().put(source, s);
+    let mut console = CONSOLE.lock();
+    let start = clock::raw_tsc();
+    console.put(source, s);
+    WORST_WRITE_TSC.fetch_max(clock::raw_tsc().saturating_sub(start), Ordering::Relaxed);
+}
+
+/// Longest time one `write` took so far, in microseconds (interrupts are
+/// masked for that long).
+pub fn worst_write_us() -> u64 {
+    crate::sched::tsc_to_ns(WORST_WRITE_TSC.load(Ordering::Relaxed)) / 1000
 }

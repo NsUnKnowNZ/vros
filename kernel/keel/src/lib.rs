@@ -73,6 +73,7 @@ pub struct InitReport {
 pub fn init(info: &BootInfo) -> Result<InitReport, InitError> {
     gdt::init_cpu(0, gdt::boot_stack_top());
     let nx = cpu::enable_efer_and_wp();
+    cpu::set_pat();
     frames::init(info).map_err(InitError::Frames)?;
     paging::init(info, nx, interrupts::lapic_phys()).map_err(InitError::Paging)?;
     let protections = cpu::enable_cr4_protections(nx);

@@ -259,6 +259,7 @@ extern "C" fn ap_start(index: usize) -> ! {
     let top = STACK_TOPS[index].load(Ordering::Acquire) as u64;
     gdt::init_cpu(index, top);
     let nx = cpu::enable_efer_and_wp();
+    cpu::set_pat();
     interrupts::load_idt();
     cpu::enable_cr4_protections(nx);
     syscall::init_cpu(top);

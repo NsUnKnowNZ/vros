@@ -237,6 +237,10 @@ fn process_exit(cx: Cx, code: i64) -> ! {
     if p.pid == 1 && qemu::is_test_image() {
         // The harness takes its screenshot, then sends a byte. If the byte never
         // arrives (e.g. a host where QEMU's stdin is not wired up), exit anyway.
+        kprintln!(
+            "measure: kernel::console_write_worst_us {}",
+            crate::console::worst_write_us()
+        );
         kprintln!("kernel: test image: waiting for the harness");
         if serial::read_byte_timeout(10_000_000_000).is_none() {
             kprintln!("kernel: no reply from the harness after 10 s; exiting");

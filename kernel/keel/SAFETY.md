@@ -52,7 +52,8 @@ cites it.
 9. **Port I/O is limited to legacy devices without DMA** (COM1, PIT, PIC, the
    PC speaker gate, and QEMU's debug-exit port in test images).
 10. **The framebuffer slice is created once** (`framebuffer::take`), only if the
-    framebuffer does not overlap usable RAM.
+    framebuffer does not overlap usable RAM. It is mapped write-combining
+    (PAT entry 1, set identically on every CPU before it can draw).
 11. **A context runs on one CPU at a time.** `task::switch_to` claims the
     target context's `running` flag before loading its stack, and
     `vros_switch` clears the old context's flag only after its last write to

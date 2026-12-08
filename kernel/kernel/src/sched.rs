@@ -41,8 +41,6 @@ pub enum Start {
 }
 
 struct SchedInfo {
-    /// Times picked to run (for test diagnostics).
-    picks: u64,
     vruntime: u64,
     weight: u64,
     last_cpu: usize,
@@ -148,7 +146,7 @@ fn this_cpu() -> &'static SpinLock<Cpu> {
     &CPUS[cpu::index()]
 }
 
-fn tsc_to_ns(tsc: u64) -> u64 {
+pub fn tsc_to_ns(tsc: u64) -> u64 {
     (u128::from(tsc) * 1_000_000_000 / u128::from(clock::tsc_hz().max(1))) as u64
 }
 
@@ -193,7 +191,6 @@ pub fn create(
         ctx,
         state: AtomicU8::new(BLOCKED),
         sched: SpinLock::new(SchedInfo {
-            picks: 0,
             vruntime: 0,
             weight,
             last_cpu: cpu::index(),
@@ -251,7 +248,6 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         ctx: boot_ctx,
         state: AtomicU8::new(RUNNING),
         sched: SpinLock::new(SchedInfo {
-            picks: 0,
             vruntime: 0,
             weight: NICE0,
             last_cpu: cpu::index(),
@@ -275,7 +271,6 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         ctx: Arc::new(Context::new(idle_entry, 0)?),
         state: AtomicU8::new(RUNNABLE),
         sched: SpinLock::new(SchedInfo {
-            picks: 0,
             vruntime: 0,
             weight: 1,
             last_cpu: cpu::index(),
@@ -466,7 +461,6 @@ pub fn schedule() {
             let mut s = next.sched.lock();
             s.last_cpu = cpu::index();
             s.ran_since = now;
-            s.picks += 1;
         }
         c.slice_end = now + ns_to_tsc(SLICE_NS);
         c.current = Some(next.clone());
@@ -588,12 +582,18 @@ fn enqueue(t: &Arc<Thread>) {
     let (kick, apic) = {
         let mut c = CPUS[target].lock();
         // A sleeper does not keep credit from long ago: start no further back
-        // than one slice behind the least-advanced thread on this CPU.
+        // than one slice behind the least-advanced thread on this CPU. The
+        // running thread's vruntime counts up to now: it is only charged at
+        // switches and timer interrupts, and a long stretch with interrupts
+        // masked would otherwise hand the new thread that much extra credit.
         let floor = c
             .queue
             .iter()
-            .chain(c.current.iter().filter(|t| !t.idle))
             .map(|q| q.sched.lock().vruntime)
+            .chain(c.current.iter().filter(|cur| !cur.idle).map(|cur| {
+                let s = cur.sched.lock();
+                s.vruntime + tsc_to_ns(now.saturating_sub(s.ran_since)) * NICE0 / s.weight
+            }))
             .min();
         if let Some(floor) = floor {
             let mut s = t.sched.lock();
@@ -644,17 +644,6 @@ pub fn exit_current(code: i64) -> ! {
         me.exit_code.store(code, Ordering::Relaxed);
         me.state.store(DEAD, Ordering::Release);
         me.account.thread_exited();
-        if vros_keel::qemu::is_test_image() && me.process.is_some() {
-            let s = me.sched.lock();
-            let (picks, vruntime) = (s.picks, s.vruntime);
-            drop(s);
-            crate::kprintln!(
-                "trace: thread {} exited: cpu {} us, picked {picks} times, vruntime {} us",
-                me.id,
-                me.cpu_ns.load(Ordering::Relaxed) / 1000,
-                vruntime / 1000
-            );
-        }
         me.signals.set(crate::wait::signal::TERMINATED);
         if let Some(p) = &me.process {
             p.thread_exited(&me);
