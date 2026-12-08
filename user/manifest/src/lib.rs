@@ -110,6 +110,7 @@ pub struct Service {
     /// to start programs in), `accept` (a channel bringing client
     /// connections), `inspect` (a view of the system's accounts: the
     /// processes and statistics of everything the supervisor started),
+    /// `sched-control` (the right to grant CPU reservations),
     /// `connect:<service>` (a client connection).
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -140,6 +141,15 @@ pub struct PciMatch {
     pub device: u16,
 }
 
+/// A CPU reservation (ARCHITECTURE.md §5.2, the Reserved class) granted to
+/// a driver: `budget_us` of CPU time every `period_us`.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Reserve {
+    pub budget_us: u64,
+    pub period_us: u64,
+}
+
 /// One driver.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -154,8 +164,15 @@ pub struct Driver {
     /// Or a legacy device: only `i8042` so far.
     #[serde(default)]
     pub legacy: Option<String>,
-    /// The service class it offers clients (`block`, `input`).
+    /// The service class it offers clients (`block`, `input`, `display`).
     pub provides: String,
+    /// Arguments after the program name.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// A CPU reservation granted to it (the user's grant: this file is the
+    /// user's), handed over as capability `reservation`.
+    #[serde(default)]
+    pub reserve: Option<Reserve>,
     /// Off: never started.
     #[serde(default = "enabled")]
     pub enabled: bool,
@@ -183,10 +200,19 @@ pub enum ManifestError {
     UnknownCapability(String),
     /// A driver names neither a PCI match nor a legacy device.
     NoDevice(String),
+    /// A driver's reservation has no budget, or more budget than period.
+    BadReserve(String),
 }
 
 /// Capabilities a service may ask for (besides `connect:<service>`).
-pub const CAPABILITIES: [&str; 5] = ["pci-root", "boot-archive", "spawn", "accept", "inspect"];
+pub const CAPABILITIES: [&str; 6] = [
+    "pci-root",
+    "boot-archive",
+    "spawn",
+    "accept",
+    "inspect",
+    "sched-control",
+];
 
 impl Manifest {
     /// Parses and checks a manifest.
@@ -223,6 +249,11 @@ impl Manifest {
         for d in &m.driver {
             if d.pci.is_none() && d.legacy.as_deref() != Some("i8042") {
                 return Err(ManifestError::NoDevice(d.name.clone()));
+            }
+            if let Some(r) = d.reserve
+                && (r.budget_us == 0 || r.budget_us > r.period_us)
+            {
+                return Err(ManifestError::BadReserve(d.name.clone()));
             }
         }
         m.start_order()?;

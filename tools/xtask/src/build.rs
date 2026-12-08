@@ -316,6 +316,11 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&user_program("input-virtio", target_dir)?)?,
         ),
         (
+            "bin/display".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("display", target_dir)?)?,
+        ),
+        (
             "bin/devmgr".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("devmgr", target_dir)?)?,

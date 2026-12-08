@@ -89,6 +89,34 @@ fn refuses_mistakes() {
         Manifest::parse(&nodev),
         Err(ManifestError::NoDevice("input-ps2".into()))
     );
+    for bad in ["budget_us = 0, period_us = 1000", "budget_us = 2000, period_us = 1000"] {
+        let reserve = SAMPLE.replace(
+            "provides = \"block\"",
+            &format!("provides = \"block\"\nreserve = {{ {bad} }}"),
+        );
+        assert_eq!(
+            Manifest::parse(&reserve),
+            Err(ManifestError::BadReserve("blk-virtio".into()))
+        );
+    }
+}
+
+#[test]
+fn driver_reservation_and_args() {
+    let text = SAMPLE.replace(
+        "provides = \"block\"",
+        "provides = \"block\"\nargs = [\"--fast\"]\nreserve = { budget_us = 4000, period_us = 16667 }",
+    );
+    let m = Manifest::parse(&text).unwrap();
+    assert_eq!(m.driver[0].args, ["--fast"]);
+    assert_eq!(
+        m.driver[0].reserve,
+        Some(Reserve {
+            budget_us: 4000,
+            period_us: 16667
+        })
+    );
+    assert_eq!(m.driver[1].reserve, None);
 }
 
 #[test]
@@ -120,6 +148,7 @@ fn default_manifest_parses() {
     let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["fs", "devmgr"]);
     let drivers: Vec<&str> = m.driver.iter().map(|d| d.name.as_str()).collect();
-    assert_eq!(drivers, ["blk-virtio", "input-virtio", "input-ps2"]);
+    assert_eq!(drivers, ["blk-virtio", "input-virtio", "input-ps2", "display"]);
+    assert!(m.driver[3].reserve.is_some());
     assert!(m.service.iter().all(|s| !s.shutdown_on_exit));
 }

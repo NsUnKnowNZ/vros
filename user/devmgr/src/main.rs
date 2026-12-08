@@ -60,6 +60,9 @@ struct Given {
     accept: Handle,
     /// Where drivers' output goes: our own stdout.
     stdout: Stdio,
+    /// The right to grant CPU reservations, for drivers the manifest
+    /// grants one (`reserve`).
+    sched_control: Option<Handle>,
     test_controls: bool,
 }
 
@@ -83,6 +86,8 @@ struct Drv {
     /// Both ends of its connection channel: (ours, the driver's).
     accept: (Handle, Handle),
     domain: Option<Handle>,
+    /// Its CPU reservation, made at first start and kept across restarts.
+    reservation: Option<Handle>,
     instance: Option<Instance>,
     restarts: u32,
     backoff_ms: u64,
@@ -180,6 +185,7 @@ fn given() -> Result<Given, &'static str> {
         account: process::spawn_account().map_err(|_| "no account to start drivers in")?,
         accept: vros_rt::env::capability("accept").ok_or("no accept channel")?,
         stdout,
+        sched_control: vros_rt::env::capability("sched-control"),
         test_controls: vros_rt::env::args().any(|a| a == b"--test-controls"),
     })
 }
@@ -280,6 +286,7 @@ fn new_drv(given: &Given, spec: &Driver, device: Handle) -> Result<Drv, Error> {
         backoff_ms: 0,
         restart_at: None,
         no_reset: false,
+        reservation: None,
     })
 }
 
@@ -334,18 +341,37 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
         }
         d.domain = Some(domain);
     }
-    let (names, handles): ([&[u8]; 3], [Handle; 3]) = match d.legacy {
-        Some(legacy) => (
-            [b"VROS_CAP_status", b"VROS_CAP_data", b"VROS_CAP_irq"],
-            legacy,
-        ),
-        None => (
-            [b"VROS_CAP_device", b"VROS_CAP_domain", b"VROS_CAP_accept"],
-            [d.device, d.domain.unwrap_or_default(), d.accept.1],
-        ),
-    };
-    let all = [handles[0], handles[1], handles[2], d.accept.1];
-    let extra = &all[..if d.legacy.is_some() { 4 } else { 3 }];
+    if d.reservation.is_none()
+        && let Some(r) = d.spec.reserve
+    {
+        let control = given
+            .sched_control
+            .ok_or("a reservation is granted but devmgr has no sched-control")?;
+        // The last CPU: the one least busy with interrupts and boot work.
+        let cpu = vros_rt::thread::cpus().saturating_sub(1) as u32;
+        let reservation =
+            sys::reservation_create(control, cpu, r.budget_us * 1000, r.period_us * 1000)
+                .map_err(|e| format!("no reservation: {e:?}"))?;
+        d.reservation = Some(reservation);
+    }
+    let mut names: Vec<&[u8]> = Vec::new();
+    let mut extra: Vec<Handle> = Vec::new();
+    match d.legacy {
+        Some(legacy) => {
+            names.extend([&b"VROS_CAP_status"[..], b"VROS_CAP_data", b"VROS_CAP_irq"]);
+            extra.extend(legacy);
+        }
+        None => {
+            names.extend([&b"VROS_CAP_device"[..], b"VROS_CAP_domain"]);
+            extra.extend([d.device, d.domain.unwrap_or_default()]);
+        }
+    }
+    names.push(b"VROS_CAP_accept");
+    extra.push(d.accept.1);
+    if let Some(r) = d.reservation {
+        names.push(b"VROS_CAP_reservation");
+        extra.push(r);
+    }
     let image = sys::mo_copy(given.archive_mo, file.offset as u64, file.data.len() as u64)
         .map_err(|e| format!("cannot load {}: {e:?}", d.spec.image))?;
     let mut s = Spawn {
@@ -359,7 +385,7 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
         stdio: [Stdio::Null, given.stdout, given.stdout],
         namespace: None,
         spawn_account: None,
-        extra,
+        extra: &extra,
     };
     let numbers: Vec<String> = (0..extra.len())
         .map(|n| format!("{}", s.extra_number(n)))
@@ -370,11 +396,9 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
         .zip(&numbers)
         .map(|(n, v)| (*n, v.as_bytes()))
         .collect();
-    if d.legacy.is_some() {
-        env.push((b"VROS_CAP_accept", numbers[3].as_bytes()));
-    }
     env.push((b"VROS_RESTARTS", restarts.as_bytes()));
-    let args: [&[u8]; 1] = [d.spec.image.as_bytes()];
+    let mut args: Vec<&[u8]> = alloc::vec![d.spec.image.as_bytes()];
+    args.extend(d.spec.args.iter().map(|a| a.as_bytes()));
     s.env = &env;
     s.args = &args;
     let process = process::spawn(&s);

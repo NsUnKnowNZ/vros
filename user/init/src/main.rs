@@ -180,13 +180,17 @@ fn start_supervisor(file: &vros_archive::File<'_>) -> Result<sys::Handle, Error>
             stdio: [Stdio::Null, Stdio::Console, Stdio::Console],
             namespace: None,
             spawn_account: Some(account),
-            extra: &[startup::PCI_ROOT, startup::BOOT_ARCHIVE],
+            extra: &[startup::PCI_ROOT, startup::BOOT_ARCHIVE, startup::SCHED_CONTROL],
         };
-        let (mut pci, mut arc) = ([0u8; 10], [0u8; 10]);
+        let (mut pci, mut arc, mut sched) = ([0u8; 10], [0u8; 10], [0u8; 10]);
         let pci = decimal(s.extra_number(0), &mut pci);
         let arc = decimal(s.extra_number(1), &mut arc);
-        let env: [(&[u8], &[u8]); 2] =
-            [(b"VROS_CAP_pci-root", pci), (b"VROS_CAP_boot-archive", arc)];
+        let sched = decimal(s.extra_number(2), &mut sched);
+        let env: [(&[u8], &[u8]); 3] = [
+            (b"VROS_CAP_pci-root", pci),
+            (b"VROS_CAP_boot-archive", arc),
+            (b"VROS_CAP_sched-control", sched),
+        ];
         s.env = &env;
         let p = process::spawn(&s);
         let _ = sys::handle_close(account);

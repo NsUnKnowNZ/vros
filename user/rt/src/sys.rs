@@ -306,6 +306,24 @@ impl Mapping {
         unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u8, self.len) }
     }
 
+    /// The mapping as 32-bit words (pixels), read-only. Another process may
+    /// write a shared object at the same time; a read then sees some value
+    /// it wrote (every bit pattern is a valid `u32`), possibly a mix of old
+    /// and new words, which for pixels is a torn frame, never unsafety.
+    pub fn words(&self) -> &[u32] {
+        // SAFETY: as in `bytes`: `len / 4` words lie in the mapping, whose
+        // address is page-aligned, so suitably aligned for `u32`; any bit
+        // pattern is a valid `u32`.
+        unsafe { core::slice::from_raw_parts(self.addr as *const u32, self.len / 4) }
+    }
+
+    /// The mapping as 32-bit words, for writing (pixels to draw into).
+    pub fn words_mut(&mut self) -> &mut [u32] {
+        // SAFETY: as in `words`; `&mut self` makes this the only borrow in
+        // this process.
+        unsafe { core::slice::from_raw_parts_mut(self.addr as *mut u32, self.len / 4) }
+    }
+
     /// Changes the mapping's permissions.
     pub fn protect(&mut self, perms: u64) -> Result<(), Error> {
         call(nr::VM_PROTECT, [self.addr, self.len, perms as usize, 0, 0]).map(|_| ())

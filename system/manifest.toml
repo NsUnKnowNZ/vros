@@ -15,9 +15,9 @@ threads = 4
 name = "devmgr"
 image = "bin/devmgr"
 reason = "finds devices and starts their drivers"
-capabilities = ["pci-root", "boot-archive", "spawn", "accept"]
+capabilities = ["pci-root", "boot-archive", "spawn", "accept", "sched-control"]
 restart = "always"
-memory_mib = 128
+memory_mib = 256
 processes = 8
 
 [[driver]]
@@ -38,3 +38,13 @@ name = "input-ps2"
 image = "bin/input-ps2"
 legacy = "i8042"
 provides = "input"
+
+# The display service drives the virtio-gpu function itself (ARCHITECTURE.md
+# §10.5). Its reservation keeps composition on time under load.
+[[driver]]
+name = "display"
+image = "bin/display"
+pci = { vendor = 0x1af4, device = 0x1050 }
+provides = "display"
+memory_mib = 96
+reserve = { budget_us = 4000, period_us = 16667 }

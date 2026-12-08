@@ -1,0 +1,21 @@
+[package]
+name = "display"
+description = "The display service: virtio-gpu 2D driver and compositor (ARCHITECTURE.md §8.4)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "display"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-virtio = { path = "../virtio" }
+vros-tokens = { path = "../../ui/tokens" }
+vros-ui = { path = "../../ui/ui" }
+
+[lints]
+workspace = true

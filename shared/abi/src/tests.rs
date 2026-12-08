@@ -139,3 +139,28 @@ fn block_info_round_trips_and_ring_fits() {
     assert_eq!(Info::decode(&buf), info);
     assert!(CQ + ENTRIES as usize * CQ_ENTRY <= RING_BYTES);
 }
+
+#[test]
+fn display_records_round_trip() {
+    use crate::dispproto::{Output, Stats, Writer};
+    let o = Output {
+        width: 1920,
+        height: 1080,
+        scale_milli: 1500,
+        refresh_mhz: 60_000,
+    };
+    assert_eq!(Output::decode(&o.encode()), Some(o));
+    let s = Stats {
+        frames: 3600,
+        missed: 1,
+        p50_us: 800,
+        p99_us: 2100,
+        max_us: 3900,
+        damage_px: 120_000,
+    };
+    assert_eq!(Stats::decode(&s.encode()), Some(s));
+    assert_eq!(Stats::decode(&[0; 31]), None);
+    let mut w = Writer::<8>::new();
+    w.u32(7).i32(-1).u32(9);
+    assert_eq!(w.bytes(), &[7, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]);
+}

@@ -66,10 +66,7 @@ impl Damage {
         let mut r = r;
         // Merge with anything it overlaps (repeat: a merge can grow into
         // another rectangle).
-        loop {
-            let Some(i) = self.rects.iter().position(|o| o.touches(&r)) else {
-                break;
-            };
+        while let Some(i) = self.rects.iter().position(|o| o.touches(&r)) {
             r = r.union(&self.rects.swap_remove(i));
         }
         self.rects.push(r);

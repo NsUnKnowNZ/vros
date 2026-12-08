@@ -44,6 +44,7 @@ struct Given {
     archive: Archive<'static>,
     archive_mo: Handle,
     pci_root: Option<Handle>,
+    sched_control: Option<Handle>,
     /// The account services' accounts go under (`MANAGE`).
     account: Handle,
 }
@@ -153,6 +154,7 @@ fn given() -> Result<Given, &'static str> {
         archive,
         archive_mo,
         pci_root: vros_rt::env::capability("pci-root"),
+        sched_control: vros_rt::env::capability("sched-control"),
         account,
     })
 }
@@ -256,6 +258,10 @@ fn spawn_with(
                 extra.push((cap.clone(), root));
             }
             "boot-archive" => extra.push((cap.clone(), given.archive_mo)),
+            "sched-control" => {
+                let control = given.sched_control.ok_or("no scheduling control to give")?;
+                extra.push((cap.clone(), control));
+            }
             "inspect" => {
                 let view = sys::handle_duplicate(
                     given.account,

@@ -334,6 +334,7 @@ pub mod pci {
 pub mod blkproto;
 pub mod block;
 pub mod devproto;
+pub mod dispproto;
 pub mod fsproto;
 #[cfg(test)]
 mod tests;
