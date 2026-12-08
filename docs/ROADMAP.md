@@ -1,0 +1,277 @@
+# VROS Roadmap
+
+Status: **proposal, awaiting approval** (2026-12-08).
+
+Milestones run from first boot to a complete desktop in QEMU, then on real
+hardware. Each has a scope, an **exit criterion that is a test**, and the targets
+from ARCHITECTURE.md §12 it starts enforcing. A milestone is done only when its
+exit test has been run and the actual result, including failures, is recorded in
+`docs/PROGRESS.md`.
+
+Rules that apply to every milestone (from Andre's working rules):
+
+- Build only what the milestone needs. Later sections of ARCHITECTURE.md and
+  DESIGN.md describe the destination, not a license to build ahead.
+- `unsafe` only in the allow-listed crates, each block with a `// SAFETY:`
+  comment. Unsafe counts are recorded per milestone.
+- Any non-Rust component (including firmware run inside the VM) is recorded in
+  `docs/NON_RUST.md`; any *new* one needs Andre's approval first.
+- No background service is added without Andre's approval.
+- Any departure from the approved architecture is raised before it's made.
+
+Size labels (S/M/L/XL) are relative effort, not dates.
+
+---
+
+## Test infrastructure (built in M1, extended as needed)
+
+- **`cargo xtask`**, a Rust host tool in the workspace, run the same way on the
+  Windows dev machine and in CI (`cargo xtask build`, `cargo xtask test`), which:
+  - builds the disk image (ESP with `BOOTX64.EFI`, kernel, boot image);
+  - launches QEMU (`q35`, OVMF, serial on stdio, `isa-debug-exit` device,
+    QMP socket) with a fixed, versioned command line kept in the repo, using
+    WHPX acceleration on Windows and KVM on Linux CI;
+  - asserts on serial output (ordered boot markers, structured test results);
+  - takes screenshots through QMP `screendump` and compares regions against
+    golden images (from M1);
+  - injects keyboard and mouse input through QMP `input-send-event` (from M6);
+  - enforces timeouts and reads the exit code from `isa-debug-exit`.
+- **CI** (GitHub Actions) runs `cargo xtask test` on every push, on a Windows
+  runner and on a Linux runner with KVM. Timing targets are enforced only on
+  the KVM runner; elsewhere they are reported, not enforced.
+- **Footprint report:** from M2 on, the harness records RAM, wake-ups, boot
+  time and `keel` size on every run and writes them to the CI summary.
+
+---
+
+## Phase 1: QEMU
+
+### M0: Foundation documents (S)
+**Scope:** ARCHITECTURE.md, DESIGN.md, ROADMAP.md.
+**Exit criterion:** Andre approves the three documents (with any changes he
+asks for applied).
+
+### M1: First boot and first process (M)
+**Scope (as specified by Andre):**
+- Cargo workspace: `boot/` (UEFI bootloader, `x86_64-unknown-uefi`),
+  `kernel/keel` (unsafe core) and `kernel/kernel` (safe), `user/rt`, `user/init`,
+  `tools/vros-test`. Custom user target spec `x86_64-unknown-vros.json`.
+- Bootloader loads the kernel and boot image from the ESP, sets a GOP mode,
+  passes `BootInfo`, exits boot services.
+- Kernel: GDT/TSS/IDT, exception handlers, paging (own page tables, higher-half
+  kernel, NX/SMEP/SMAP), frame allocator, kernel heap, LAPIC timer (periodic in
+  M1; tickless comes in M2), framebuffer text console and serial log.
+- One native user process, `init` (`no_std` + `vros-rt`), in its own address
+  space at ring 3, using a minimal syscall set (`log_write`, `clock_get`, a
+  temporary `process_list`), which prints the process table to the screen.
+- Reproducible build without Nix: pinned nightly in `rust-toolchain.toml`,
+  `Cargo.lock` with `--locked`, and `cargo xtask build` writing the GPT/FAT32
+  image itself with fixed timestamps. `docs/DEV_SETUP.md` lists the Windows
+  setup (rustup, QEMU for Windows, WHPX enabled). `docs/PROGRESS.md` and `docs/NON_RUST.md` created; NON_RUST.md's
+  first entry is OVMF (UEFI firmware running inside the VM). QEMU's network
+  option ROMs are disabled so no other firmware is loaded.
+- CI workflow running `cargo xtask test` on Windows and Linux runners.
+
+**Exit criterion:** `cargo xtask test` (on the Windows dev machine and in CI) boots the image in
+QEMU and passes when, within 30 s:
+1. Serial shows the boot markers in order: `boot: loaded`, `kernel: paging on`,
+   `kernel: idt on`, `kernel: timer on`, `kernel: init spawned`.
+2. `init` reports running at CPL 3 and prints a process table on serial whose
+   rows include `1  init  running`.
+3. `init` reads the clock twice 100 ms apart and the difference is between
+   90 and 150 ms (proves the timer drives time).
+4. A QMP screenshot of the framebuffer region holding the process table header
+   matches its golden image exactly.
+5. `init` exits through `isa-debug-exit` with the success code.
+
+Two clean builds of the same commit, one on the Windows CI runner and one on
+the Linux CI runner, produce a bit-identical disk image.
+
+### M2: Kernel core (L)
+**Scope:** objects, handles and rights; processes and threads; SMP bring-up;
+per-CPU scheduler (Fair class) and tickless timers with slack; memory objects,
+`vm_map`, commit accounting; channels with `channel_call` and donation; events,
+wait sets, futex; accounts with limits (CPU quota, weight, affinity, memory
+commit); provenance records; `object_inspect`; recent-denials ring.
+**Exit criterion:** in-QEMU kernel and user test suites pass on 1 and on
+4 vCPUs, including:
+- a capability test: a process cannot use a handle it was not given, or a right
+  it was not granted (each denied call shows up in the denials ring);
+- a quota test: a spinner in an account limited to 20% CPU measures 19–21%
+  over 10 s;
+- a commit test: an account with a 64 MiB limit gets `OutOfMemory` at the
+  allocation that crosses it, and nothing else is affected;
+- the IPC round-trip benchmark is recorded (target ≤ 2 µs on KVM);
+- with only `init` idle, whole-system wake-ups ≤ 5/s over 60 s (KVM).
+
+### M3: Rust std on VROS (M)
+**Scope:** `vros-rt` completed; patched std for `x86_64-unknown-vros` built
+from the pinned nightly's `rust-src` via `cargo xtask sysroot`; `std::os::vros`; boot-image
+read-only filesystem served by a minimal `fs` so `std::fs` works on it.
+**Exit criterion:** the unmodified test suites of `regex`, `serde_json`,
+`hashbrown` and `crossbeam-channel` build for `x86_64-unknown-vros` and pass in
+QEMU. A std program using 64 threads, `mpsc`, `Instant` and `std::fs` reads
+passes on 4 vCPUs.
+
+### M4: Supervisor, device manager, first drivers (L)
+**Scope:** `supervisor` with the manifest (start, dependency order, restart
+policy, per-service log rings); `devmgr` with PCIe/ECAM enumeration, MSI-X,
+IOMMU domains (QEMU `intel-iommu` on from here); drivers `blk-virtio`,
+`input-virtio`, `input-ps2`; restart on crash.
+**Exit criterion:**
+- a block test reads 256 MiB through `blk-virtio` and the checksum matches the
+  image prepared by the harness;
+- killing `blk-virtio` in the middle of that read: `devmgr` restarts it within
+  500 ms, the client reconnects, and the checksum still matches;
+- a deliberately misbehaving test driver that programs DMA outside its domain
+  is blocked by the IOMMU, the fault is logged with the driver's pid, and the
+  system keeps running;
+- the process table at boot contains exactly the manifest's entries and the
+  drivers for present devices, nothing else.
+
+### M5: Display and compositor v0 (L)
+**Scope:** `display` service with the virtio-gpu 2D driver in-process;
+the Reserved scheduling class (EDF reservations, granted to `display`);
+single output; CPU compositor with damage tracking; frame-time and present
+instrumentation; `vros-tokens` with the default theme; text rendering
+(`rustybuzz` + rasterizer) and the font pipeline; a minimal `shell` drawing the
+rail and an empty Command surface; `platform-host` backend so `shell` also runs
+in a window on Andre's machine.
+**Exit criterion:**
+- golden-image screenshots of the shell match at scale 1.0 and 1.5;
+- a 60 s animation test at 1920×1080@60 records p99 compositor frame time
+  ≤ 4 ms and 0 missed presents (KVM);
+- the dependency-tree check passes: no host-only crate in any image crate.
+
+### M6: Input and interaction model (L)
+**Scope:** `input` service (keymaps, repeat, pointer), `Intent` minting; tasks
+with the 12-column grid, focus and moves; Command surface with search over
+apps and tasks; switcher; terminal (`term`) with a basic command shell.
+**Exit criterion:** a QMP-scripted scenario passes: `Super+Space`, type `term`,
+`Enter` → a terminal appears in the current task; type `ps`, `Enter` → output
+lists `term`; the terminal's provenance shows `Cause::UserIntent`; `Super+N`
+creates a task and `Super+Shift+2` moves the window there; golden screenshots
+match at each step. Key-to-glyph latency ≤ 1 frame + 2 ms (KVM).
+
+### M7: Transparency tools (L)
+**Scope:** `monitor`, Lens (peek and latched), the Background scheduling class, log drawer, stop/pause/limit/pin
+from the UI, `why` in Command, charge tokens and billing in services, manifest
+view with on/off per service, the `vros` CLI sharing the command grammar.
+**Exit criterion:** scripted scenario: start a CPU hog in a task; via the Lens
+(`Super+I`, hint letter, `m`) limit it to 10% → measured 9–11% over 10 s; the
+log drawer shows its output with one keystroke; stopping the task ends every
+process it started; each UI action logged its command form, and running those
+commands through the `vros` CLI on a fresh boot reproduces the same state.
+
+### M8: Persistent storage (L)
+**Scope:** native root filesystem on `blk-virtio` (its on-disk design is written
+up and approved at the start of this milestone, since it's a new design);
+FAT32 read/write for removable media; writable home directory.
+**Exit criterion:** a filesystem stress test (parallel create/write/rename/
+delete, 1 GiB total) passes; a crash test kills QEMU at 50 random points during
+writes, and after each reboot the filesystem mounts clean and every file that
+was synced before the kill is intact.
+
+### M9: Networking (M)
+**Scope:** `net-virtio` driver; `net` service with `smoltcp`, DHCP and DNS;
+`std::net`; network capability for apps; per-client billing; network panel.
+**Exit criterion:** in QEMU user networking: DHCP lease obtained; DNS resolves
+a name served by the harness; HTTP GET of a 64 MiB file from a host-side server
+matches its checksum at ≥ 200 Mbit/s (KVM); bytes billed to the client process
+match the bytes transferred within 1%; an app without the network capability
+gets a denial that appears in its denials ring.
+
+### M10: Audio (M)
+**Scope:** `audio-hda` driver (QEMU `intel-hda` + `hda-duplex`); `audio`
+service with a Reserved scheduling reservation, mixer and per-stream volume;
+audio panel.
+**Exit criterion:** a 1 kHz tone played for 10 minutes to QEMU's `wav`
+audiodev: host-side analysis finds 1 kHz ± 1 Hz with no gaps, 0 under-runs are
+counted with a 10 ms period, and a scripted volume change appears in the
+captured amplitude.
+
+### M11: USB (L)
+**Scope:** `usb-xhci` driver, hub support, HID keyboard and mouse/tablet, mass
+storage (bulk-only), hot-plug.
+**Exit criterion:** with `qemu-xhci`, `usb-kbd` and `usb-tablet`, the M6
+scenario passes using USB input only; a FAT32 `usb-storage` image hot-plugged
+with QMP `device_add` appears in Command under `/`, a file copied from it
+matches its checksum, and `device_del` during idle is handled without errors.
+
+### M12: Displays complete (M)
+**Scope:** multiple outputs (virtio-gpu `max_outputs=2`), mode and refresh
+selection, per-output fractional scaling, output hot-plug, display panel with
+per-output frame-time histogram.
+**Exit criterion:** with two outputs (1920×1080@60 at scale 1.0 and
+2560×1440@60 at scale 1.5): golden screenshots match per output; the 60 s
+animation test meets the frame targets on both outputs at once; changing the
+second output's scale to 1.25 through the display panel, using scripted input,
+re-lays out within one frame and matches its golden image.
+
+### M13: Complete desktop in QEMU, release 0.1 (L)
+**Scope:** settings, theming (`vros theme check`, installing an external theme),
+all bundled tools polished to the DESIGN.md spec, footprint work.
+**Exit criterion:**
+- the full acceptance suite (every earlier scenario) passes in one run;
+- every ARCHITECTURE.md §12 metric meets its **target** (not just its ceiling)
+  on KVM;
+- a theme generated outside VROS (palette + wallpaper + glyphs) installs, passes
+  `vros theme check`, and every bundled tool renders with it (golden images);
+- an 8-hour scripted soak run: no process crashes, RAM growth < 1% after the
+  first hour.
+
+---
+
+## Phase 2: Real hardware
+
+These depend on the **reference machine** (open decision in ARCHITECTURE.md
+§15). Each milestone reuses the QEMU tests where possible; the harness gets a
+hardware runner that boots over USB or network and collects logs over serial
+or the network.
+
+### H1: Boots on the reference machine (M)
+**Scope:** real UEFI quirks, ACPI tables, APIC routing, TSC calibration, IOMMU
+(VT-d or AMD-Vi), logging path off the machine.
+**Exit criterion:** 10 of 10 cold boots reach the M1 process table, with the
+serial/network log captured by the harness.
+
+### H2: Storage and input on hardware (L)
+**Scope:** NVMe (or AHCI), the machine's xHCI with real USB keyboard and mouse,
+USB storage.
+**Exit criterion:** the M4 block, M8 crash and M11 USB tests pass on hardware.
+
+### H3: Network and audio on hardware (L)
+**Scope:** the reference machine's NIC and HDA codec.
+**Exit criterion:** the M9 and M10 tests pass on hardware (audio captured with a
+loopback cable or a USB capture device read by the harness).
+
+### H4: Desktop on the firmware framebuffer (M)
+**Scope:** full desktop on the UEFI GOP framebuffer (one fixed mode).
+**Exit criterion:** the M13 acceptance suite passes on hardware, except tests
+that need mode, refresh or multi-output changes; boot and footprint targets
+measured and recorded.
+
+### H5: Native display driver (XL)
+**Scope:** modesetting for one GPU family (chosen with the reference machine):
+modes, refresh rates, multiple monitors, vblank-synchronized page flips.
+Any firmware it needs (e.g. display microcontroller firmware) is proposed to
+Andre and recorded in NON_RUST.md before use.
+**Exit criterion:** the M12 tests pass on hardware with real monitors; flip
+timestamps from the display engine show 0 flips outside vertical blank over a
+10-minute animation (tear-free), and present intervals have p99 jitter < 1 ms.
+
+### H6: Power and platform (M)
+**Scope:** user-space AML interpreter service, power button, clean shutdown and
+reboot; battery and lid on laptops if the reference machine is one. Suspend is
+a separate, later decision.
+**Exit criterion:** 10 of 10 clean shutdowns via the power button, with
+filesystems marked clean on next boot.
+
+---
+
+## After H6
+
+Candidates for later, each needing its own proposal: suspend/resume, Wi-Fi
+(requires vendor firmware, a NON_RUST.md decision), GPU rendering acceleration,
+input methods for non-Latin scripts, multi-user, TLS-capable apps with a
+pure-Rust crypto provider.
