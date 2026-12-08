@@ -19,9 +19,19 @@ and Linux are recorded below once the first CI run completes.
 | 3. 1 s of kernel time measured as 0.8–1.6 s of host time; timer at 100 Hz ± 25% | PASS: 1.002 s; 100 ticks in 1005 ms |
 | 4. Framebuffer region with the process table matches the golden image exactly | PASS (`tests/golden/process-table.png`, checked by eye before committing) |
 | 5. QEMU exits through `isa-debug-exit` with the success status (33) | PASS |
-| Within 30 s | PASS: 3.6 s for the whole QEMU run |
-| Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `5951eb8c…7a690` both times |
-| Same image from the Windows and Linux CI jobs | pending first CI run |
+| Within 30 s | PASS: 3.6–5.5 s for the whole QEMU run |
+| Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `8a5eaafa…ab40` both times |
+| Same image from the Windows and Linux CI jobs | FAIL in CI run 1 (Windows image differs); per-file hashes now printed to find which piece differs |
+
+### CI history
+
+- **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
+  left user code with SS = 0x18 (RPL 0) because STAR's base had RPL 0; the
+  first timer interrupt from user mode then faulted on `iretq`
+  (`#GP(0x18)`). TCG forces RPL 3 like Intel CPUs, so local runs passed.
+  Fixed by putting RPL 3 in STAR. Windows/TCG produced no serial output at
+  all within 90 s; the harness now uses a TCP serial socket instead of
+  stdio pipes and records the QEMU command line and stderr.
 
 What runs, concretely:
 

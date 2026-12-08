@@ -95,7 +95,12 @@ pub(crate) fn init() {
     let per_cpu = PER_CPU.get();
     // SAFETY: single-threaded setup; nothing reads the per-CPU area yet.
     unsafe { (*per_cpu).kernel_rsp = crate::gdt::trap_stack_top() };
-    let star = (u64::from(selector::KERNEL_DATA) << 48) | (u64::from(selector::KERNEL_CODE) << 32);
+    // `sysret` loads CS = STAR[63:48] + 16 and SS = STAR[63:48] + 8. Intel CPUs
+    // force RPL 3 on both; AMD CPUs take SS's RPL from STAR as written, so the
+    // base must carry RPL 3 or user code runs with SS = 0x18 and the next
+    // `iretq` back to user mode faults (#GP(0x18), seen under KVM on AMD).
+    let sysret_base = u64::from(selector::KERNEL_DATA) | 3;
+    let star = (sysret_base << 48) | (u64::from(selector::KERNEL_CODE) << 32);
     // SAFETY: STAR holds the selectors `syscall`/`sysret` load; the GDT layout
     // matches (kernel code, kernel data, user data, user code).
     unsafe { wrmsr(IA32_STAR, star) };

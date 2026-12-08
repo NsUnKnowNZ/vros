@@ -74,11 +74,50 @@ pub fn run(bless: bool) -> Result<()> {
             .unwrap_or(30),
     );
     let port = free_port();
+    let serial_port = free_port();
     let start = Instant::now();
-    let mut child = qemu::spawn(&image.path, &qemu::Mode::Test { port })?;
-    let mut stdout = child.stdout.take().ok_or("no QEMU stdout")?;
-    let mut stdin = child.stdin.take().ok_or("no QEMU stdin")?;
+    let (mut child, command) = qemu::spawn(
+        &image.path,
+        &qemu::Mode::Test {
+            qmp: port,
+            serial: serial_port,
+        },
+    )?;
     let mut stderr = child.stderr.take().ok_or("no QEMU stderr")?;
+    let (err_tx, err_rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        let _ = err_tx.send(text);
+    });
+    let qemu_stderr =
+        |rx: &mpsc::Receiver<String>| rx.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+
+    // QEMU holds the machine until the serial socket is connected.
+    let mut serial = None;
+    while serial.is_none() && start.elapsed() < Duration::from_secs(30) {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "QEMU exited before the machine started ({status})\ncommand: {command}\n{}",
+                qemu_stderr(&err_rx)
+            ));
+        }
+        match std::net::TcpStream::connect(("127.0.0.1", serial_port)) {
+            Ok(stream) => serial = Some(stream),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    let Some(mut stdin) = serial else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!(
+            "could not connect to QEMU's serial port\ncommand: {command}\n{}",
+            qemu_stderr(&err_rx)
+        ));
+    };
+    let mut stdout = stdin
+        .try_clone()
+        .map_err(|e| format!("serial socket: {e}"))?;
 
     // Timestamped serial lines.
     let (tx, rx) = mpsc::channel::<(Instant, String)>();
@@ -154,8 +193,7 @@ pub fn run(bless: bool) -> Result<()> {
     while let Ok(entry) = rx.try_recv() {
         lines.push(entry);
     }
-    let mut qemu_errors = String::new();
-    let _ = stderr.read_to_string(&mut qemu_errors);
+    let qemu_errors = qemu_stderr(&err_rx);
 
     let text: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
     let find = |needle: &str| text.iter().position(|l| l.contains(needle));
@@ -302,7 +340,7 @@ pub fn run(bless: bool) -> Result<()> {
         "TCG (no hardware acceleration)"
     };
     let mut report = format!(
-        "VROS Milestone 1 exit test ({accel})\nimage sha256 {}\n\n",
+        "VROS Milestone 1 exit test ({accel})\nimage sha256 {}\nqemu: {command}\n\n",
         image.sha256
     );
     for c in &checks {

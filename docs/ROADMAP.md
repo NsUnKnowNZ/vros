@@ -28,7 +28,7 @@ Size labels (S/M/L/XL) are relative effort, not dates.
 - **`cargo xtask`**, a Rust host tool in the workspace, run the same way on the
   Windows dev machine and in CI (`cargo xtask build`, `cargo xtask test`), which:
   - builds the disk image (ESP with `BOOTX64.EFI`, kernel, boot image);
-  - launches QEMU (`q35`, OVMF, serial on stdio, `isa-debug-exit` device,
+  - launches QEMU (`q35`, OVMF, serial on a local TCP socket, `isa-debug-exit` device,
     QMP socket) with a fixed, versioned command line kept in the repo, using
     WHPX acceleration on Windows and KVM on Linux CI;
   - asserts on serial output (ordered boot markers, structured test results);

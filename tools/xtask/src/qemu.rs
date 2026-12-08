@@ -102,12 +102,15 @@ pub fn accelerated() -> bool {
 pub enum Mode {
     /// A window, for people.
     Interactive,
-    /// Headless, serial on stdio, QMP on `port`, debug-exit device present.
-    Test { port: u16 },
+    /// Headless, debug-exit device present, QMP on `qmp`, and serial on a TCP
+    /// server at `serial` that QEMU waits on before starting the machine (more
+    /// dependable than stdio pipes on Windows, and nothing is lost before the
+    /// harness connects).
+    Test { qmp: u16, serial: u16 },
 }
 
-/// Starts QEMU on `image`.
-pub fn spawn(image: &Path, mode: &Mode) -> Result<Child> {
+/// Starts QEMU on `image`; also returns the command line, for reports.
+pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
     let (code, vars) = firmware()?;
     let mut cmd = Command::new(qemu_binary());
     cmd.args([
@@ -142,12 +145,14 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<Child> {
         "format=raw,file={},if=ide,snapshot=on",
         image.display()
     ));
-    cmd.args(["-serial", "stdio"]);
     match mode {
         Mode::Interactive => {
+            cmd.args(["-serial", "stdio"]);
             cmd.stdin(Stdio::inherit()).stdout(Stdio::inherit());
         }
-        Mode::Test { port } => {
+        Mode::Test { qmp, serial } => {
+            cmd.arg("-serial")
+                .arg(format!("tcp:127.0.0.1:{serial},server=on,wait=on"));
             cmd.args([
                 "-display",
                 "none",
@@ -155,19 +160,26 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<Child> {
                 "isa-debug-exit,iobase=0xf4,iosize=0x04",
             ]);
             cmd.arg("-qmp")
-                .arg(format!("tcp:127.0.0.1:{port},server=on,wait=off"));
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::piped())
+                .arg(format!("tcp:127.0.0.1:{qmp},server=on,wait=off"));
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
                 .stderr(Stdio::piped());
         }
     }
-    cmd.spawn()
-        .map_err(|e| format!("cannot start QEMU ({}): {e}", qemu_binary().display()))
+    let line = std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot start QEMU ({}): {e}", qemu_binary().display()))?;
+    Ok((child, line))
 }
 
 /// Boots `image` in a QEMU window and waits for it to close.
 pub fn run_interactive(image: &Path) -> Result<()> {
-    let mut child = spawn(image, &Mode::Interactive)?;
+    let (mut child, _) = spawn(image, &Mode::Interactive)?;
     child.wait().map_err(|e| format!("waiting for QEMU: {e}"))?;
     Ok(())
 }

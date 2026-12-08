@@ -11,23 +11,23 @@ pub struct Image {
     pub path: PathBuf,
     /// SHA-256 of its bytes, hex.
     pub sha256: String,
-    /// Sizes of the pieces, for the summary.
-    pub sizes: [(&'static str, usize); 3],
+    /// Name, size and SHA-256 of each piece, for the summary.
+    pub pieces: [(&'static str, usize, String); 3],
 }
 
 impl Image {
     /// One-paragraph description.
     pub fn summary(&self) -> String {
         let pieces: Vec<String> = self
-            .sizes
+            .pieces
             .iter()
-            .map(|(n, s)| format!("{n} {} KiB", s.div_ceil(1024)))
+            .map(|(n, s, h)| format!("\n  {n:<10} {:>4} KiB  sha256 {h}", s.div_ceil(1024)))
             .collect();
         format!(
-            "{}\n  sha256 {}\n  {}",
+            "{}\n  sha256 {}{}",
             self.path.display(),
             self.sha256,
-            pieces.join(", ")
+            pieces.concat()
         )
     }
 }
@@ -36,13 +36,32 @@ impl Image {
 fn reproducible_flags() -> Vec<String> {
     let mut flags = vec!["-Zlocation-detail=none".to_string()];
     flags.push(format!("--remap-path-prefix={}=/vros", root().display()));
-    if let Some(home) = std::env::var_os("CARGO_HOME") {
-        flags.push(format!(
-            "--remap-path-prefix={}=/cargo",
-            Path::new(&home).display()
-        ));
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".cargo")));
+    if let Some(home) = cargo_home {
+        flags.push(format!("--remap-path-prefix={}=/cargo", home.display()));
+    }
+    if let Some(sysroot) = sysroot() {
+        flags.push(format!("--remap-path-prefix={sysroot}=/rust"));
     }
     flags
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+/// The toolchain's sysroot (holds the `core` sources that `init` is built from).
+fn sysroot() -> Option<String> {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let out = Command::new(rustc)
+        .current_dir(root())
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    let path = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (out.status.success() && !path.is_empty()).then_some(path)
 }
 
 fn cargo(
@@ -124,10 +143,10 @@ pub fn image(test: bool, target_dir: Option<&Path>) -> Result<Image> {
     if test {
         config.push_str("test_exit = true\n");
     }
-    let sizes = [
-        ("bootloader", boot.len()),
-        ("kernel", kernel.len()),
-        ("init", init.len()),
+    let pieces = [
+        ("bootloader", boot.len(), hex_sha256(&boot)),
+        ("kernel", kernel.len(), hex_sha256(&kernel)),
+        ("init", init.len(), hex_sha256(&init)),
     ];
     let files = [
         ("EFI/BOOT/BOOTX64.EFI", boot),
@@ -142,18 +161,22 @@ pub fn image(test: bool, target_dir: Option<&Path>) -> Result<Image> {
     let name = if test { "vros-test.img" } else { "vros.img" };
     let path = out_dir.join(name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    let sha256: String = Sha256::digest(&disk)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let sha256 = hex_sha256(&disk);
     let sha_path = out_dir.join(format!("{name}.sha256"));
     std::fs::write(&sha_path, format!("{sha256}  {name}\n"))
         .map_err(|e| format!("cannot write {}: {e}", sha_path.display()))?;
     Ok(Image {
         path,
         sha256,
-        sizes,
+        pieces,
     })
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Builds the test image twice from empty target directories and compares.
