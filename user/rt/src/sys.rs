@@ -597,6 +597,17 @@ pub fn channel_call(
     message_call(nr::CHANNEL_CALL, channel, &mut args, deadline)
 }
 
+/// Fills `buf` with cryptographically secure random bytes from the kernel.
+pub fn random_get(buf: &mut [u8]) -> Result<(), Error> {
+    for chunk in buf.chunks_mut(vros_abi::RANDOM_MAX) {
+        call(
+            nr::RANDOM_GET,
+            [chunk.as_mut_ptr() as usize, chunk.len(), 0, 0, 0],
+        )?;
+    }
+    Ok(())
+}
+
 /// Sleeps while the `u32` at `word` equals `expected` (deadline 0 = none).
 pub fn futex_wait(
     word: &core::sync::atomic::AtomicU32,

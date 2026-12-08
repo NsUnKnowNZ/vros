@@ -9,6 +9,7 @@ members = [
     "shared/elf",
     "shared/acpi",
     "shared/blake3",
+    "shared/chacha20",
     "user/rt",
     "user/init",
     "user/suite",

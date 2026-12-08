@@ -11,6 +11,7 @@ extern crate alloc;
 mod arch;
 pub mod clock;
 pub mod cpu;
+pub mod entropy;
 pub mod framebuffer;
 pub mod frames;
 mod gdt;

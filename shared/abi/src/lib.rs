@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// System call numbers.
 pub mod nr {
@@ -29,6 +29,9 @@ pub mod nr {
     // with `topic::PROCESSES` replaced it.
     /// `process_exit(code) -> !`: end the calling process.
     pub const PROCESS_EXIT: usize = 3;
+    /// `random_get(buf, len) -> len`: fill `buf` with cryptographically
+    /// secure random bytes (at most [`RANDOM_MAX`](super::RANDOM_MAX) per call).
+    pub const RANDOM_GET: usize = 4;
 
     /// `handle_close(h)`.
     pub const HANDLE_CLOSE: usize = 10;
@@ -853,6 +856,9 @@ impl SpawnArgs {
         a
     }
 }
+
+/// Most bytes one `random_get` call fills.
+pub const RANDOM_MAX: usize = 65536;
 
 /// Largest message: bytes.
 pub const MESSAGE_BYTES_MAX: usize = 65536;

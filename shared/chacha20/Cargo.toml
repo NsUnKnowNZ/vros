@@ -1,0 +1,10 @@
+[package]
+name = "vros-chacha20"
+description = "ChaCha20 (RFC 8439) in safe Rust, and a fast-key-erasure random generator built on it, for the kernel's random_get."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

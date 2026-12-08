@@ -22,6 +22,7 @@ mod log;
 mod memory;
 mod object;
 mod process;
+mod random;
 mod sched;
 mod smp;
 mod syscalls;
@@ -113,6 +114,22 @@ fn main(boot_info: u64) -> ! {
         ktest::run();
     }
 
+    let (rdseed, rdrand) = vros_keel::entropy::sources();
+    match random::init() {
+        random::Source::Hardware => kprintln!(
+            "kernel: random: seeded from {}",
+            if rdseed {
+                "RDSEED"
+            } else if rdrand {
+                "RDRAND"
+            } else {
+                "?"
+            }
+        ),
+        random::Source::TimingOnly => {
+            kprintln!("kernel: random: WARNING: no RDSEED/RDRAND, seeded from timing only")
+        }
+    }
     syscalls::install();
     let (init, thread) = match process::load_init(info, &root) {
         Ok(loaded) => loaded,

@@ -17,6 +17,7 @@ vros_rt::entry!(main);
 
 mod ipc;
 mod procs;
+mod random;
 
 type Outcome = Result<(), &'static str>;
 
@@ -90,6 +91,7 @@ const TESTS: &[Test] = &[
     ("ipc::recv_deadline_and_size", ipc::recv_deadline_and_size),
     ("ipc::call_billing_and_round_trip", ipc::call_and_benchmark),
     ("futex::wait_and_wake", ipc::futex_wait_wake),
+    ("random::random_bytes", random::random_bytes),
     // Last: every call refused above must be in the denials ring.
     ("caps::every_denial_recorded", denials_recorded),
 ];

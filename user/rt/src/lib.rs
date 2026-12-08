@@ -8,9 +8,9 @@
 pub use vros_abi::nr;
 pub use vros_abi::{
     AccountLimits, AccountStats, Denial, Error, MESSAGE_BYTES_MAX, MESSAGE_HANDLES_MAX,
-    MessageArgs, ProcessRecord, ProvenanceRecord, REASON_MAX, SPAWN_HANDLES_MAX, SpawnArgs,
-    SystemStats, WaitResult, cause, init_arg, object_type, perm, rights, signal, startup, state,
-    topic,
+    MessageArgs, ProcessRecord, ProvenanceRecord, RANDOM_MAX, REASON_MAX, SPAWN_HANDLES_MAX,
+    SpawnArgs, SystemStats, WaitResult, cause, init_arg, object_type, perm, rights, signal,
+    startup, state, topic,
 };
 
 pub mod sys;
@@ -46,6 +46,12 @@ fn syscall2(number: usize, a0: usize, a1: usize) -> usize {
 
 fn call(number: usize, args: [usize; 5]) -> Result<usize, Error> {
     Error::decode(syscall(number, args))
+}
+
+/// Makes system call `number` with raw arguments. Safe, because the kernel
+/// checks every argument; meant for tests of exactly those checks.
+pub fn raw_call(number: usize, args: [usize; 5]) -> Result<usize, Error> {
+    call(number, args)
 }
 
 /// Writes UTF-8 text to the kernel log and console.

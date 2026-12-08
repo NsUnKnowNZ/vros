@@ -352,6 +352,10 @@ name = "vros-bootinfo"
 version = "0.1.0"
 
 [[package]]
+name = "vros-chacha20"
+version = "0.1.0"
+
+[[package]]
 name = "vros-elf"
 version = "0.1.0"
 
@@ -371,6 +375,7 @@ dependencies = [
  "vros-acpi",
  "vros-blake3",
  "vros-bootinfo",
+ "vros-chacha20",
  "vros-elf",
  "vros-keel",
 ]

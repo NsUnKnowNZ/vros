@@ -150,6 +150,7 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::LOG_WRITE => log_write(&cx, a0, a1),
         nr::CLOCK_GET => Ok(clock::now_ns() as usize),
         nr::PROCESS_EXIT => process_exit(cx, a0 as i64),
+        nr::RANDOM_GET => random_get(&cx, a0, a1),
         nr::PROCESS_SPAWN => process_spawn(&cx, a0, a1),
         nr::PROCESS_KILL => {
             cx.process(a0, rights::MANAGE)?.kill(a1 as i64);
@@ -227,6 +228,24 @@ fn log_write(cx: &Cx, ptr: u64, len: u64) -> Result<usize, Error> {
     cx.process.vm().read(ptr, &mut buf[..len])?;
     let text = core::str::from_utf8(&buf[..len]).map_err(|_| Error::NotUtf8)?;
     log::write(Source::User, format_args!("{text}"));
+    Ok(len)
+}
+
+fn random_get(cx: &Cx, ptr: u64, len: u64) -> Result<usize, Error> {
+    let len = usize::try_from(len)
+        .ok()
+        .filter(|&l| l <= vros_abi::RANDOM_MAX)
+        .ok_or(Error::InvalidArgument)?;
+    let mut buf = [0u8; crate::random::CHUNK];
+    let mut done = 0;
+    while done < len {
+        let n = (len - done).min(buf.len());
+        crate::random::fill(&mut buf[..n]);
+        cx.process
+            .vm()
+            .write(ptr.wrapping_add(done as u64), &buf[..n])?;
+        done += n;
+    }
     Ok(len)
 }
 

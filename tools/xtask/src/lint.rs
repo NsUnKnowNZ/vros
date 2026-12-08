@@ -149,6 +149,7 @@ fn clippy() -> Result<()> {
                 "vros-elf",
                 "vros-acpi",
                 "vros-blake3",
+                "vros-chacha20",
             ],
             "",
             &[],
@@ -180,7 +181,15 @@ fn host_tests() -> Result<()> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let status = Command::new(cargo)
         .current_dir(root())
-        .args(["test", "--release", "--locked", "-p", "vros-blake3"])
+        .args([
+            "test",
+            "--release",
+            "--locked",
+            "-p",
+            "vros-blake3",
+            "-p",
+            "vros-chacha20",
+        ])
         .status()
         .map_err(|e| format!("cannot run cargo test: {e}"))?;
     if !status.success() {
