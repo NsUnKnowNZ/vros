@@ -383,10 +383,14 @@ fn pick(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
 /// latest acceptable expiry of the earliest-expiring sleeping timer.
 fn program_timer(c: &mut Cpu, now: u64) {
     let mut next = u64::MAX;
+    // Once a switch is due, the running thread's slice and quota need no
+    // timer: the switch happens at the next preemption point. (Re-arming for
+    // a time already past would interrupt a busy kernel thread endlessly; in
+    // TSC-deadline mode that is an interrupt storm.)
     let current_account = c
         .current
         .as_ref()
-        .filter(|t| !t.idle)
+        .filter(|t| !t.idle && !c.need_resched)
         .map(|t| t.account.clone());
     if !c.queue.is_empty() && current_account.is_some() {
         next = next.min(c.slice_end);
