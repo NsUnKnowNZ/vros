@@ -194,10 +194,12 @@ pub fn call_and_benchmark(_: &mut Ctx) -> Outcome {
         ok_or(call(&mut buf, b"ping1234"), "call failed")?;
     }
     let irq_before = ok_or(sys::system_stats(startup::ACCOUNT), "system stats")?.interrupts;
+    vros_rt::syscall2(250, 0, 0);
     let start = clock_ns();
     for _ in 0..ROUND_TRIPS {
         ok_or(call(&mut buf, b"ping1234"), "call failed")?;
     }
+    vros_rt::syscall2(250, 1, ROUND_TRIPS as usize);
     let ns = (clock_ns() - start) / ROUND_TRIPS;
     let irqs = ok_or(sys::system_stats(startup::ACCOUNT), "system stats")?.interrupts - irq_before;
     println!(

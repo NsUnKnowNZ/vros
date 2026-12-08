@@ -39,7 +39,7 @@ fn syscall(number: usize, args: [usize; 5]) -> usize {
     ret
 }
 
-fn syscall2(number: usize, a0: usize, a1: usize) -> usize {
+pub fn syscall2(number: usize, a0: usize, a1: usize) -> usize {
     syscall(number, [a0, a1, 0, 0, 0])
 }
 

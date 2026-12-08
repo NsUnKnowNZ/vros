@@ -223,6 +223,7 @@ impl Endpoint {
 
     /// Takes the first message if it fits `max_bytes` and `max_handles`.
     fn try_recv(&self, max_bytes: usize, max_handles: usize) -> Result<Option<Message>, RecvError> {
+        let _p = crate::prof::span(7);
         let (msg, now_empty) = {
             let mut inbox = self.me().inbox.lock();
             let Some(first) = inbox.messages.front() else {
@@ -272,6 +273,7 @@ impl Endpoint {
 
     /// Sends `msg` as a call and waits for its reply.
     pub fn call(&self, mut msg: Message, deadline: Option<u64>) -> Result<Message, Error> {
+        let pre = crate::prof::span(13);
         let id = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
         msg.call_id = id;
         let me = sched::current();
@@ -280,7 +282,11 @@ impl Endpoint {
             thread: me.clone(),
             reply: None,
         });
-        if let Err(e) = self.send(msg, true) {
+        drop(pre);
+        let send = crate::prof::span(5);
+        let sent = self.send(msg, true);
+        drop(send);
+        if let Err(e) = sent {
             self.forget(id);
             return Err(e);
         }
@@ -306,6 +312,7 @@ impl Endpoint {
                 });
             }
             let timed_out = sched::block_until(deadline, sched::ns_to_tsc(sched::DEFAULT_SLACK_NS));
+            let _after = crate::prof::span(14);
             if timed_out {
                 // A reply may have arrived just in time.
                 let mut inbox = self.me().inbox.lock();
