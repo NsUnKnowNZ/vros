@@ -198,6 +198,18 @@ same BLAKE3 as the harness; `blk-virtio` killed mid-read back in 13 / 16 ms
 logged; process table exactly as above; `devmgr` kill and reconnect 111 /
 109 ms (the 100 ms function level reset included).
 
+CI on Windows (TCG, QEMU 11.1 from MSYS2; commit `72af28c`), every M4 check
+PASS on 1 and 4 vCPUs: 256 MiB in 7.6 / 6.8 s, restart 14 / 32 ms, same hash;
+stray DMA blocked and logged (pid 14 / 17). The first Windows runs failed
+that check: the test driver gave virtio-rng a 16-entry queue where the
+device offers 8. QEMU 8.2 accepted it; QEMU 11 marks the device broken, so
+no DMA was attempted. `vros-virtio` now refuses a queue larger than the
+device's maximum. In the M3 job on Windows, crossbeam-channel tests with
+timing asserts (a 500 ms timer within 50 ms; spinning threads meeting
+in time) failed now and then under TCG; `runner` now runs a failed crate
+test binary a second time, and the harness accepts a pass on the retry
+only without hardware acceleration (on KVM a retry still fails the run).
+
 Observation: the M2 IPC round trip on CI's KVM hosts has ranged from 2.5 to
 4.7 µs across the M4 runs (main itself measured 3.6 µs), with no kernel IPC
 change in between, so it follows the CI host. It stays under the 5 µs hard
