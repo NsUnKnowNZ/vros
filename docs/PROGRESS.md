@@ -119,6 +119,54 @@ in RAM that scrolling reads from, and the console scrolls by half a screen.
 The longest console write on KVM went from about 80 ms to 0.73 ms, and the
 fair-share test passes on both hosts (ratio 1.00 on KVM).
 
+### Milestone 3: Rust std port
+
+Exit criterion run on 2026-12-08 by `cargo xtask test --m3` in CI run
+48134990370 (commit `aa35f94`, branch `m3-std`, not yet merged to `main`)
+on the Linux runner with KVM and on the Windows runner with TCG (QEMU from
+MSYS2), and locally on Linux under TCG (QEMU 8.2): the same results in all
+three places. Times below are from KVM; on Windows/TCG `m3exit` took
+638-639 ms and the runs 373 s (4 vCPUs) and 317 s (1 vCPU).
+
+| Exit criterion (ROADMAP.md M3) | 1 vCPU (KVM) | 4 vCPUs (KVM) |
+|---|---|---|
+| A std program using 64 threads, `mpsc`, `Instant` and `std::fs` reads (`m3exit`: 64 threads each read a 200 KiB file 4 times whole and in pieces, check every byte, report over `mpsc`) | PASS: 51 MiB read in 87 ms | PASS: 92 ms |
+| regex 1.13.2: unit and integration tests | PASS: 73 passed, 1 ignored (by regex itself) | PASS: same |
+| serde_json 1.0.157 | PASS: 146 passed, 2 skipped | PASS: same |
+| hashbrown 0.16.1 | PASS: 108 passed, 3 skipped | PASS: same |
+| crossbeam-channel 0.5.17 | PASS: 390 passed, 1 skipped | PASS: same |
+| Whole run in QEMU | 175.6 s | 145.7 s |
+
+717 tests passed, 0 failed, in 31 test binaries, each test in a child
+process (libtest's panic=abort mode, `-Zpanic-abort-tests`), so the run
+also exercised `std::process`, pipes and the `fs` service about 750 times
+per CPU count. The test code is unmodified; the six skipped tests and the
+other adjustments (regex from its git tag, small VROS ports of six
+test-only dependencies) are listed with reasons in
+`tools/crate-tests/README.md`. Skipped: four tests use `catch_unwind`
+(VROS programs abort on panic), one uses TCP (no `std::net` yet), and one
+runs the compiler (trybuild). Doctests are not run.
+
+Steps of `docs/plans/M3.md`, verified locally and in CI by `cargo xtask
+test` (the std image runs `runner`, which runs `stdcheck` from the boot
+archive, on 1 and 4 vCPUs) and `cargo xtask test --m3`:
+
+| Step | Evidence |
+|---|---|
+| 1. `random_get` (ChaCha20 seeded from RDSEED/RDRAND) | user test `random::random_bytes`; RFC 8439 vectors in `vros-chacha20`'s host tests |
+| 2. Static PIE at random addresses | user test `process::layout_is_randomised` (three spawns, three code bases) |
+| 3. Thread-local storage | user test `threads::tls_keys_are_per_thread` |
+| 4. `vros-rt` for std (heap, threads, start-up block, stdio) | user tests `threads::rt_spawn_and_join`, `threads::rt_detached_stacks_are_freed`; `stdcheck` |
+| 5. std for `x86_64-unknown-vros` | `stdcheck`: threads, Mutex, mpsc, Condvar, RwLock, Barrier, `thread_local!`, Instant, HashMap, 32 MiB Vec |
+| 6. Boot archive, `fs`, read-only `std::fs` | `stdcheck` file checks (reads, seek, metadata, read_dir, errors, 8 concurrent readers) |
+| 7. `std::process` and pipes | `stdcheck` process checks (exit codes, piped stdio, 1 MiB through a pipe, chained children, env, kill, a child's child) |
+| 8. Exit criterion | the table above |
+
+One observation for later: crossbeam-channel's `zero` binary took 64 s
+on 4 KVM vCPUs against 13 s under TCG and 29 s on 1 KVM vCPU. It passes;
+the cause (likely spinning and yielding under contention) is not yet
+known.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
