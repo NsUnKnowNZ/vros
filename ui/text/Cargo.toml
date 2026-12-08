@@ -1,0 +1,15 @@
+[package]
+name = "vros-text"
+description = "Text for the UI: shaping (rustybuzz), glyph rasterising (swash) and a glyph cache."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rustybuzz = { version = "0.20", default-features = false }
+swash = { version = "0.2", default-features = false, features = ["scale", "render", "libm"] }
+libm = "0.2"
+
+[lints]
+workspace = true

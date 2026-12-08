@@ -29,6 +29,7 @@ members = [
     "user/input-virtio",
     "user/input-ps2",
     "ui/tokens",
+    "ui/text",
     "tools/xtask",
 ]
 # Plain `cargo build` at the root only builds the host tool; every other crate is

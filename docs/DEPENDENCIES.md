@@ -13,7 +13,16 @@ has been copied from other projects.
 | `dlmalloc` 0.2.14 (+ `cfg-if`) | `vros-rt` (the user heap) | MIT OR Apache-2.0 | yes (an allocator) | Rust port of Doug Lea's malloc; the same crate and version std uses for wasm, so std's sysroot builds it from its own lockfile. VROS supplies the page source (memory objects mapped with `vm_map`). |
 | `toml` 1.2 (+ `toml_parser`, `toml_datetime`, `serde_spanned`, `winnow`), `serde` 1.0 (+ `serde_core`, `serde_derive`) | `vros-manifest` (in `supervisor`, later `devmgr`) | MIT OR Apache-2.0 (`winnow`: MIT) | yes (`toml_parser` and `winnow`: unchecked UTF-8 slicing in the parser; `serde`: a few `str::from_utf8_unchecked`) | Parses the manifest (ARCHITECTURE.md §10.2): TOML with `deny_unknown_fields`, so a typo is an error. Built `no_std` + `alloc` with default features off (`toml`: `parse`, `serde`). The proc-macro crates (`serde_derive`, `syn`, `quote`, `proc-macro2`, `unicode-ident`) run only at build time. |
 | `libm` 0.2 | `vros-tokens` (later the UI crates) | MIT | yes (unchecked indexing in some routines; inline assembly only on targets VROS does not use) | Pure-Rust port of musl's maths functions (`powf`, `sincosf`, `roundf`, `cbrtf`), which `no_std` code has no other source for. |
+| `rustybuzz` 0.20 (+ `ttf-parser` 0.25, `unicode-script`, `unicode-ccc`, `unicode-bidi-mirroring`, `unicode-properties`, `smallvec`, `bytemuck`, `bitflags`, `core_maths`, `log`) | `vros-text` (UI text shaping) | MIT (`ttf-parser`, `smallvec`, `bitflags`, `unicode-*`: MIT OR Apache-2.0; `bytemuck`: Zlib OR Apache-2.0 OR MIT; `unicode-properties` data: Unicode-3.0) | yes (`rustybuzz`: unchecked indexing and byte casts in the shaper; `bytemuck`: casts; `smallvec`: its storage) | Pure-Rust port of HarfBuzz (ARCHITECTURE.md §14): OpenType shaping, kerning, ligatures and features such as `tnum`. Built `no_std`. |
+| `swash` 0.2 (+ `skrifa` 0.44, `read-fonts`, `font-types`, `zeno`, `yazi`, `once_cell`) | `vros-text` (glyph rasterising) | Apache-2.0 OR MIT (`skrifa`, `read-fonts`, `font-types`: MIT OR Apache-2.0) | yes (`swash`: a cache and byte reads; `font-types`, `zeno`: a few casts) | Scales glyph outlines (including variable-font axes) and rasterises them to coverage masks. Chosen over `fontdue`, which has no variable-font support (IBM Plex Sans ships as one variable font). Built `no_std` with `libm`; hinting off. |
 | `noto-sans-mono-bitmap` 0.4 | kernel console | crate MIT; glyph data from Noto Sans Mono, SIL Open Font License 1.1 | no | Pre-rasterized 16 px glyphs for the boot console. |
+
+## Fonts (data, not code)
+
+| Font | Files | License | Source | Why |
+|---|---|---|---|---|
+| IBM Plex Sans (variable, roman) 1.0.0 | `assets/fonts/IBMPlexSans-Variable.ttf` (553 KB) | SIL Open Font License 1.1 (`assets/fonts/OFL.txt`) | npm `@ibm/plex-sans-variable` 1.0.0 | UI typeface (DESIGN.md §7, §10.3); one file covers weights 100-700, so the type scale's 400, 450, 500 and 600 need no extra files. |
+| IBM Plex Mono Regular 2.005 | `assets/fonts/IBMPlexMono-Regular.ttf` (173 KB) | SIL Open Font License 1.1 | github.com/IBM/plex `packages/plex-mono/fonts/complete/ttf` | Monospace face for code, terminal and numbers. |
 
 ## Host tools only (`tools/xtask`)
 

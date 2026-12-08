@@ -252,6 +252,8 @@ fn host_tests() -> Result<()> {
             "vros-input",
             "-p",
             "vros-tokens",
+            "-p",
+            "vros-text",
             "--features",
             "vros-archive/alloc",
         ])
