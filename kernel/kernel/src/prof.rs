@@ -59,6 +59,29 @@ pub fn control(on: bool, rounds: u64) {
     }
     ON.store(false, Ordering::SeqCst);
     let rounds = rounds.max(1);
+    let t0 = raw_tsc();
+    let mut x = 0u64;
+    for _ in 0..10_000 {
+        x = x.wrapping_add(raw_tsc());
+    }
+    let t1 = raw_tsc();
+    core::hint::black_box(x);
+    crate::kprintln!(
+        "measure: prof::rdtsc_ns {}",
+        crate::sched::tsc_to_ns(t1 - t0) / 10_000
+    );
+    if let Some(p) = crate::sched::current().process.clone() {
+        let t0 = raw_tsc();
+        for _ in 0..1000 {
+            vros_keel::user::activate_kernel();
+            p.activate();
+        }
+        let t1 = raw_tsc();
+        crate::kprintln!(
+            "measure: prof::cr3_pair_ns {}",
+            crate::sched::tsc_to_ns(t1 - t0) / 1000
+        );
+    }
     for i in 0..N {
         let s = crate::sched::tsc_to_ns(SUM[i].load(Ordering::Relaxed));
         let c = CNT[i].load(Ordering::Relaxed);
