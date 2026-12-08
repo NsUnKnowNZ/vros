@@ -770,13 +770,14 @@ real hardware".
 
 ## 15. Open decisions for Andre
 
-These don't block approval of the architecture, but they need an answer before
-the milestone that depends on them.
+Answers recorded as they are decided.
 
-1. **VROS's own license** (needed before Milestone 1 is published anywhere).
-   It determines what can be borrowed: e.g. MIT/Apache-2.0 dual licensing keeps
-   VROS permissive but means MPL-2.0 files from Asterinas could only be used as
-   separately licensed files.
+1. **VROS's own license.** Decided 2026-12-08: dual **MIT OR Apache-2.0**
+   (`LICENSE-MIT`, `LICENSE-APACHE`). Consequence for borrowing: MIT code
+   (e.g. Redox) can be copied with its notice kept; MPL-2.0 code (e.g.
+   Asterinas) can only be copied as
+   separate files that stay MPL-2.0, recorded in `docs/DEPENDENCIES.md`; GPL
+   code (e.g. seL4's kernel) is never copied.
 2. **Repository and CI host.** Decided: a private GitHub repository on
    Andre's account, with GitHub Actions for CI. Commits are authored by Andre.
 3. **Build host.** Decided 2026-12-08: **native Windows, no Nix.** Builds use
