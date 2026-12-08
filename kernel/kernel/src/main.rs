@@ -26,6 +26,7 @@ mod object;
 mod pci;
 mod process;
 mod random;
+mod reserve;
 mod sched;
 mod smp;
 mod syscalls;

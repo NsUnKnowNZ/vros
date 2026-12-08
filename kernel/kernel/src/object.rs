@@ -12,6 +12,7 @@ use crate::irq::Interrupt;
 use crate::memory::MemoryObject;
 use crate::pci::{IoPortRange, MmioRegion, PciDevice, PciRoot};
 use crate::process::Process;
+use crate::reserve::{Reservation, SchedControl};
 use crate::sched::Thread;
 use crate::wait::Signals;
 use crate::wait::signal;
@@ -90,6 +91,10 @@ pub enum Object {
     Interrupt(Arc<Interrupt>),
     /// A DMA address space.
     IommuDomain(Arc<IommuDomain>),
+    /// The right to make CPU reservations.
+    SchedControl(Arc<SchedControl>),
+    /// A CPU reservation.
+    Reservation(Arc<Reservation>),
 }
 
 impl Object {
@@ -110,6 +115,8 @@ impl Object {
             Object::IoPortRange(_) => object_type::IOPORT_RANGE,
             Object::Interrupt(_) => object_type::INTERRUPT,
             Object::IommuDomain(_) => object_type::IOMMU_DOMAIN,
+            Object::SchedControl(_) => object_type::SCHED_CONTROL,
+            Object::Reservation(_) => object_type::RESERVATION,
         }
     }
 
@@ -129,7 +136,9 @@ impl Object {
             | Object::PciDevice(_)
             | Object::MmioRegion(_)
             | Object::IoPortRange(_)
-            | Object::IommuDomain(_) => None,
+            | Object::IommuDomain(_)
+            | Object::SchedControl(_)
+            | Object::Reservation(_) => None,
         }
     }
 }
@@ -154,6 +163,8 @@ pub fn default_rights(object: &Object) -> u32 {
         Object::IoPortRange(_) => rights::READ | rights::WRITE,
         Object::Interrupt(_) => rights::WAIT | rights::WRITE,
         Object::IommuDomain(_) => rights::MANAGE,
+        Object::SchedControl(_) => rights::MANAGE,
+        Object::Reservation(_) => rights::READ | rights::WRITE,
     }
 }
 

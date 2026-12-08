@@ -102,6 +102,22 @@ fn region_info_round_trip() {
 }
 
 #[test]
+fn reservation_stats_round_trip() {
+    let r = crate::ReservationStats {
+        budget_ns: 4_000_000,
+        period_ns: 16_666_667,
+        cpu: 3,
+        threads: 1,
+        periods: 3600,
+        overruns: 2,
+        used_ns: 9_000_000_000,
+    };
+    let mut out = [0u8; crate::ReservationStats::SIZE];
+    r.encode(&mut out);
+    assert_eq!(crate::ReservationStats::decode(&out), r);
+}
+
+#[test]
 fn pci_address_packs_fields() {
     assert_eq!(crate::pci::address(0, 0, 0, 0), 0);
     assert_eq!(crate::pci::address(1, 2, 3, 4), 0x0001_021C);

@@ -9,6 +9,7 @@
 
 use crate::account::{Account, Count};
 use crate::process::Process;
+use crate::reserve::Reservation;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -46,6 +47,10 @@ struct SchedInfo {
     last_cpu: usize,
     affinity: u64,
     ran_since: u64,
+    /// The CPU reservation it runs in (Reserved class), if any.
+    reservation: Option<Arc<Reservation>>,
+    /// Whether it is running on its reservation's budget now.
+    as_reserved: bool,
 }
 
 /// A schedulable thread.
@@ -130,7 +135,10 @@ impl Thread {
         {
             let mut s = self.sched.lock();
             s.weight = to.cpu_weight();
-            s.affinity = to.affinity();
+            // A reserved thread stays on its reservation's CPU.
+            if s.reservation.is_none() {
+                s.affinity = to.affinity();
+            }
         }
         let mut account = self.account.lock();
         let live = self.is_started() && !self.is_dead();
@@ -263,6 +271,8 @@ pub fn create(
             last_cpu: cpu::index(),
             affinity,
             ran_since: 0,
+            reservation: None,
+            as_reserved: false,
         }),
         start: SpinLock::new(Some(start_with)),
         started: AtomicBool::new(false),
@@ -325,6 +335,8 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
             last_cpu: cpu::index(),
             affinity: u64::MAX,
             ran_since: clock::raw_tsc(),
+            reservation: None,
+            as_reserved: false,
         }),
         start: SpinLock::new(None),
         started: AtomicBool::new(true),
@@ -349,6 +361,8 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
             last_cpu: cpu::index(),
             affinity: 1 << cpu::index(),
             ran_since: 0,
+            reservation: None,
+            as_reserved: false,
         }),
         start: SpinLock::new(None),
         started: AtomicBool::new(true),
@@ -414,13 +428,24 @@ fn charge(t: &Thread, now: u64) {
         t.sched.lock().ran_since = now;
         return;
     }
-    let ns = {
+    let (ns, reserved) = {
         let mut s = t.sched.lock();
-        let ns = tsc_to_ns(now.saturating_sub(s.ran_since));
+        let ticks = now.saturating_sub(s.ran_since);
+        let ns = tsc_to_ns(ticks);
         s.ran_since = now;
-        s.vruntime += ns * NICE0 / s.weight;
-        ns
+        // Time on a reservation's budget does not count against the
+        // thread's Fair share.
+        let reserved = if s.as_reserved {
+            s.reservation.clone().map(|r| (r, ticks))
+        } else {
+            s.vruntime += ns * NICE0 / s.weight;
+            None
+        };
+        (ns, reserved)
     };
+    if let Some((r, ticks)) = reserved {
+        r.charge(ticks);
+    }
     t.cpu_ns.fetch_add(ns, Ordering::Relaxed);
     t.account().charge_cpu(ns, now);
 }
@@ -434,6 +459,39 @@ pub fn charge_running() {
         let c = c.lock();
         if let Some(cur) = c.current.as_ref().filter(|t| !t.idle) {
             charge(cur, now);
+        }
+    }
+}
+
+/// The queued thread with budget left in its reservation whose period ends
+/// first (EDF), with that period's end.
+fn earliest_reserved(c: &Cpu, now: u64) -> Option<(usize, u64)> {
+    c.queue
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !t.account().throttled(now))
+        .filter_map(|(i, t)| {
+            let r = t.sched.lock().reservation.clone()?;
+            let (left, deadline) = r.refresh(now);
+            (left > 0).then_some((i, deadline))
+        })
+        .min_by_key(|&(_, d)| d)
+}
+
+/// Whether a queued reserved thread should take this CPU from what runs now
+/// (a Fair thread, idle, or a reserved one whose period ends later).
+fn reserved_preempts(c: &Cpu, now: u64) -> bool {
+    let Some((_, deadline)) = earliest_reserved(c, now) else {
+        return false;
+    };
+    match c.current.as_ref().filter(|t| !t.idle) {
+        None => true,
+        Some(cur) => {
+            let s = cur.sched.lock();
+            match (&s.reservation, s.as_reserved) {
+                (Some(r), true) => deadline < r.refresh(now).1,
+                _ => true,
+            }
         }
     }
 }
@@ -489,8 +547,21 @@ fn program_timer(c: &mut Cpu, now: u64) {
         .as_ref()
         .filter(|t| !t.idle && !c.need_resched)
         .map(|t| t.account());
-    if !c.queue.is_empty() && current_account.is_some() {
+    let current_reserved = c
+        .current
+        .as_ref()
+        .is_some_and(|t| t.sched.lock().as_reserved);
+    if (!c.queue.is_empty() || current_reserved) && current_account.is_some() {
         next = next.min(c.slice_end);
+    }
+    // A queued reserved thread out of budget preempts when it refills.
+    for t in &c.queue {
+        if let Some(r) = t.sched.lock().reservation.as_ref() {
+            let (left, deadline) = r.refresh(now);
+            if left == 0 {
+                next = next.min(deadline);
+            }
+        }
     }
     if let Some(account) = &current_account
         && let Some(at) = account.quota_check_at(now)
@@ -554,17 +625,29 @@ pub fn schedule() {
                 migrate = Some(prev.clone());
             }
         }
-        let next = take_handoff(&mut c, now)
+        // Reserved threads with budget left first (EDF), then the
+        // hand-off, then Fair.
+        let reserved = earliest_reserved(&c, now).map(|(i, _)| c.queue.swap_remove(i));
+        let as_reserved = reserved.is_some();
+        let next = reserved
+            .or_else(|| take_handoff(&mut c, now))
             .or_else(|| pick(&mut c, now))
             .or_else(|| c.idle.clone())
             .expect("no idle thread");
         next.state.store(RUNNING, Ordering::Release);
-        {
+        let budget_end = {
             let mut s = next.sched.lock();
             s.last_cpu = cpu::index();
             s.ran_since = now;
-        }
-        c.slice_end = now + ns_to_tsc(SLICE_NS);
+            s.as_reserved = as_reserved;
+            s.reservation
+                .as_ref()
+                .filter(|_| as_reserved)
+                .map(|r| now + r.refresh(now).0)
+        };
+        // A reserved thread runs until its budget ends (or a reserved one
+        // with an earlier deadline wakes), not for a Fair slice.
+        c.slice_end = budget_end.unwrap_or(now + ns_to_tsc(SLICE_NS));
         c.current = Some(next.clone());
         program_timer(&mut c, now);
         // A CPU has loaded either the kernel's space or the space of the
@@ -757,14 +840,15 @@ fn enqueue_on(t: &Arc<Thread>, handoff: bool) {
             c.next = Some(t.clone());
         }
         let idle = c.current.as_ref().is_none_or(|cur| cur.idle);
-        if idle {
+        let preempt = reserved_preempts(&c, now);
+        if idle || preempt {
             c.need_resched = true;
         }
         if target == here {
             // The slice timer may now be needed.
             program_timer(&mut c, now);
         }
-        (target != here && (idle || was_empty), c.apic_id)
+        (target != here && (idle || was_empty || preempt), c.apic_id)
     };
     if kick {
         interrupts::send_wake(apic);
@@ -796,6 +880,9 @@ pub fn exit_current(code: i64) -> ! {
     {
         let me = current();
         me.exit_code.store(code, Ordering::Relaxed);
+        if let Some(r) = me.sched.lock().reservation.take() {
+            r.bind(false);
+        }
         {
             // Under the account lock, so `move_account` sees either a live
             // thread still counted here or a dead one.
@@ -827,6 +914,12 @@ pub fn block_until(deadline: Option<u64>, slack: u64) -> bool {
         me.state.store(RUNNING, Ordering::Release);
         return false;
     }
+    // Reserved threads wake on time: no slack (ARCHITECTURE.md §5.3).
+    let slack = if me.sched.lock().reservation.is_some() {
+        0
+    } else {
+        slack
+    };
     if let Some(deadline) = deadline {
         let mut c = this_cpu().lock();
         c.timers.push(TimerEntry {
@@ -907,9 +1000,13 @@ fn on_timer(from_user: bool) {
         {
             charge(&cur, now);
             let others = !c.queue.is_empty();
-            if (others && now >= c.slice_end) || cur.account().throttled(now) {
+            let reserved = cur.sched.lock().as_reserved;
+            if ((others || reserved) && now >= c.slice_end) || cur.account().throttled(now) {
                 c.need_resched = true;
             }
+        }
+        if reserved_preempts(&c, now) {
+            c.need_resched = true;
         }
         if c.queue.iter().any(|t| !t.account().throttled(now))
             && c.current.as_ref().is_none_or(|t| t.idle)
@@ -940,7 +1037,9 @@ fn on_wake(from_user: bool) {
         c.interrupts += 1;
         // Another CPU queued a thread here: run it if idle, else make sure
         // the slice timer is armed.
-        if c.current.as_ref().is_none_or(|t| t.idle) && !c.queue.is_empty() {
+        if (c.current.as_ref().is_none_or(|t| t.idle) && !c.queue.is_empty())
+            || reserved_preempts(&c, now)
+        {
             c.need_resched = true;
         }
         program_timer(&mut c, now);
@@ -977,4 +1076,38 @@ pub fn online_mask() -> u64 {
 /// Number of CPUs registered with the scheduler.
 pub fn online_count() -> usize {
     CPUS.iter().filter(|c| c.lock().online).count()
+}
+
+/// Whether CPU `i` is online.
+pub fn cpu_online(i: usize) -> bool {
+    i < MAX_CPUS && CPUS[i].lock().online
+}
+
+/// Runs `t` in `reservation` (pinned to its CPU), or back in the Fair
+/// class with all CPUs its account allows (`None`). For the calling thread
+/// it takes effect at once (it moves CPU if it has to).
+pub fn reserve(t: &Arc<Thread>, reservation: Option<Arc<Reservation>>) {
+    {
+        let mut s = t.sched.lock();
+        if let Some(old) = s.reservation.take() {
+            old.bind(false);
+        }
+        s.as_reserved = false;
+        match reservation {
+            Some(r) => {
+                r.bind(true);
+                s.affinity = 1 << r.cpu();
+                s.reservation = Some(r);
+            }
+            None => s.affinity = t.account().affinity(),
+        }
+    }
+    if Arc::ptr_eq(t, &current()) {
+        schedule();
+    }
+}
+
+/// The reservation `t` runs in, if any.
+pub fn reservation_of(t: &Thread) -> Option<Arc<Reservation>> {
+    t.sched.lock().reservation.clone()
 }

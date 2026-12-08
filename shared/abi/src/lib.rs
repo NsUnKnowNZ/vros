@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 5;
+pub const ABI_VERSION: u32 = 6;
 
 /// System call numbers.
 pub mod nr {
@@ -187,6 +187,17 @@ pub mod nr {
     /// `pci_reset(device)`: function level reset of a `PciDevice`
     /// (`MANAGE`); its BARs are restored. `NotFound` if it cannot be reset.
     pub const PCI_RESET: usize = 103;
+    /// `reservation_create(control, cpu, budget_ns, period_ns)`: a CPU
+    /// reservation (ARCHITECTURE.md §5.2, the Reserved class) on CPU `cpu`
+    /// (`MANAGE` on the `SchedControl`). `LimitReached` if the CPU's
+    /// reservations would exceed 70% of it; `InvalidArgument` unless
+    /// 0 < budget ≤ period and 1 ms ≤ period ≤ 1 s.
+    pub const RESERVATION_CREATE: usize = 104;
+    /// `thread_reserve(thread, reservation)`: runs `thread` (`MANAGE`; 0 is
+    /// the calling thread) in `reservation` (`WRITE`), pinned to its CPU;
+    /// reservation 0 returns it to the Fair class. Takes effect the next
+    /// time the thread is queued (at once for the calling thread).
+    pub const THREAD_RESERVE: usize = 105;
 }
 
 /// Handle rights (ARCHITECTURE.md §6.1).
@@ -261,6 +272,10 @@ pub mod object_type {
     pub const INTERRUPT: u32 = 13;
     /// A DMA address space (IOMMU domain).
     pub const IOMMU_DOMAIN: u32 = 14;
+    /// The right to make CPU reservations (only `init` gets one).
+    pub const SCHED_CONTROL: u32 = 15;
+    /// A CPU reservation: a budget every period on one CPU.
+    pub const RESERVATION: u32 = 16;
 }
 
 /// PCI Express functions (ARCHITECTURE.md §8.2).
@@ -336,9 +351,11 @@ pub mod startup {
     pub const FIRST_PASSED: u32 = 4;
     /// `init` only: the `PciRoot` (all of PCI Express configuration space).
     pub const PCI_ROOT: u32 = 4;
+    /// `init` only: the `SchedControl` (the right to make CPU reservations).
+    pub const SCHED_CONTROL: u32 = 5;
     /// `init` only, when the image has one: the boot archive (a read-only
     /// memory object in `vros-archive` format).
-    pub const BOOT_ARCHIVE: u32 = 5;
+    pub const BOOT_ARCHIVE: u32 = 6;
 }
 
 /// Bits of `init`'s start-up argument, set by the kernel from the boot
@@ -395,6 +412,8 @@ pub mod topic {
     /// DMA the IOMMU blocked for functions attached to an `IommuDomain`
     /// (8 bytes: count).
     pub const DMA_FAULTS: u32 = 10;
+    /// A `Reservation`'s settings and record: one [`ReservationStats`](super::ReservationStats).
+    pub const RESERVATION: u32 = 11;
 }
 
 /// An `MmioRegion` or `IoPortRange` (`topic::REGION`).
@@ -435,6 +454,54 @@ impl RegionInfo {
             flags: u32_at(bytes, 4),
             base: u64_at(bytes, 8),
             len: u64_at(bytes, 16),
+        }
+    }
+}
+
+/// A `Reservation` (`topic::RESERVATION`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReservationStats {
+    /// CPU time granted each period, in nanoseconds.
+    pub budget_ns: u64,
+    /// Period length in nanoseconds.
+    pub period_ns: u64,
+    /// The CPU it reserves time on.
+    pub cpu: u32,
+    /// Threads running in it.
+    pub threads: u32,
+    /// Periods in which a thread ran in it.
+    pub periods: u64,
+    /// Periods whose budget was used up (its threads then ran as Fair).
+    pub overruns: u64,
+    /// CPU time used within budgets, in nanoseconds.
+    pub used_ns: u64,
+}
+
+impl ReservationStats {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 48;
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        out[0..8].copy_from_slice(&self.budget_ns.to_le_bytes());
+        out[8..16].copy_from_slice(&self.period_ns.to_le_bytes());
+        out[16..20].copy_from_slice(&self.cpu.to_le_bytes());
+        out[20..24].copy_from_slice(&self.threads.to_le_bytes());
+        out[24..32].copy_from_slice(&self.periods.to_le_bytes());
+        out[32..40].copy_from_slice(&self.overruns.to_le_bytes());
+        out[40..48].copy_from_slice(&self.used_ns.to_le_bytes());
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        Self {
+            budget_ns: u64_at(bytes, 0),
+            period_ns: u64_at(bytes, 8),
+            cpu: u32_at(bytes, 16),
+            threads: u32_at(bytes, 20),
+            periods: u64_at(bytes, 24),
+            overruns: u64_at(bytes, 32),
+            used_ns: u64_at(bytes, 40),
         }
     }
 }

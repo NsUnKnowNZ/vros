@@ -924,3 +924,35 @@ impl Registers {
 pub fn pci_reset(device: Handle) -> Result<(), Error> {
     call(nr::PCI_RESET, [device as usize, 0, 0, 0, 0]).map(|_| ())
 }
+
+/// A CPU reservation of `budget_ns` every `period_ns` on CPU `cpu`
+/// (Reserved class; needs `MANAGE` on the `SchedControl`). `LimitReached`
+/// if that CPU's reservations would pass 70%.
+pub fn reservation_create(
+    control: Handle,
+    cpu: u32,
+    budget_ns: u64,
+    period_ns: u64,
+) -> Result<Handle, Error> {
+    call(
+        nr::RESERVATION_CREATE,
+        [
+            control as usize,
+            cpu as usize,
+            budget_ns as usize,
+            period_ns as usize,
+            0,
+        ],
+    )
+    .map(|h| h as Handle)
+}
+
+/// Runs `thread` (0: the calling thread) in `reservation` (pinned to its
+/// CPU), or back in the Fair class with reservation 0.
+pub fn thread_reserve(thread: Handle, reservation: Handle) -> Result<(), Error> {
+    call(
+        nr::THREAD_RESERVE,
+        [thread as usize, reservation as usize, 0, 0, 0],
+    )
+    .map(|_| ())
+}

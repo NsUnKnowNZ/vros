@@ -19,6 +19,7 @@ mod devices;
 mod ipc;
 mod procs;
 mod random;
+mod reserve;
 mod tls;
 
 type Outcome = Result<(), &'static str>;
@@ -77,6 +78,15 @@ const TESTS: &[Test] = &[
     ("time::timer_fires_on_time", timer_on_time),
     ("wait::waitset_reports_ready", waitset_ready),
     ("sched::fair_share_between_equal_threads", fair_share),
+    ("sched::reservation_admission", reserve::admission),
+    (
+        "sched::reserved_wakes_on_time_under_load",
+        reserve::wakes_on_time,
+    ),
+    (
+        "sched::reservation_budget_enforced",
+        reserve::budget_enforced,
+    ),
     ("accounts::create_and_limit", procs::accounts_and_limits),
     (
         "process::spawn_records_provenance",

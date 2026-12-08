@@ -130,6 +130,8 @@ typed_get! {
     ioport_range => IoPortRange(crate::pci::IoPortRange),
     interrupt => Interrupt(crate::irq::Interrupt),
     iommu_domain => IommuDomain(crate::iommu::IommuDomain),
+    sched_control => SchedControl(crate::reserve::SchedControl),
+    reservation => Reservation(crate::reserve::Reservation),
 }
 
 fn handle(call: Call) -> u64 {
@@ -285,6 +287,30 @@ fn dispatch(call: Call) -> Result<usize, Error> {
             cx.add(Object::Memory(mo))
         }
         nr::PCI_RESET => cx.pci_device(a0, rights::MANAGE)?.reset().map(|()| 0),
+        nr::RESERVATION_CREATE => {
+            cx.sched_control(a0, rights::MANAGE)?;
+            let cpu = usize::try_from(a1).map_err(|_| Error::InvalidArgument)?;
+            // A refusal for the CPU's limit is recorded like other limits.
+            let r = crate::reserve::Reservation::create(cpu, a2, a3).map_err(|e| match e {
+                Error::LimitReached => cx.deny(a0 as u32, rights::MANAGE, None, e),
+                e => e,
+            })?;
+            cx.add(Object::Reservation(r))
+        }
+        nr::THREAD_RESERVE => {
+            let t = if a0 == 0 {
+                cx.thread.clone()
+            } else {
+                cx.thread(a0, rights::MANAGE)?
+            };
+            let r = if a1 == 0 {
+                None
+            } else {
+                Some(cx.reservation(a1, rights::WRITE)?)
+            };
+            sched::reserve(&t, r);
+            Ok(0)
+        }
         nr::INTERRUPT_ACK => cx.interrupt(a0, rights::WRITE)?.ack().map(|()| 0),
         nr::IOPORT_RANGE_CREATE => {
             let range = cx
@@ -567,6 +593,10 @@ fn thread_exit(cx: Cx, code: i64) -> ! {
 
 fn thread_set_affinity(cx: &Cx, h: u64, mask: u64) -> Result<usize, Error> {
     let t = cx.thread(h, rights::MANAGE)?;
+    // A reserved thread stays on its reservation's CPU.
+    if sched::reservation_of(&t).is_some() {
+        return Err(Error::InvalidArgument);
+    }
     let allowed = t.account().affinity() & sched::online_mask();
     if mask & allowed == 0 {
         return Err(Error::InvalidArgument);
@@ -623,6 +653,9 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             }],
             RegionInfo::encode,
         ),
+        (topic::RESERVATION, Object::Reservation(r)) => {
+            encode_all(&[r.stats()], vros_abi::ReservationStats::encode)
+        }
         (topic::DMA_FAULTS, Object::IommuDomain(d)) => d
             .faults
             .load(core::sync::atomic::Ordering::Relaxed)
@@ -664,7 +697,8 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             | topic::PROCESSES
             | topic::SYSTEM
             | topic::REGION
-            | topic::DMA_FAULTS,
+            | topic::DMA_FAULTS
+            | topic::RESERVATION,
             _,
         ) => return Err(cx.wrong_type(h, rights::INSPECT, &handle)),
         _ => return Err(Error::InvalidArgument),

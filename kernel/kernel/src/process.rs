@@ -533,6 +533,12 @@ pub fn load_init(
     if p.add_handle(pci, rights) != Ok(startup::PCI_ROOT) {
         return Err("cannot give init the PCI root");
     }
+    // The right to make CPU reservations, as `startup::SCHED_CONTROL`.
+    let control = Object::SchedControl(Arc::new(crate::reserve::SchedControl));
+    let rights = crate::object::default_rights(&control);
+    if p.add_handle(control, rights) != Ok(startup::SCHED_CONTROL) {
+        return Err("cannot give init the scheduling control");
+    }
     // The boot archive, read-only, as init's handle `startup::BOOT_ARCHIVE`.
     if info.archive_len != 0 {
         let bytes = vros_keel::user::boot_file(info, info.archive_phys, info.archive_len)

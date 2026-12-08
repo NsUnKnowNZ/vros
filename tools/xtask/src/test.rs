@@ -1031,6 +1031,25 @@ fn suite(image: &build::Image, smp: u32, footprint: &mut Footprint) -> Result<bo
             )
         }),
     });
+    // ARCHITECTURE.md §5.2-5.3: a reserved thread runs as soon as it wakes.
+    let late = measure(&session, "user::reserved_wake_late_max_us");
+    checks.push(Check {
+        name: "a reserved thread wakes within 1 ms next to 4 Fair spinners",
+        ok: late.is_some_and(|us| !enforce || us <= 1000.0),
+        detail: measure_text(&session, "user::reserved_wake_late_max_us").map_or_else(
+            || "not measured".into(),
+            |t| {
+                format!(
+                    "worst {t} us late; {}",
+                    if enforce {
+                        "limit enforced"
+                    } else {
+                        "reported only under TCG"
+                    }
+                )
+            },
+        ),
+    });
     if let Some(text) = measure_text(&session, "user::ipc_round_trip_ns") {
         footprint.add(
             format!("IPC round trip, {smp} vCPU(s), ns (target 2,000)"),
