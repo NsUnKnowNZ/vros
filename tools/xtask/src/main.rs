@@ -33,6 +33,9 @@ pub fn root() -> PathBuf {
 }
 
 fn main() -> ExitCode {
+    if std::env::var_os(build::WRAPPER_ENV).is_some() {
+        return build::rustc_wrapper();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.iter().any(|a| a == name);
     let result = match args.first().map(String::as_str) {

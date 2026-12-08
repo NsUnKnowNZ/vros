@@ -20,8 +20,8 @@ and Linux are recorded below once the first CI run completes.
 | 4. Framebuffer region with the process table matches the golden image exactly | PASS (`tests/golden/process-table.png`, checked by eye before committing) |
 | 5. QEMU exits through `isa-debug-exit` with the success status (33) | PASS |
 | Within 30 s | PASS: 3.6–5.5 s for the whole QEMU run |
-| Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `8a5eaafa…ab40` both times |
-| Same image from the Windows and Linux CI jobs | FAIL in CI run 1 (Windows image differs); per-file hashes now printed to find which piece differs |
+| Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `10345ed5…b1ba` both times |
+| Same image from the Windows and Linux CI jobs | FAIL in CI runs 1–2 (all three boot files differed); fix pending CI confirmation |
 
 ### CI history
 
@@ -32,6 +32,16 @@ and Linux are recorded below once the first CI run completes.
   Fixed by putting RPL 3 in STAR. Windows/TCG produced no serial output at
   all within 90 s; the harness now uses a TCP serial socket instead of
   stdio pipes and records the QEMU command line and stderr.
+- **Run 2** (commit `c5c9431`): **Linux with KVM passed every M1 check**
+  (1.001 s clock interval, 101 ticks in 1014 ms, golden image exact, exit
+  33, 3.9 s). Windows: QEMU never opened its serial socket within 30 s, and
+  no OVMF variable store was found next to `edk2-x86_64-code.fd`. All three
+  boot files differed from Linux. Cause: cargo hashes `rustc -vV`, which
+  names the host, into `-C metadata`; that value seeds symbol hashes, which
+  decide function order. `xtask` now acts as cargo's `RUSTC_WRAPPER` and
+  replaces `-C metadata` for target crates with a hash of name, version,
+  target, crate type and cfgs. Checked locally: perturbing cargo's metadata
+  no longer changes the image (it did before).
 
 What runs, concretely:
 

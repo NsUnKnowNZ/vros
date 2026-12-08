@@ -64,6 +64,70 @@ fn sysroot() -> Option<String> {
     (out.status.success() && !path.is_empty()).then_some(path)
 }
 
+/// Set when this program runs as cargo's `RUSTC_WRAPPER` (see `rustc_wrapper`).
+pub const WRAPPER_ENV: &str = "VROS_XTASK_RUSTC_WRAPPER";
+
+fn wrapper() -> Result<PathBuf> {
+    std::env::current_exe().map_err(|e| format!("cannot find the xtask binary: {e}"))
+}
+
+/// Runs rustc with a host-independent `-C metadata` for target crates.
+///
+/// Cargo derives `-C metadata` partly from `rustc -vV`, which names the host
+/// (`x86_64-pc-windows-msvc` or `x86_64-unknown-linux-gnu`). The value seeds
+/// symbol hashes, which decide function order in the output, so the same
+/// commit linked on Windows and on Linux differed. For crates built for a
+/// `--target` (everything that goes into the image), the value is replaced
+/// by a hash of what identifies the crate instance: name, version, target,
+/// crate type and `--cfg` flags. Host crates (build scripts, proc macros) are
+/// left alone.
+pub fn rustc_wrapper() -> std::process::ExitCode {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        eprintln!("xtask: rustc wrapper called without a compiler");
+        return std::process::ExitCode::FAILURE;
+    }
+    let rustc = args.remove(0);
+    let value_of = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
+    if let Some(target) = value_of("--target") {
+        let target = Path::new(&target)
+            .file_stem()
+            .map_or(target.clone(), |s| s.to_string_lossy().into_owned());
+        let mut id = vec![
+            value_of("--crate-name").unwrap_or_default(),
+            std::env::var("CARGO_PKG_VERSION").unwrap_or_default(),
+            target,
+            value_of("--crate-type").unwrap_or_default(),
+        ];
+        id.extend(
+            args.windows(2)
+                .filter(|w| w[0] == "--cfg")
+                .map(|w| w[1].clone()),
+        );
+        let metadata = &hex_sha256(id.join("\n").as_bytes())[..16];
+        for i in 0..args.len() {
+            if args[i] == "-C" && args.get(i + 1).is_some_and(|a| a.starts_with("metadata=")) {
+                args[i + 1] = format!("metadata={metadata}");
+            } else if args[i].starts_with("-Cmetadata=") {
+                args[i] = format!("-Cmetadata={metadata}");
+            }
+        }
+    }
+    match Command::new(&rustc).args(&args).status() {
+        Ok(status) if status.success() => std::process::ExitCode::SUCCESS,
+        Ok(status) => std::process::ExitCode::from(
+            status
+                .code()
+                .and_then(|c| u8::try_from(c).ok())
+                .unwrap_or(1),
+        ),
+        Err(e) => {
+            eprintln!("xtask: cannot run {rustc}: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 fn cargo(
     package: &str,
     target: &str,
@@ -89,6 +153,8 @@ fn cargo(
         .arg("--target-dir")
         .arg(target_dir)
         .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
+        .env("RUSTC_WRAPPER", wrapper()?)
+        .env(WRAPPER_ENV, "1")
         .env_remove("RUSTFLAGS")
         .status()
         .map_err(|e| format!("cannot run cargo: {e}"))?;

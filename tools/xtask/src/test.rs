@@ -95,7 +95,7 @@ pub fn run(bless: bool) -> Result<()> {
 
     // QEMU holds the machine until the serial socket is connected.
     let mut serial = None;
-    while serial.is_none() && start.elapsed() < Duration::from_secs(30) {
+    while serial.is_none() && start.elapsed() < timeout {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!(
                 "QEMU exited before the machine started ({status})\ncommand: {command}\n{}",
@@ -111,7 +111,8 @@ pub fn run(bless: bool) -> Result<()> {
         let _ = child.kill();
         let _ = child.wait();
         return Err(format!(
-            "could not connect to QEMU's serial port\ncommand: {command}\n{}",
+            "QEMU did not open its serial port within {} s\ncommand: {command}\n{}",
+            timeout.as_secs(),
             qemu_stderr(&err_rx)
         ));
     };

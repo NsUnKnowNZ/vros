@@ -54,6 +54,12 @@ jobs:
         run: choco install qemu -y --no-progress
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      - name: QEMU diagnostics
+        shell: pwsh
+        run: |
+          $q = "C:\Program Files\qemu"
+          Get-ChildItem "$q\share" -Filter *.fd | Format-Table Name, Length
+          Measure-Command { & "$q\qemu-system-x86_64.exe" --version | Out-Host } | Select-Object TotalSeconds
       - name: Milestone exit test (TCG)
         run: cargo xtask test
         env:
