@@ -284,6 +284,7 @@ fn dispatch(call: Call) -> Result<usize, Error> {
             cx.process.vm().write(a2, &iova.to_le_bytes())?;
             cx.add(Object::Memory(mo))
         }
+        nr::PCI_RESET => cx.pci_device(a0, rights::MANAGE)?.reset().map(|()| 0),
         nr::INTERRUPT_ACK => cx.interrupt(a0, rights::WRITE)?.ack().map(|()| 0),
         nr::IOPORT_RANGE_CREATE => {
             let range = cx

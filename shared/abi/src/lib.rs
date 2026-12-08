@@ -184,6 +184,9 @@ pub mod nr {
     /// the domain; its device address is written to `addr_out` (8 bytes).
     /// Needs `MANAGE` on the domain.
     pub const DMA_BUFFER_CREATE: usize = 102;
+    /// `pci_reset(device)`: function level reset of a `PciDevice`
+    /// (`MANAGE`); its BARs are restored. `NotFound` if it cannot be reset.
+    pub const PCI_RESET: usize = 103;
 }
 
 /// Handle rights (ARCHITECTURE.md §6.1).
@@ -309,9 +312,12 @@ pub mod pci {
     pub const CAP_MSI: u8 = 0x05;
     /// Capability ID of MSI-X.
     pub const CAP_MSIX: u8 = 0x11;
+    /// Capability id: PCI Express.
+    pub const CAP_PCIE: u8 = 0x10;
 }
 
 pub mod block;
+pub mod devproto;
 pub mod fsproto;
 #[cfg(test)]
 mod tests;

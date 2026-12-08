@@ -178,3 +178,23 @@ pub fn spawn_account() -> Result<Handle, Error> {
         h => Ok(h),
     }
 }
+
+/// Asks `devmgr` (through `channel`, a `connect:devmgr` capability) for a
+/// channel to a driver offering `class` (`vros_abi::devproto`).
+pub fn open_device(channel: Handle, class: &str) -> Result<Handle, Error> {
+    let mut buf = [0u8; 64];
+    let request = crate::devproto::OPEN;
+    let len = request.len() + class.len();
+    if len > buf.len() {
+        return Err(Error::InvalidArgument);
+    }
+    buf[..request.len()].copy_from_slice(request);
+    buf[request.len()..len].copy_from_slice(class.as_bytes());
+    let mut handles = [0; 1];
+    let got = sys::channel_call(channel, &mut buf, len, &mut handles, 0, 0)?;
+    crate::fsproto::reply_status(&buf[..got.bytes])?;
+    match got.handles {
+        1 => Ok(handles[0]),
+        _ => Err(Error::InvalidArgument),
+    }
+}

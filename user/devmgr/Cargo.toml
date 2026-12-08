@@ -1,0 +1,20 @@
+[package]
+name = "devmgr"
+description = "Finds devices, starts and restarts their drivers, and connects clients to them (ARCHITECTURE.md §8)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "devmgr"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-archive = { path = "../../shared/archive" }
+vros-manifest = { path = "../manifest" }
+
+[lints]
+workspace = true

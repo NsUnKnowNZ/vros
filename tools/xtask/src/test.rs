@@ -691,6 +691,19 @@ fn supervisor_checks(session: &Session, checks: &mut Vec<Check>) {
         ok: kept.is_some_and(|k| k.starts_with("1024 bytes kept")),
         detail: kept.unwrap_or("no log report for chatty").to_string(),
     });
+    let restarted = text.iter().find_map(|l| {
+        l.split("m4check: test-input killed, reset, restarted and answered again in ")
+            .nth(1)
+    });
+    checks.push(Check {
+        name: "devmgr starts a driver per matching device, resets and restarts it after a kill, clients reconnect",
+        ok: has("devmgr: started test-input (pid")
+            && has("was killed after")
+            && has("function reset; restarting in 0 ms")
+            && has("test-input: driving 1af4:1052 (VROS_RESTARTS=1)")
+            && restarted.is_some(),
+        detail: restarted.map_or("no restart line from m4check".into(), |r| format!("back in {r}")),
+    });
     checks.push(Check {
         name: "init starts the supervisor and ends with it",
         ok: has("init: supervisor exited with 0"),

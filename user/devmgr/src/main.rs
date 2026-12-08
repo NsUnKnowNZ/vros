@@ -1,0 +1,535 @@
+//! `devmgr` (ARCHITECTURE.md §8): walks PCI Express through the `PciRoot`,
+//! matches each function against the `[[driver]]` entries of the manifest
+//! (`etc/manifest.toml` in the boot archive), and starts one driver process
+//! per matching function, in an account of its own with the manifest's
+//! limits. A driver gets:
+//!
+//! - `device`: its `PciDevice`;
+//! - `domain`: an `IommuDomain` the function is attached to (its only way
+//!   to DMA; a new one for every instance);
+//! - `accept`: a channel bringing client connections. `devmgr` keeps both
+//!   ends, so connections wait there while a driver restarts.
+//!
+//! When a driver ends, `devmgr` drops its domain (bus mastering goes off),
+//! resets the function (function level reset where the function has one),
+//! and starts the driver again: at once the first time, then after 100 ms,
+//! doubling to 10 s, back to at once after 30 s without trouble. Clients
+//! ask for a driver by class (`vros_abi::devproto`).
+//!
+//! Started by the supervisor with `pci-root`, `boot-archive`, `spawn` and
+//! `accept`; `--test-controls` allows `kill` requests (test images).
+#![no_std]
+#![no_main]
+#![deny(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use vros_archive::{Archive, Node};
+use vros_manifest::{Driver, Manifest};
+use vros_rt::process::{self, Spawn, Stdio};
+use vros_rt::sys::{self, Handle};
+use vros_rt::{AccountLimits, Error, WaitResult, block, devproto, pci, perm, println, signal};
+
+#[global_allocator]
+static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
+
+vros_rt::entry!(main);
+
+const BACKOFF_FIRST_MS: u64 = 100;
+const BACKOFF_MAX_MS: u64 = 10_000;
+const STABLE_MS: u64 = 30_000;
+
+/// Waitset keys.
+const KEY_ACCEPT: u64 = 0;
+const KEY_DRIVER: u64 = 1 << 32;
+const KEY_CLIENT: u64 = 2 << 32;
+
+struct Given {
+    archive: Archive<'static>,
+    archive_mo: Handle,
+    root: Handle,
+    account: Handle,
+    accept: Handle,
+    /// Where drivers' output goes: our own stdout.
+    stdout: Stdio,
+    test_controls: bool,
+}
+
+struct Instance {
+    process: Handle,
+    pid: u64,
+    started_ns: u64,
+}
+
+/// One driver for one function.
+struct Drv {
+    spec: Driver,
+    address: u32,
+    device: Handle,
+    account: Handle,
+    /// Both ends of its connection channel: (ours, the driver's).
+    accept: (Handle, Handle),
+    domain: Option<Handle>,
+    instance: Option<Instance>,
+    restarts: u32,
+    backoff_ms: u64,
+    restart_at: Option<u64>,
+    /// Set once a reset was found impossible, so it is said only once.
+    no_reset: bool,
+}
+
+struct Client {
+    channel: Handle,
+    name: String,
+}
+
+fn main() -> i32 {
+    let given = match given() {
+        Ok(g) => g,
+        Err(why) => {
+            println!("devmgr: {why}");
+            return 1;
+        }
+    };
+    let manifest = match given.archive.lookup(b"etc/manifest.toml") {
+        Some(Node::File(f)) => core::str::from_utf8(f.data)
+            .ok()
+            .and_then(|t| Manifest::parse(t).ok()),
+        _ => None,
+    };
+    let Some(manifest) = manifest else {
+        println!("devmgr: no usable etc/manifest.toml in the boot archive");
+        return 1;
+    };
+    let Ok(waitset) = sys::waitset_create() else {
+        println!("devmgr: no waitset");
+        return 1;
+    };
+    let mut drivers = Vec::new();
+    for (address, vendor, device) in enumerate(given.root) {
+        let Some(spec) = manifest.driver.iter().find(|d| {
+            d.enabled
+                && d.pci
+                    .is_some_and(|m| m.vendor == vendor && m.device == device)
+        }) else {
+            continue;
+        };
+        match prepare(&given, spec, address) {
+            Ok(d) => drivers.push(d),
+            Err(e) => println!(
+                "devmgr: cannot prepare {} for {}: {e:?}",
+                spec.name,
+                bdf(address)
+            ),
+        }
+    }
+    println!("devmgr: {} driver(s) for present devices", drivers.len());
+    for i in 0..drivers.len() {
+        start(&given, &mut drivers, i, waitset);
+    }
+    let _ = sys::waitset_add(
+        waitset,
+        given.accept,
+        signal::READABLE | signal::PEER_CLOSED,
+        KEY_ACCEPT,
+    );
+    run(&given, &mut drivers, waitset)
+}
+
+fn given() -> Result<Given, &'static str> {
+    let archive_mo = vros_rt::env::capability("boot-archive").ok_or("no boot archive")?;
+    let mut header = [0u8; 16];
+    sys::mo_read(archive_mo, 0, &mut header).map_err(|_| "cannot read the boot archive")?;
+    let len = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
+    let bytes = sys::vm_map(archive_mo, 0, len, perm::READ)
+        .map_err(|_| "cannot map the boot archive")?
+        .leak();
+    let archive = Archive::parse(bytes).ok_or("the boot archive is malformed")?;
+    let stdout = match vros_rt::env::handles().stdout {
+        0 => Stdio::Console,
+        block::NULL => Stdio::Null,
+        h => Stdio::Channel(h),
+    };
+    Ok(Given {
+        archive,
+        archive_mo,
+        root: vros_rt::env::capability("pci-root").ok_or("no PCI root")?,
+        account: process::spawn_account().map_err(|_| "no account to start drivers in")?,
+        accept: vros_rt::env::capability("accept").ok_or("no accept channel")?,
+        stdout,
+        test_controls: vros_rt::env::args().any(|a| a == b"--test-controls"),
+    })
+}
+
+fn bdf(address: u32) -> String {
+    format!(
+        "{:02x}:{:02x}.{}",
+        (address >> 8) & 0xFF,
+        (address >> 3) & 31,
+        address & 7
+    )
+}
+
+/// Every function on segment 0: (address, vendor, device), walking from
+/// bus 0 through bridges.
+fn enumerate(root: Handle) -> Vec<(u32, u16, u16)> {
+    let mut found = Vec::new();
+    let mut buses = alloc::vec![0u8];
+    let mut seen = [false; 256];
+    while let Some(bus) = buses.pop() {
+        if core::mem::replace(&mut seen[usize::from(bus)], true) {
+            continue;
+        }
+        for slot in 0..32 {
+            for function in 0..8 {
+                let address = pci::address(0, bus, slot, function);
+                let Ok(d) = sys::pci_device_get(root, address) else {
+                    if function == 0 {
+                        break;
+                    }
+                    continue;
+                };
+                let read = |at, width| sys::pci_config_read(d, at, width).unwrap_or(0);
+                let id = read(pci::VENDOR_ID, 4);
+                let header = read(pci::HEADER_TYPE, 1);
+                if header & 0x7F == 1 {
+                    // Secondary bus number of a PCI-to-PCI bridge.
+                    buses.push(read(0x19, 1) as u8);
+                }
+                let _ = sys::handle_close(d);
+                found.push((address, id as u16, (id >> 16) as u16));
+                if function == 0 && header & 0x80 == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+fn prepare(given: &Given, spec: &Driver, address: u32) -> Result<Drv, Error> {
+    let device = sys::pci_device_get(given.root, address)?;
+    let account = sys::account_create(given.account, &spec.name)?;
+    sys::account_set_limits(
+        account,
+        &AccountLimits {
+            cpu_weight: 1024,
+            cpu_budget_ns: 0,
+            cpu_period_ns: 100_000_000,
+            affinity: u64::MAX,
+            memory_commit: spec.limits.memory_mib << 20,
+            handles: 4096,
+            threads: spec.limits.threads,
+            processes: spec.limits.processes,
+        },
+    )?;
+    Ok(Drv {
+        spec: spec.clone(),
+        address,
+        device,
+        account,
+        accept: sys::channel_create()?,
+        domain: None,
+        instance: None,
+        restarts: 0,
+        backoff_ms: 0,
+        restart_at: None,
+        no_reset: false,
+    })
+}
+
+fn start(given: &Given, drivers: &mut [Drv], i: usize, waitset: Handle) {
+    let d = &mut drivers[i];
+    match spawn(given, d) {
+        Ok(inst) => {
+            println!(
+                "devmgr: started {} (pid {}) for {}{}",
+                d.spec.name,
+                inst.pid,
+                bdf(d.address),
+                if d.restarts > 0 {
+                    format!(", restart {}", d.restarts)
+                } else {
+                    String::new()
+                }
+            );
+            let _ = sys::waitset_add(
+                waitset,
+                inst.process,
+                signal::TERMINATED,
+                KEY_DRIVER | i as u64,
+            );
+            d.instance = Some(inst);
+        }
+        Err(why) => {
+            println!("devmgr: cannot start {}: {why}", d.spec.name);
+            schedule_restart(d);
+        }
+    }
+}
+
+fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
+    let file = match given.archive.lookup(d.spec.image.as_bytes()) {
+        Some(Node::File(f)) if f.flags & vros_archive::EXECUTABLE != 0 => f,
+        _ => {
+            return Err(format!(
+                "{} is not a program in the boot archive",
+                d.spec.image
+            ));
+        }
+    };
+    // A fresh domain for every instance: nothing the last one mapped stays
+    // reachable by the device.
+    if d.domain.is_none() {
+        let domain =
+            sys::iommu_domain_create(given.root).map_err(|e| format!("no domain: {e:?}"))?;
+        if let Err(e) = sys::iommu_attach(domain, d.device) {
+            let _ = sys::handle_close(domain);
+            return Err(format!("cannot attach to the domain: {e:?}"));
+        }
+        d.domain = Some(domain);
+    }
+    let domain = d.domain.unwrap_or_default();
+    let image = sys::mo_copy(given.archive_mo, file.offset as u64, file.data.len() as u64)
+        .map_err(|e| format!("cannot load {}: {e:?}", d.spec.image))?;
+    let extra = [d.device, domain, d.accept.1];
+    let mut s = Spawn {
+        image,
+        image_len: file.data.len() as u64,
+        account: d.account,
+        name: d.spec.name.as_bytes(),
+        reason: b"driver for a device devmgr found",
+        args: &[],
+        env: &[],
+        stdio: [Stdio::Null, given.stdout, given.stdout],
+        namespace: None,
+        spawn_account: None,
+        extra: &extra,
+    };
+    let numbers: Vec<String> = (0..extra.len())
+        .map(|n| format!("{}", s.extra_number(n)))
+        .collect();
+    let env_pairs: [(&[u8], &[u8]); 4] = [
+        (b"VROS_CAP_device", numbers[0].as_bytes()),
+        (b"VROS_CAP_domain", numbers[1].as_bytes()),
+        (b"VROS_CAP_accept", numbers[2].as_bytes()),
+        (b"VROS_RESTARTS", &[]),
+    ];
+    let restarts = format!("{}", d.restarts);
+    let mut env = env_pairs;
+    env[3].1 = restarts.as_bytes();
+    let args: [&[u8]; 1] = [d.spec.image.as_bytes()];
+    s.env = &env;
+    s.args = &args;
+    let process = process::spawn(&s);
+    let _ = sys::handle_close(image);
+    let process = process.map_err(|e| format!("process_spawn: {e:?}"))?;
+    Ok(Instance {
+        process,
+        pid: process::id(process).unwrap_or(0),
+        started_ns: vros_rt::clock_ns(),
+    })
+}
+
+fn schedule_restart(d: &mut Drv) -> u64 {
+    let delay = d.backoff_ms;
+    d.backoff_ms = if delay == 0 {
+        BACKOFF_FIRST_MS
+    } else {
+        (delay * 2).min(BACKOFF_MAX_MS)
+    };
+    d.restart_at = Some(vros_rt::clock_ns() + delay * 1_000_000);
+    delay
+}
+
+/// A driver ended: say why, take its domain away, reset the function and
+/// plan the restart.
+fn ended(d: &mut Drv, inst: Instance) {
+    let code = process::try_wait(inst.process).ok().flatten().unwrap_or(-1);
+    let _ = sys::handle_close(inst.process);
+    let why = match code {
+        0 => String::from("exited"),
+        process::KILLED => String::from("was killed"),
+        c if c <= -1000 => format!("faulted (exception {})", -1000 - c),
+        c => format!("exited with {c}"),
+    };
+    if let Some(domain) = d.domain.take() {
+        let _ = sys::handle_close(domain);
+    }
+    let reset = match sys::pci_reset(d.device) {
+        Ok(()) => "function reset",
+        Err(Error::NotFound) => {
+            if !core::mem::replace(&mut d.no_reset, true) {
+                println!(
+                    "devmgr: {} has no function level reset; the driver resets the device itself",
+                    bdf(d.address)
+                );
+            }
+            "no reset"
+        }
+        Err(_) => "reset failed",
+    };
+    let ran_ms = (vros_rt::clock_ns() - inst.started_ns) / 1_000_000;
+    if ran_ms >= STABLE_MS {
+        d.backoff_ms = 0;
+    }
+    let delay = schedule_restart(d);
+    d.restarts += 1;
+    println!(
+        "devmgr: {} (pid {}) {why} after {ran_ms} ms; {reset}; restarting in {delay} ms",
+        d.spec.name, inst.pid
+    );
+}
+
+fn run(given: &Given, drivers: &mut [Drv], waitset: Handle) -> i32 {
+    let mut clients: Vec<Option<Client>> = Vec::new();
+    let mut results = [WaitResult::default(); 16];
+    loop {
+        let next = drivers
+            .iter()
+            .filter_map(|d| d.restart_at)
+            .min()
+            .unwrap_or(0);
+        let n = match sys::waitset_wait(waitset, &mut results, next) {
+            Ok(n) => n,
+            Err(Error::TimedOut) => 0,
+            Err(e) => {
+                println!("devmgr: waitset_wait: {e:?}");
+                return 1;
+            }
+        };
+        for r in &results[..n] {
+            let index = (r.key & 0xFFFF_FFFF) as usize;
+            match r.key & !0xFFFF_FFFF {
+                KEY_ACCEPT => {
+                    if r.bits & signal::PEER_CLOSED != 0 && r.bits & signal::READABLE == 0 {
+                        let _ = sys::waitset_remove(waitset, KEY_ACCEPT);
+                        continue;
+                    }
+                    accept(given, &mut clients, waitset);
+                }
+                KEY_DRIVER => {
+                    let Some(d) = drivers.get_mut(index) else {
+                        continue;
+                    };
+                    let _ = sys::waitset_remove(waitset, r.key);
+                    if let Some(inst) = d.instance.take() {
+                        ended(d, inst);
+                    }
+                }
+                _ => serve(given, drivers, &mut clients, index, waitset),
+            }
+        }
+        let now = vros_rt::clock_ns();
+        for i in 0..drivers.len() {
+            if drivers[i].restart_at.is_some_and(|t| t <= now) {
+                drivers[i].restart_at = None;
+                start(given, drivers, i, waitset);
+            }
+        }
+    }
+}
+
+/// A new client from the supervisor: its name and its channel.
+fn accept(given: &Given, clients: &mut Vec<Option<Client>>, waitset: Handle) {
+    let mut name = [0u8; 64];
+    let mut handles = [0; 1];
+    while let Ok(got) = sys::channel_recv(given.accept, &mut name, &mut handles, 1) {
+        if got.handles != 1 {
+            continue;
+        }
+        let slot = clients.iter().position(Option::is_none).unwrap_or_else(|| {
+            clients.push(None);
+            clients.len() - 1
+        });
+        let client = Client {
+            channel: handles[0],
+            name: String::from_utf8_lossy(&name[..got.bytes]).into_owned(),
+        };
+        let _ = sys::waitset_add(
+            waitset,
+            client.channel,
+            signal::READABLE | signal::PEER_CLOSED,
+            KEY_CLIENT | slot as u64,
+        );
+        clients[slot] = Some(client);
+    }
+}
+
+fn serve(
+    given: &Given,
+    drivers: &mut [Drv],
+    clients: &mut [Option<Client>],
+    index: usize,
+    waitset: Handle,
+) {
+    let Some(client) = clients.get(index).and_then(Option::as_ref) else {
+        return;
+    };
+    let mut buf = [0u8; 128];
+    loop {
+        let got = match sys::channel_recv(client.channel, &mut buf, &mut [], 1) {
+            Ok(got) => got,
+            Err(Error::ShouldWait | Error::TimedOut) => return,
+            Err(_) => {
+                let _ = sys::waitset_remove(waitset, KEY_CLIENT | index as u64);
+                let _ = sys::handle_close(client.channel);
+                clients[index] = None;
+                return;
+            }
+        };
+        let request = &buf[..got.bytes];
+        let (status, handle) = if let Some(class) = request.strip_prefix(devproto::OPEN) {
+            match open(drivers, class, &client.name) {
+                Ok(h) => (Ok(()), Some(h)),
+                Err(e) => (Err(e), None),
+            }
+        } else if let Some(name) = request.strip_prefix(devproto::KILL)
+            && given.test_controls
+        {
+            (kill(drivers, name), None)
+        } else {
+            (Err(Error::InvalidArgument), None)
+        };
+        let code = status.err().map_or(0, Error::code);
+        let handles: Vec<Handle> = handle.into_iter().collect();
+        if sys::channel_reply(client.channel, got.call_id, &code.to_le_bytes(), &handles).is_err() {
+            for h in handles {
+                let _ = sys::handle_close(h);
+            }
+        }
+    }
+}
+
+/// A channel to the first driver of `class`; its other end waits in the
+/// driver's accept channel.
+fn open(drivers: &[Drv], class: &[u8], client: &str) -> Result<Handle, Error> {
+    let d = drivers
+        .iter()
+        .find(|d| d.spec.provides.as_bytes() == class)
+        .ok_or(Error::NotFound)?;
+    let (ours, theirs) = sys::channel_create()?;
+    if let Err(e) = sys::channel_send(d.accept.0, client.as_bytes(), &[theirs]) {
+        let _ = sys::handle_close(ours);
+        let _ = sys::handle_close(theirs);
+        return Err(e);
+    }
+    Ok(ours)
+}
+
+fn kill(drivers: &[Drv], name: &[u8]) -> Result<(), Error> {
+    let d = drivers
+        .iter()
+        .find(|d| d.spec.name.as_bytes() == name)
+        .ok_or(Error::NotFound)?;
+    let inst = d.instance.as_ref().ok_or(Error::NotFound)?;
+    println!(
+        "devmgr: killing {} (pid {}) as asked",
+        d.spec.name, inst.pid
+    );
+    process::kill(inst.process)
+}

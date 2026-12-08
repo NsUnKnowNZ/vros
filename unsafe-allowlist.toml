@@ -13,3 +13,4 @@
 "tools/std-patches" = 24 # std's VROS files: `unsafe fn` signatures std's interfaces dictate, entry calling main, allocator, thread closure
 "user/supervisor" = 0  # system service (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/m4check" = 0     # M4 test services (unsafe only via vros_rt::entry!)
+"user/devmgr" = 0      # system service (unsafe only via vros_rt::entry! and #[global_allocator])

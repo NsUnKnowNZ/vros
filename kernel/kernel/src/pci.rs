@@ -36,8 +36,12 @@ pub struct PciDevice {
     config: Mmio,
     /// Type 1 header (a bridge): no writes at all.
     bridge: bool,
-    /// The MSI and MSI-X capabilities, as byte ranges: the kernel's.
-    kernel_ranges: [(u16, u16); 2],
+    /// The MSI and MSI-X capabilities and the PCI Express device control
+    /// register (its function level reset bit), as byte ranges: the
+    /// kernel's.
+    kernel_ranges: [(u16, u16); 3],
+    /// Offset of the PCI Express capability, if any.
+    pcie: Option<u64>,
     /// May set the bus master bit (attached to an IOMMU domain).
     dma_allowed: AtomicBool,
     /// Its base address registers, sized when the object was made.
@@ -126,6 +130,10 @@ pub struct IoPortRange {
 static ROOT: SpinLock<Option<Arc<PciRoot>>> = SpinLock::new(None);
 /// MSI-X message control: every vector masked.
 const MSIX_FUNCTION_MASK: u16 = 1 << 14;
+/// PCI Express device capabilities: function level reset supported.
+const PCIE_FLR_CAPABLE: u32 = 1 << 28;
+/// PCI Express device control: initiate function level reset.
+const PCIE_INITIATE_FLR: u16 = 1 << 15;
 /// The boot information, for checking BAR ranges against the memory map.
 static INFO: SpinLock<Option<&'static BootInfo>> = SpinLock::new(None);
 
@@ -232,12 +240,13 @@ impl PciRoot {
         } else {
             [None; 6]
         };
-        let (kernel_ranges, msix) = capabilities(&config);
+        let (kernel_ranges, msix, pcie) = capabilities(&config);
         let d = Arc::new(PciDevice {
             address,
             config,
             bridge: header & 0x7F != 0,
             kernel_ranges,
+            pcie,
             dma_allowed: AtomicBool::new(false),
             bars,
             msix: if header & 0x7F == 0 { msix } else { None },
@@ -305,14 +314,16 @@ fn size_bars(config: &Mmio) -> [Option<Bar>; 6] {
     bars
 }
 
-/// The byte ranges of the MSI and MSI-X capabilities (empty if absent),
-/// and where MSI-X keeps its table.
-fn capabilities(config: &Mmio) -> ([(u16, u16); 2], Option<Msix>) {
-    let mut ranges = [(0, 0); 2];
+/// The byte ranges of the MSI and MSI-X capabilities and of the PCI
+/// Express device control register (empty if absent), where MSI-X keeps
+/// its table, and where the PCI Express capability is.
+fn capabilities(config: &Mmio) -> ([(u16, u16); 3], Option<Msix>, Option<u64>) {
+    let mut ranges = [(0, 0); 3];
     let mut msix = None;
+    let mut pcie = None;
     let status = config.read::<u16>(u64::from(pci::STATUS)).unwrap_or(0);
     if status & (1 << 4) == 0 {
-        return (ranges, msix);
+        return (ranges, msix, pcie);
     }
     let mut at = config.read::<u8>(u64::from(pci::CAPABILITIES)).unwrap_or(0) & 0xFC;
     // At most 48 capabilities fit in 0x40-0xFF; a loop in the list ends here.
@@ -342,11 +353,15 @@ fn capabilities(config: &Mmio) -> ([(u16, u16); 2], Option<Msix>) {
                     pba: ((pba & 7) as u8, u64::from(pba & !7)),
                 });
             }
+            pci::CAP_PCIE => {
+                ranges[2] = (start + 8, start + 10);
+                pcie = Some(u64::from(at));
+            }
             _ => {}
         }
         at = config.read::<u8>(u64::from(at) + 1).unwrap_or(0) & 0xFC;
     }
-    (ranges, msix)
+    (ranges, msix, pcie)
 }
 
 /// Checks a configuration access: width 1, 2 or 4, naturally aligned,
@@ -483,9 +498,11 @@ impl PciDevice {
         if state.bound.contains(&index) {
             return Err(Error::InvalidArgument);
         }
+        // A function level reset turns MSI-X off again: enable it anew.
+        let enabled = self.config.read::<u16>(msix.cap + 2).unwrap_or(0) & pci::MSIX_ENABLE != 0;
         let table = match state.table {
-            Some(t) => t,
-            None => {
+            Some(t) if enabled => t,
+            _ => {
                 let t = self.msix_enable(&msix)?;
                 state.table = Some(t);
                 t
@@ -554,6 +571,48 @@ impl PciDevice {
     /// sees it; `None` for bridges and other segments (not supported yet).
     pub fn requester_id(&self) -> Option<u16> {
         (!self.bridge && self.address >> 16 == 0).then_some(self.address as u16)
+    }
+
+    /// Function level reset (PCI Express), for `devmgr` between driver
+    /// instances: stops decoding and DMA, resets the function, waits the
+    /// 100 ms the specification asks for, then restores the BARs (the
+    /// kernel's record of them stays true) and the interrupt line. MSI-X is
+    /// enabled again by the next `msix_claim`. `NotFound` if the function
+    /// cannot do it.
+    pub fn reset(&self) -> Result<(), Error> {
+        let cap = self.pcie.ok_or(Error::NotFound)?;
+        let device_caps = self.config.read::<u32>(cap + 4).unwrap_or(0);
+        if self.bridge || device_caps & PCIE_FLR_CAPABLE == 0 {
+            return Err(Error::NotFound);
+        }
+        let bars: [u32; 6] = core::array::from_fn(|i| {
+            self.config
+                .read::<u32>(u64::from(pci::BAR0) + 4 * i as u64)
+                .unwrap_or(0)
+        });
+        let line = self.config.read::<u8>(0x3C).unwrap_or(0);
+        self.config.write::<u16>(u64::from(pci::COMMAND), 0);
+        let control = self.config.read::<u16>(cap + 8).unwrap_or(0);
+        self.config
+            .write::<u16>(cap + 8, control | PCIE_INITIATE_FLR);
+        crate::sched::sleep_until(
+            vros_keel::clock::raw_tsc() + crate::sched::ns_to_tsc(100_000_000),
+        );
+        // A function may answer with "retry" for a while after the reset.
+        for _ in 0..10 {
+            if self.config.read::<u16>(u64::from(pci::VENDOR_ID)) != Some(0xFFFF) {
+                break;
+            }
+            crate::sched::sleep_until(
+                vros_keel::clock::raw_tsc() + crate::sched::ns_to_tsc(10_000_000),
+            );
+        }
+        for (i, bar) in bars.iter().enumerate() {
+            self.config
+                .write::<u32>(u64::from(pci::BAR0) + 4 * i as u64, *bar);
+        }
+        self.config.write::<u8>(0x3C, line);
+        Ok(())
     }
 
     /// Allows bus mastering (attached to an IOMMU domain), or forbids it

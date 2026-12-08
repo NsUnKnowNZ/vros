@@ -158,6 +158,8 @@ fn clippy() -> Result<()> {
                 "suite",
                 "runner",
                 "supervisor",
+                "devmgr",
+                "m4check",
                 "vros-rt",
                 "vros-virtio",
             ],

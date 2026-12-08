@@ -21,8 +21,13 @@ impl Write for Sink {
     }
 }
 
+/// Held while one line is written, so lines from different CPUs do not
+/// interleave.
+static LINE: vros_keel::sync::SpinLock<()> = vros_keel::sync::SpinLock::new(());
+
 /// Writes formatted text from `source`.
 pub fn write(source: Source, args: fmt::Arguments<'_>) {
+    let _line = LINE.lock();
     let _ = Sink(source).write_fmt(args);
 }
 

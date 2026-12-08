@@ -177,7 +177,9 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
     ));
     // M4 devices (docs/plans/M4.md): the IOMMU, which every bus-mastering
     // device sits behind (ARCHITECTURE.md §3.3), a virtio-blk data disk of
-    // known bytes, and a virtio keyboard. The i8042 is part of q35.
+    // known bytes, and a virtio keyboard behind a PCI Express root port (so
+    // one device can do a function level reset and devmgr walks a bridge).
+    // The i8042 is part of q35.
     let (data, _) = crate::disk::data_disk()?;
     cmd.args(["-device", "intel-iommu,intremap=on"]);
     cmd.arg("-drive").arg(format!(
@@ -188,7 +190,9 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         "-device",
         "virtio-blk-pci,drive=data,disable-legacy=on,iommu_platform=on",
         "-device",
-        "virtio-keyboard-pci,disable-legacy=on,iommu_platform=on",
+        "pcie-root-port,id=rp1,chassis=1,slot=1",
+        "-device",
+        "virtio-keyboard-pci,bus=rp1,disable-legacy=on,iommu_platform=on",
     ]);
     match mode {
         Mode::Interactive => {

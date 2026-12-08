@@ -95,12 +95,29 @@ fn refuses_mistakes() {
 fn m4_test_manifest_parses() {
     let m = Manifest::parse(include_str!("../../../tools/m4/manifest.toml")).unwrap();
     let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["fs", "m4check", "flaky", "crash", "once", "chatty"]);
-    let check = &m.service[1];
+    assert_eq!(
+        names,
+        [
+            "fs", "devmgr", "m4check", "flaky", "crash", "once", "chatty"
+        ]
+    );
+    let check = &m.service[2];
     assert!(check.shutdown_on_exit);
     assert_eq!(check.limits.memory_mib, 8);
-    assert_eq!(m.service[5].log_kib, 1);
+    assert_eq!(m.service[6].log_kib, 1);
     let order = m.start_order().unwrap();
     let at = |i: usize| order.iter().position(|&o| o == i).unwrap();
-    assert!(at(0) < at(1), "fs starts before m4check");
+    assert!(
+        at(0) < at(2) && at(1) < at(2),
+        "fs and devmgr start before m4check"
+    );
+    assert_eq!(m.driver[0].provides, "test");
+}
+
+#[test]
+fn default_manifest_parses() {
+    let m = Manifest::parse(include_str!("../../../system/manifest.toml")).unwrap();
+    let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["fs", "devmgr"]);
+    assert!(m.service.iter().all(|s| !s.shutdown_on_exit));
 }

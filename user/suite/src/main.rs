@@ -106,6 +106,7 @@ const TESTS: &[Test] = &[
     ("devices::bars_and_ports", devices::bars_and_ports),
     ("devices::interrupts", devices::interrupts),
     ("devices::dma_through_iommu", devices::dma_through_iommu),
+    ("devices::function_reset", devices::function_reset),
     // Last: every call refused above must be in the denials ring.
     ("caps::every_denial_recorded", denials_recorded),
 ];

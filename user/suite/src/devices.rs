@@ -7,8 +7,9 @@ use vros_virtio::{Part, Queue, Transport};
 
 /// The first function on bus 0 with this vendor and device ID.
 fn find(root: Handle, vendor: u16, device: u16) -> Result<Handle, &'static str> {
-    for slot in 0..32 {
-        let Ok(d) = sys::pci_device_get(root, pci::address(0, 0, slot, 0)) else {
+    // The harness's devices sit on bus 0 or behind a root port on bus 1.
+    for (bus, slot) in (0..2).flat_map(|b| (0..32).map(move |s| (b, s))) {
+        let Ok(d) = sys::pci_device_get(root, pci::address(0, bus, slot, 0)) else {
             continue;
         };
         let id = ok_or(
@@ -20,7 +21,7 @@ fn find(root: Handle, vendor: u16, device: u16) -> Result<Handle, &'static str> 
         }
         ok_or(sys::handle_close(d), "close failed")?;
     }
-    Err("device not found on bus 0")
+    Err("device not found on bus 0 or 1")
 }
 
 /// Offset of capability `id`, if the function has it.
@@ -491,4 +492,63 @@ pub fn dma_through_iommu(_: &mut Ctx) -> Outcome {
     }
     ok_or(transport.unmap(), "unmap failed")?;
     ok_or(sys::handle_close(blk), "close failed")
+}
+
+/// `pci_reset`: the virtio keyboard (behind a PCI Express root port) can
+/// do a function level reset; its BARs survive it and decoding is off
+/// afterwards. Drivers cannot start a reset themselves.
+pub fn function_reset(cx: &mut Ctx) -> Outcome {
+    let root = startup::PCI_ROOT;
+    let input = find(root, 0x1AF4, 0x1052)?;
+    let express = capability(input, pci::CAP_PCIE)?.ok_or("no PCI Express capability")?;
+    let control = ok_or(sys::pci_config_read(input, express + 8, 2), "read failed")?;
+    cx.denied(
+        sys::pci_config_write(input, express + 8, 2, control | 0x8000),
+        nr::PCI_CONFIG_WRITE,
+        input,
+        Error::AccessDenied,
+    )?;
+    let bars = |d: Handle| -> Result<[u32; 6], &'static str> {
+        let mut v = [0; 6];
+        for (i, b) in v.iter_mut().enumerate() {
+            *b = ok_or(
+                sys::pci_config_read(d, pci::BAR0 + 4 * i as u32, 4),
+                "read failed",
+            )?;
+        }
+        Ok(v)
+    };
+    let before = bars(input)?;
+    let command = ok_or(sys::pci_config_read(input, pci::COMMAND, 2), "read failed")?;
+    ok_or(
+        sys::pci_config_write(
+            input,
+            pci::COMMAND,
+            2,
+            command | u32::from(pci::COMMAND_MEMORY),
+        ),
+        "command write refused",
+    )?;
+    let start = vros_rt::clock_ns();
+    ok_or(sys::pci_reset(input), "pci_reset failed")?;
+    let took_ms = (vros_rt::clock_ns() - start) / 1_000_000;
+    if took_ms < 100 {
+        return Err("the reset did not wait 100 ms");
+    }
+    if bars(input)? != before {
+        return Err("BARs changed across the reset");
+    }
+    let after = ok_or(sys::pci_config_read(input, pci::COMMAND, 2), "read failed")?;
+    if after & u32::from(pci::COMMAND_MEMORY) != 0 {
+        return Err("memory decoding still on after the reset");
+    }
+    crate::println!("measure: user::function_reset_ms {took_ms}");
+    let blk = find(root, 0x1AF4, 0x1042)?;
+    if sys::pci_reset(blk) != Err(Error::NotFound) {
+        return Err("virtio-blk on the root bus claims a function level reset");
+    }
+    for h in [input, blk] {
+        ok_or(sys::handle_close(h), "close failed")?;
+    }
+    Ok(())
 }

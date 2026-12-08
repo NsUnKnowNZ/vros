@@ -22,6 +22,7 @@ members = [
     "user/manifest",
     "user/supervisor",
     "user/m4check",
+    "user/devmgr",
     "tools/xtask",
 ]
 # Plain `cargo build` at the root only builds the host tool; every other crate is

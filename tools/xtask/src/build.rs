@@ -283,16 +283,27 @@ fn std_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     vros_archive::build(&files)
 }
 
-/// The boot archive of the M4 image: `init` starts `supervisor`, which
-/// starts the services of `tools/m4/manifest.toml`.
-fn m4_archive(target_dir: &Path) -> Result<Vec<u8>> {
+/// The boot archive of the system (`system/manifest.toml`) or of the M4
+/// image (`tools/m4/manifest.toml`): `init` starts `supervisor`, which
+/// starts the manifest's services.
+fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
-    let manifest = read(&root().join("tools").join("m4").join("manifest.toml"))?;
+    let manifest = if kind == Kind::M4 {
+        root().join("tools").join("m4").join("manifest.toml")
+    } else {
+        root().join("system").join("manifest.toml")
+    };
+    let manifest = read(&manifest)?;
     let mut owned: Vec<(String, u16, Vec<u8>)> = vec![
         (
             "bin/fs".into(),
             vros_archive::EXECUTABLE,
             read(&std_program("fs", target_dir)?)?,
+        ),
+        (
+            "bin/devmgr".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("devmgr", target_dir)?)?,
         ),
         (
             "bin/m4check".into(),
@@ -306,6 +317,9 @@ fn m4_archive(target_dir: &Path) -> Result<Vec<u8>> {
         ),
         ("etc/manifest.toml".into(), 0, manifest),
     ];
+    if kind != Kind::M4 {
+        owned.retain(|(path, _, _)| path != "bin/m4check");
+    }
     owned.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<(&str, u16, &[u8])> = owned
         .iter()
@@ -314,10 +328,12 @@ fn m4_archive(target_dir: &Path) -> Result<Vec<u8>> {
     vros_archive::build(&files)
 }
 
-/// Which disk image to build; they differ only in `BOOT.CFG`.
+/// Which disk image to build; they differ in `BOOT.CFG`, the first program
+/// and the boot archive.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// `build/vros.img`, for people.
+    /// `build/vros.img`, for people: `init` starts `supervisor` with the
+    /// default manifest (`system/manifest.toml`).
     Normal,
     /// `build/vros-test.img`: exits QEMU when `init` exits (M1 exit test).
     Test,
@@ -370,7 +386,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let archive = match kind {
         Kind::Std | Kind::Exit => Some(std_archive(&target_dir, kind)?),
-        Kind::M4 => Some(m4_archive(&target_dir)?),
+        Kind::Normal | Kind::M4 => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);

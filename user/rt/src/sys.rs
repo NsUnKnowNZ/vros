@@ -918,3 +918,9 @@ impl Registers {
         true
     }
 }
+
+/// Function level reset of a PCI function (its BARs are restored);
+/// `NotFound` if it has none.
+pub fn pci_reset(device: Handle) -> Result<(), Error> {
+    call(nr::PCI_RESET, [device as usize, 0, 0, 0, 0]).map(|_| ())
+}

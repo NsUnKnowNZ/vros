@@ -1,0 +1,21 @@
+# The default manifest (ARCHITECTURE.md §10.2): the services the supervisor
+# starts at boot and the drivers devmgr may start. It goes into the boot
+# archive of `build/vros.img` as `etc/manifest.toml`.
+
+[[service]]
+name = "fs"
+image = "bin/fs"
+reason = "file service for the boot archive"
+args = ["{boot-archive}", "{accept}"]
+capabilities = ["boot-archive", "accept"]
+restart = "always"
+threads = 4
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept"]
+restart = "always"
+memory_mib = 128
+processes = 8
