@@ -137,6 +137,7 @@ impl Signals {
                 return Err(WaitError::Stopped);
             }
             {
+                let _p = crate::prof::span(11);
                 let mut waiters = self.waiters.lock();
                 let bits = self.get();
                 if bits & mask != 0 {
@@ -152,6 +153,7 @@ impl Signals {
                 sched::prepare_to_block();
             }
             let timed_out = sched::block_until(deadline, sched::ns_to_tsc(sched::DEFAULT_SLACK_NS));
+            let _p = crate::prof::span(12);
             let me = sched::current();
             self.waiters.lock().retain(|w| match w {
                 Waiter::Thread { thread, .. } => !Arc::ptr_eq(thread, &me),

@@ -137,6 +137,7 @@ fn handle(call: Call) -> u64 {
 
 fn dispatch(call: Call) -> Result<usize, Error> {
     let thread = sched::current();
+    let head = crate::prof::span(16);
     let Some(process) = thread.process.clone() else {
         return Err(Error::UnknownCall);
     };
@@ -146,9 +147,17 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         process,
     };
     let [a0, a1, a2, a3, _a4] = call.args;
+    drop(head);
     let result = match call.nr as usize {
+        250 => {
+            crate::prof::control(a0 == 0, a1);
+            Ok(0)
+        }
         nr::LOG_WRITE => log_write(&cx, a0, a1),
-        nr::CLOCK_GET => Ok(clock::now_ns() as usize),
+        nr::CLOCK_GET => {
+            let _p = crate::prof::span(19);
+            Ok(clock::now_ns() as usize)
+        }
         nr::PROCESS_EXIT => process_exit(cx, a0 as i64),
         nr::PROCESS_SPAWN => process_spawn(&cx, a0, a1),
         nr::PROCESS_KILL => {
@@ -626,6 +635,7 @@ fn channel_create(cx: &Cx, out: u64) -> Result<usize, Error> {
 /// then fails). Each handle needs `TRANSFER`; neither end of `through`'s
 /// channel may be sent through it.
 fn build_message(cx: &Cx, through: &Endpoint, args: &MessageArgs) -> Result<Message, Error> {
+    let _p = crate::prof::span(3);
     let len = args.bytes_len as usize;
     let count = args.handles_len as usize;
     if len > MESSAGE_BYTES_MAX || count > MESSAGE_HANDLES_MAX {
@@ -660,6 +670,7 @@ fn build_message(cx: &Cx, through: &Endpoint, args: &MessageArgs) -> Result<Mess
 }
 
 fn read_message_args(cx: &Cx, ptr: u64, len: u64) -> Result<MessageArgs, Error> {
+    let _p = crate::prof::span(8);
     read_record::<{ MessageArgs::SIZE }>(cx, ptr, len).map(|b| MessageArgs::decode(&b))
 }
 
@@ -675,6 +686,7 @@ fn channel_send(cx: &Cx, h: u64, ptr: u64, len: u64) -> Result<usize, Error> {
     let msg = build_message(cx, &ep, &args)?;
     if args.reply_to != 0 {
         // Answering a call ends the billing to its caller.
+        let _p = crate::prof::span(6);
         cx.thread.end_donation();
         ep.reply(args.reply_to, msg)?;
     } else {
@@ -687,6 +699,7 @@ fn channel_send(cx: &Cx, h: u64, ptr: u64, len: u64) -> Result<usize, Error> {
 /// the buffers, kernel-stamped sender ids into the output fields. A call
 /// bills this thread to the caller until it replies.
 fn deliver(cx: &Cx, ptr: u64, mut args: MessageArgs, msg: Message) -> Result<usize, Error> {
+    let _p = crate::prof::span(4);
     args.call_id = msg.call_id;
     args.sender_pid = msg.sender_pid;
     args.sender_account = msg.sender_account.id;
@@ -728,7 +741,9 @@ fn too_small(cx: &Cx, ptr: u64, mut args: MessageArgs, bytes: usize, handles: us
 }
 
 fn channel_recv(cx: &Cx, h: u64, ptr: u64, len: u64, deadline_ns: u64) -> Result<usize, Error> {
+    let p = crate::prof::span(9);
     let ep = cx.channel(h, rights::READ)?;
+    drop(p);
     let args = read_message_args(cx, ptr, len)?;
     let max_bytes = (args.bytes_cap as usize).min(MESSAGE_BYTES_MAX);
     let max_handles = (args.handles_cap as usize).min(MESSAGE_HANDLES_MAX);

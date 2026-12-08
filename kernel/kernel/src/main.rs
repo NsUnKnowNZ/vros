@@ -22,6 +22,7 @@ mod log;
 mod memory;
 mod object;
 mod process;
+mod prof;
 mod sched;
 mod smp;
 mod syscalls;

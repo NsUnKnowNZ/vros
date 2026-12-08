@@ -520,6 +520,7 @@ fn program_timer(c: &mut Cpu, now: u64) {
 /// one). The current thread must already be marked if it is blocking or
 /// exiting. Returns when this thread runs again.
 pub fn schedule() {
+    let p0 = clock::raw_tsc();
     let irq = cpu::interrupts_enabled();
     cpu::disable_interrupts();
     let next_ctx = {
@@ -594,10 +595,18 @@ pub fn schedule() {
         }
         switch
     };
+    crate::prof::add(0, clock::raw_tsc().wrapping_sub(p0));
     if let Some(ctx) = next_ctx {
+        crate::prof::SWITCH_AT[cpu::index()].store(clock::raw_tsc(), Ordering::Relaxed);
         // No `Arc<Thread>` is held here: an exiting thread never comes back.
         task::switch_to(ctx).expect("CPU has no current context");
+        let t = clock::raw_tsc();
+        let at = crate::prof::SWITCH_AT[cpu::index()].swap(0, Ordering::Relaxed);
+        if at != 0 {
+            crate::prof::add(1, t.wrapping_sub(at));
+        }
         reap();
+        crate::prof::add(2, clock::raw_tsc().wrapping_sub(t));
     }
     if irq {
         interrupts::enable();
@@ -607,6 +616,7 @@ pub fn schedule() {
 /// Switches if the scheduler asked for it (end of slice, quota, a wake-up
 /// that should preempt). Called on the way back to user mode.
 pub fn preempt_point() {
+    let _p = crate::prof::span(10);
     let due = this_cpu().lock().need_resched;
     if due {
         schedule();
@@ -661,6 +671,7 @@ pub fn wake(t: &Arc<Thread>) -> bool {
 /// caller is about to block, or finishes what it is doing): the direct
 /// switch that makes synchronous IPC cheap.
 pub fn wake_handoff(t: &Arc<Thread>) -> bool {
+    let _p = crate::prof::span(15);
     wake_with(t, true)
 }
 
@@ -828,6 +839,7 @@ pub fn block_until(deadline: Option<u64>, slack: u64) -> bool {
         return false;
     }
     if let Some(deadline) = deadline {
+        let _p = crate::prof::span(17);
         let mut c = this_cpu().lock();
         c.timers.push(TimerEntry {
             deadline,
@@ -844,6 +856,7 @@ pub fn block_until(deadline: Option<u64>, slack: u64) -> bool {
     schedule();
     let me = current();
     if deadline.is_some() {
+        let _p = crate::prof::span(18);
         cancel_timers(&me, timer_cpu);
     }
     me.timed_out.load(Ordering::Relaxed)
