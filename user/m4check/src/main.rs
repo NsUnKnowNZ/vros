@@ -303,7 +303,7 @@ fn serve(client: Handle, restarts: u32, device: Handle, domain: Handle) {
 fn dma_outside(device: Handle, domain: Handle) -> Result<(), Error> {
     let t = Transport::new(device)?;
     t.negotiate(0)?;
-    let mut q = Queue::new(domain, 16)?;
+    let mut q = Queue::new(domain, t.queue_max(0).min(8))?;
     t.queue_enable(0, &mut q, vros_virtio::NO_VECTOR)?;
     t.driver_ok();
     let outside = Part {
