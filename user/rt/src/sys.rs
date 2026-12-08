@@ -155,6 +155,11 @@ pub fn thread_start(thread: Handle) -> Result<(), Error> {
     call(nr::THREAD_START, [thread as usize, 0, 0, 0, 0]).map(|_| ())
 }
 
+/// Sets the calling thread's thread pointer (FS base); see [`crate::tls`].
+pub fn thread_set_pointer(addr: usize) -> Result<(), Error> {
+    call(nr::THREAD_SET_POINTER, [addr, 0, 0, 0, 0]).map(|_| ())
+}
+
 /// Ends the calling thread.
 pub fn thread_exit(code: i32) -> ! {
     let _ = call(nr::THREAD_EXIT, [code as usize, 0, 0, 0, 0]);

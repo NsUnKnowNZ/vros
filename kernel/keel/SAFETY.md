@@ -81,3 +81,7 @@ cites it.
     with `interrupts::set_user_fault_hook`, which resolves it (demand paging)
     or ends the thread; NMI, double fault and machine check, and every fault
     taken in kernel mode, stay fatal.
+15. **FS belongs to user code.** The kernel never addresses memory through
+    FS. A context's FS base (`task::set_thread_pointer`) only ever holds an
+    address in the user half, so loading it into `IA32_FS_BASE` cannot
+    fault, and `switch_to` restores it for the thread that runs next.

@@ -61,6 +61,38 @@ pub struct Context {
     running: AtomicBool,
     fx: Box<UnsafeCell<FxArea>>,
     stack: Option<KernelStack>,
+    /// The user-mode FS base (the thread pointer user code finds its
+    /// thread-local data through); 0 until set.
+    fs_base: AtomicU64,
+}
+
+const IA32_FS_BASE: u32 = 0xC000_0100;
+
+/// Why a thread pointer was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadThreadPointer;
+
+/// Sets the user-mode thread pointer (FS base) of the context running on
+/// this CPU, now and whenever it runs again. It must be an address in the
+/// user half (a non-canonical value would fault in the kernel).
+pub fn set_thread_pointer(value: u64) -> Result<(), BadThreadPointer> {
+    if value >= crate::layout::USER_TOP {
+        return Err(BadThreadPointer);
+    }
+    let masked = !crate::arch::interrupts_enabled();
+    crate::arch::cli();
+    if let Some(ctx) = slots().current.as_ref() {
+        ctx.fs_base.store(value, Ordering::Relaxed);
+        // SAFETY: invariant 15. FS_BASE exists on every x86_64 CPU; the value is a
+        // canonical user address (checked above) and the kernel never uses
+        // FS, so only user code sees it.
+        unsafe { crate::arch::wrmsr(IA32_FS_BASE, value) };
+    }
+    if !masked {
+        // SAFETY: interrupts were enabled by the caller.
+        unsafe { crate::arch::sti() };
+    }
+    Ok(())
 }
 
 // SAFETY: `fx` is only touched by the CPU that switches away from or to the
@@ -164,6 +196,7 @@ impl Context {
             running: AtomicBool::new(false),
             fx: Box::new(UnsafeCell::new(FxArea::initial())),
             stack: Some(stack),
+            fs_base: AtomicU64::new(0),
         })
     }
 
@@ -175,6 +208,7 @@ impl Context {
             running: AtomicBool::new(true),
             fx: Box::new(UnsafeCell::new(FxArea::initial())),
             stack: None,
+            fs_base: AtomicU64::new(0),
         }
     }
 
@@ -278,6 +312,14 @@ pub fn switch_to(next: Arc<Context>) -> Result<(), SwitchError> {
     if let Some(top) = next.stack_top() {
         crate::gdt::set_rsp0(top);
         crate::syscall::set_kernel_rsp(top);
+    }
+    // User code can only make its FS base 0 (by loading a selector), so
+    // when both threads want 0 it already is.
+    let fs = next.fs_base.load(Ordering::Relaxed);
+    if fs != 0 || from.fs_base.load(Ordering::Relaxed) != 0 {
+        // SAFETY: invariant 15, as in `set_thread_pointer`: only checked user addresses
+        // are stored, and the kernel does not use FS.
+        unsafe { crate::arch::wrmsr(IA32_FS_BASE, fs) };
     }
     // Raw pointers into both contexts, taken while we still hold the Arcs;
     // the contexts live in the heap and do not move.

@@ -151,6 +151,9 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::CLOCK_GET => Ok(clock::now_ns() as usize),
         nr::PROCESS_EXIT => process_exit(cx, a0 as i64),
         nr::RANDOM_GET => random_get(&cx, a0, a1),
+        nr::THREAD_SET_POINTER => vros_keel::task::set_thread_pointer(a0)
+            .map(|()| 0)
+            .map_err(|_| Error::InvalidArgument),
         nr::PROCESS_SPAWN => process_spawn(&cx, a0, a1),
         nr::PROCESS_KILL => {
             cx.process(a0, rights::MANAGE)?.kill(a1 as i64);

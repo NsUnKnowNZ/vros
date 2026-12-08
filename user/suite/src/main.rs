@@ -18,6 +18,7 @@ vros_rt::entry!(main);
 mod ipc;
 mod procs;
 mod random;
+mod tls;
 
 type Outcome = Result<(), &'static str>;
 
@@ -65,6 +66,7 @@ const TESTS: &[Test] = &[
     ("memory::mapped_writes_reach_object", mapped_writes),
     ("memory::unmapped_access_ends_thread", unmapped_access),
     ("threads::create_start_exit", threads_run),
+    ("threads::tls_keys_are_per_thread", tls::keys_are_per_thread),
     ("time::timer_fires_on_time", timer_on_time),
     ("wait::waitset_reports_ready", waitset_ready),
     ("sched::fair_share_between_equal_threads", fair_share),

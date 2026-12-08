@@ -14,6 +14,7 @@ pub use vros_abi::{
 };
 
 pub mod sys;
+pub mod tls;
 
 #[inline(always)]
 fn syscall(number: usize, args: [usize; 5]) -> usize {
@@ -153,11 +154,22 @@ macro_rules! entry {
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
         extern "C" fn _start(arg: u64) -> ! {
-            $crate::STARTUP_ARG.store(arg, core::sync::atomic::Ordering::Relaxed);
-            let main: fn() -> i32 = $main;
-            $crate::exit(main())
+            $crate::start(arg, $main)
         }
     };
+}
+
+static MAIN_TLS: tls::Block = tls::Block::new();
+
+/// What [`entry!`]'s `_start` does: records the start-up argument, gives
+/// the main thread its thread-local block, runs `main` and exits with its
+/// result.
+pub fn start(arg: u64, main: fn() -> i32) -> ! {
+    STARTUP_ARG.store(arg, core::sync::atomic::Ordering::Relaxed);
+    if tls::install_static(&MAIN_TLS).is_err() {
+        exit(126);
+    }
+    exit(main())
 }
 
 #[panic_handler]

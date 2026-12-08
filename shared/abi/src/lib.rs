@@ -77,6 +77,10 @@ pub mod nr {
     pub const THREAD_SET_AFFINITY: usize = 45;
     /// `thread_yield()`.
     pub const THREAD_YIELD: usize = 46;
+    /// `thread_set_pointer(addr)`: sets the calling thread's FS base, the
+    /// thread pointer through which user code finds its thread-local data
+    /// (`addr` must be in the user half).
+    pub const THREAD_SET_POINTER: usize = 47;
 
     /// `mo_create(size) -> h`: a demand-zero memory object, committed in full.
     pub const MO_CREATE: usize = 50;
