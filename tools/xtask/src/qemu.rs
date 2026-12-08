@@ -7,17 +7,36 @@ use crate::{Result, root};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
+/// Finds QEMU: `VROS_QEMU`, then the usual Windows install locations (MSYS2
+/// first, the build CI uses), then `PATH`. The directory it is found in is
+/// also where the OVMF firmware is looked for.
 fn qemu_binary() -> PathBuf {
     if let Some(path) = std::env::var_os("VROS_QEMU") {
         return path.into();
     }
+    let exe = if cfg!(windows) {
+        "qemu-system-x86_64.exe"
+    } else {
+        "qemu-system-x86_64"
+    };
+    let mut dirs: Vec<PathBuf> = Vec::new();
     if cfg!(windows) {
-        let default = Path::new(r"C:\Program Files\qemu\qemu-system-x86_64.exe");
-        if default.exists() {
-            return default.to_path_buf();
+        for dir in [
+            r"C:\msys64\ucrt64\bin",
+            r"C:\msys64\clang64\bin",
+            r"C:\msys64\mingw64\bin",
+            r"C:\Program Files\qemu",
+        ] {
+            dirs.push(dir.into());
         }
     }
-    PathBuf::from("qemu-system-x86_64")
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.into_iter()
+        .map(|d| d.join(exe))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(exe))
 }
 
 /// Locates the OVMF code and variable-store images.
@@ -75,8 +94,10 @@ fn firmware() -> Result<(PathBuf, Option<PathBuf>)> {
             (code, vars)
         })
         .ok_or_else(|| {
-            "OVMF firmware not found; install it or set VROS_OVMF_CODE (see docs/DEV_SETUP.md)"
-                .into()
+            format!(
+                "OVMF firmware not found (QEMU: {}); install it or set VROS_OVMF_CODE (see docs/DEV_SETUP.md)",
+                qemu.display()
+            )
         })
 }
 

@@ -12,9 +12,9 @@ Linux (CI). There is no Nix and no shell scripting: everything goes through
    bare-metal targets).
 2. **QEMU:** the version CI uses is QEMU from MSYS2. Install MSYS2
    (<https://www.msys2.org/>), then run `pacman -S mingw-w64-ucrt-x86_64-qemu`
-   in the UCRT64 shell. Set `VROS_QEMU` to
-   `C:\msys64\ucrt64\bin\qemu-system-x86_64.exe`; `xtask` finds the OVMF
-   firmware (`ucrt64\share\qemu\edk2-x86_64-code.fd` and
+   in the UCRT64 shell. `xtask` finds QEMU in `C:\msys64\ucrt64\bin`
+   (also `clang64`, `mingw64`, `C:\Program Files\qemu`, then `PATH`; set
+   `VROS_QEMU` to override) and the OVMF firmware (`ucrt64\share\qemu\edk2-x86_64-code.fd` and
    `edk2-i386-vars.fd`) next to it. The QEMU for Windows installer
    (<https://qemu.weilnetz.de/w64/>, also packaged by Chocolatey and winget)
    is still found automatically at `C:\Program Files\qemu`, but its
