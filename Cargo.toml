@@ -17,11 +17,14 @@ members = [
     "user/stdcheck",
     "user/fs",
     "user/runner",
+    "user/m3exit",
     "tools/xtask",
 ]
 # Plain `cargo build` at the root only builds the host tool; every other crate is
 # built by `cargo xtask build` with its own target.
 default-members = ["tools/xtask"]
+# Crate test suites (M3) are copied and built under target/crate-tests.
+exclude = ["target"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,4 @@
+# VROS has no signals: the crate is empty there.
+=== src/lib.rs
+<<< #![doc(test(attr(deny(warnings))))]
++++ #![cfg(not(target_os = "vros"))]

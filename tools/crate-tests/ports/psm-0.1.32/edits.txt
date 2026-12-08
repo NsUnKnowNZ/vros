@@ -1,0 +1,8 @@
+# No stack switching on VROS: no assembly, and so no C toolchain needed to
+# assemble it. stacker then grows nothing and just calls the closure.
+=== build.rs
+<<<     let mut cfg = cc::Build::new();
++++     if os == "vros" {
++++         return;
++++     }
++++

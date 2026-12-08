@@ -69,6 +69,10 @@ const TESTS: &[Test] = &[
     ("threads::create_start_exit", threads_run),
     ("threads::tls_keys_are_per_thread", tls::keys_are_per_thread),
     ("threads::rt_spawn_and_join", tls::rt_spawn_and_join),
+    (
+        "threads::rt_detached_stacks_are_freed",
+        tls::rt_detached_stacks_are_freed,
+    ),
     ("time::timer_fires_on_time", timer_on_time),
     ("wait::waitset_reports_ready", waitset_ready),
     ("sched::fair_share_between_equal_threads", fair_share),

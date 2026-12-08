@@ -320,6 +320,7 @@ fn std_check(image: &build::Image, smp: u32) -> Result<bool> {
             failed.join("; ")
         },
     });
+    runner_check(&session, &mut checks);
     exit_checks(&session, &mut checks);
     let passed = checks.iter().all(|c| c.ok);
     let report = session_report(
@@ -333,6 +334,148 @@ fn std_check(image: &build::Image, smp: u32) -> Result<bool> {
     );
     print_report(&format!("std-smp{smp}-report.txt"), &report, passed);
     Ok(passed)
+}
+
+/// `runner` (the std images' first process) ran every program of its
+/// `etc/run` and each exited with 0.
+fn runner_check(session: &Session, checks: &mut Vec<Check>) {
+    let summary = session.lines.iter().find_map(|(_, l)| {
+        l.split("runner: ")
+            .nth(1)
+            .filter(|r| r.contains(" programs, "))
+    });
+    let failed: Vec<&str> = session
+        .lines
+        .iter()
+        .filter_map(|(_, l)| l.split("runner: FAILED: ").nth(1))
+        .collect();
+    checks.push(Check {
+        name: "every program in etc/run exits with 0",
+        ok: summary.is_some_and(|s| s.ends_with(" 0 failed")) && failed.is_empty(),
+        detail: match (summary, failed.is_empty()) {
+            (None, _) => "no \"runner: N programs\" line".into(),
+            (Some(s), true) => s.to_string(),
+            (Some(s), false) => format!("{s}: {}", failed.join("; ")),
+        },
+    });
+}
+
+/// `cargo xtask test --m3`: the M3 exit criterion (ROADMAP.md) on 1 and 4
+/// CPUs: `m3exit` (64 threads, mpsc, Instant, std::fs) and the unit and
+/// integration tests of regex, serde_json, hashbrown and crossbeam-channel.
+pub fn run_m3() -> Result<()> {
+    let image = build::image(build::Kind::Exit, None)?;
+    println!("M3 image: {}", image.summary());
+    let mut ok = true;
+    for smp in [4, 1] {
+        ok &= m3_check(&image, smp)?;
+    }
+    if ok {
+        println!("M3 exit criterion: PASSED (reports in build/)");
+        Ok(())
+    } else {
+        Err("M3 exit criterion FAILED (reports in build/)".into())
+    }
+}
+
+/// Extra time for the M3 run (the test suites start thousands of
+/// processes), in seconds; `VROS_M3_TIMEOUT` overrides it.
+fn m3_extra() -> Duration {
+    Duration::from_secs(
+        std::env::var("VROS_M3_TIMEOUT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1800),
+    )
+}
+
+fn m3_check(image: &build::Image, smp: u32) -> Result<bool> {
+    let session = boot(&image.path, smp, false, m3_extra())?;
+    let mut checks = Vec::new();
+    let threads = session.lines.iter().any(|(_, l)| l.contains("m3exit: ok"));
+    let thread_failures: Vec<&str> = session
+        .lines
+        .iter()
+        .filter_map(|(_, l)| l.split("m3exit: FAILED: ").nth(1))
+        .collect();
+    checks.push(Check {
+        name: "64 threads with mpsc, Instant and std::fs reads (m3exit)",
+        ok: threads && thread_failures.is_empty(),
+        detail: if thread_failures.is_empty() {
+            measure_text(&session, "user::m3exit_ms").map_or_else(
+                || {
+                    if threads {
+                        "ok".into()
+                    } else {
+                        "no \"m3exit: ok\" line".into()
+                    }
+                },
+                |m| format!("ok, {m} ms"),
+            )
+        } else {
+            thread_failures.join("; ")
+        },
+    });
+    // Each test binary ends with libtest's summary line; `runner` says
+    // which binary it was.
+    let mut results = Vec::new();
+    let mut last_result = None;
+    for (_, l) in &session.lines {
+        if let Some(r) = l.split("test result: ").nth(1) {
+            last_result = Some(r.to_string());
+        } else if let Some(done) = l.split("runner: ").nth(1) {
+            let program = done.split(" exited with ").next().unwrap_or(done);
+            let program = program.strip_prefix("FAILED: ").unwrap_or(program);
+            if program.starts_with("tests/") {
+                let result = last_result
+                    .take()
+                    .unwrap_or_else(|| "no test result line".into());
+                results.push(format!("{program}: {result}"));
+            }
+        }
+    }
+    // "ok. 61 passed; 0 failed; 2 ignored; 0 measured; ..."
+    let count = |what: &str| -> u64 {
+        results
+            .iter()
+            .flat_map(|r| r.split(';'))
+            .filter_map(|part| {
+                let n = part.trim().strip_suffix(what)?.trim_end();
+                n.rsplit(' ').next()?.parse::<u64>().ok()
+            })
+            .sum()
+    };
+    let (passed, failed, ignored) = (count("passed"), count("failed"), count("ignored"));
+    // Skipped with `--skip` (tools/crate-tests/README.md says why).
+    let skipped = count("filtered out");
+    checks.push(Check {
+        name: "crate test suites (regex, serde_json, hashbrown, crossbeam-channel)",
+        ok: !results.is_empty() && failed == 0 && results.iter().all(|r| r.contains(": ok.")),
+        detail: format!(
+            "{} test binaries: {passed} passed, {failed} failed, {ignored} ignored, {skipped} skipped",
+            results.len()
+        ),
+    });
+    runner_check(&session, &mut checks);
+    exit_checks(&session, &mut checks);
+    let ok = checks.iter().all(|c| c.ok);
+    let mut report = session_report(
+        &format!(
+            "VROS M3 exit criterion, {smp} CPU(s) ({})\nimage sha256 {}\n\ntest binaries:\n{}",
+            accel_label(),
+            image.sha256,
+            results.join("\n")
+        ),
+        &session,
+        &checks,
+    );
+    report.push('\n');
+    print_report(&format!("m3-smp{smp}-report.txt"), &report, ok);
+    for r in &results {
+        println!("  {smp} CPU: {r}");
+    }
+    print_measures(&session, smp);
+    Ok(ok)
 }
 
 /// Everything after `name ` on a `measure:` line.

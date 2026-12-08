@@ -1,6 +1,7 @@
 //! Threads with a stack and TLS block of their own, as std's
 //! `thread::spawn` needs, plus sleeping and the CPU count.
 
+use crate::lock::Lock;
 use crate::sys::{self, Handle};
 use crate::{Error, perm, signal, startup, tls, topic};
 use core::mem::{align_of, size_of};
@@ -23,14 +24,35 @@ struct Start {
 }
 
 /// A running (or finished) thread. Dropping it without [`Thread::join`]
-/// detaches it: the thread runs on, and its stack region stays mapped
-/// for the life of the process (a thread cannot unmap the stack it runs
-/// on).
-#[derive(Debug)]
+/// detaches it: the thread runs on, and its stack region is freed once it
+/// has ended, by a later `spawn` or detach (a thread cannot unmap the
+/// stack it runs on).
+#[derive(Debug, Clone, Copy)]
 pub struct Thread {
     handle: Handle,
     region: usize,
     len: usize,
+}
+
+/// Detached threads whose regions wait to be freed. When the list is full
+/// a detached thread's region stays mapped until the process exits.
+const DETACHED_MAX: usize = 1024;
+
+static DETACHED: Lock<[Option<Thread>; DETACHED_MAX]> = Lock::new([None; DETACHED_MAX]);
+
+/// Frees the regions of detached threads that have ended.
+fn reap(list: &mut [Option<Thread>; DETACHED_MAX]) {
+    for slot in list.iter_mut() {
+        if let Some(t) = slot
+            // A deadline in the past only polls.
+            && sys::object_wait_one(t.handle, signal::TERMINATED, 1).is_ok()
+        {
+            let _ = sys::handle_close(t.handle);
+            // The thread has ended, so nothing runs on this stack any more.
+            let _ = sys::vm_unmap(t.region, t.len);
+            *slot = None;
+        }
+    }
 }
 
 /// Starts a thread that runs `entry(arg)` on a stack of at least
@@ -41,6 +63,7 @@ pub struct Thread {
 /// every mapping, so a stack overflow faults instead of running into
 /// other memory.
 pub fn spawn(stack_size: usize, entry: fn(usize), arg: usize) -> Result<Thread, Error> {
+    reap(&mut DETACHED.lock());
     let stack = stack_size.max(MIN_STACK).next_multiple_of(PAGE);
     let top = (size_of::<tls::Block>() + size_of::<Start>() + 64).next_multiple_of(PAGE);
     let len = stack + top;
@@ -94,11 +117,10 @@ extern "C" fn trampoline(start: usize) -> ! {
 impl Thread {
     /// Waits for the thread to end, then frees its stack.
     pub fn join(self) -> Result<(), Error> {
-        let this = core::mem::ManuallyDrop::new(self);
-        sys::object_wait_one(this.handle, signal::TERMINATED, 0)?;
-        let _ = sys::handle_close(this.handle);
+        sys::object_wait_one(self.handle, signal::TERMINATED, 0)?;
+        let _ = sys::handle_close(self.handle);
         // The thread has ended, so nothing runs on this stack any more.
-        sys::vm_unmap(this.region, this.len)
+        sys::vm_unmap(self.region, self.len)
     }
 
     /// The kernel handle of the thread.
@@ -107,9 +129,18 @@ impl Thread {
     }
 }
 
-impl Drop for Thread {
-    fn drop(&mut self) {
-        let _ = sys::handle_close(self.handle);
+impl Thread {
+    /// Lets the thread run on without a joiner; its region is freed after
+    /// it ends.
+    pub fn detach(self) {
+        let mut list = DETACHED.lock();
+        reap(&mut list);
+        match list.iter_mut().find(|s| s.is_none()) {
+            Some(slot) => *slot = Some(self),
+            None => {
+                let _ = sys::handle_close(self.handle);
+            }
+        }
     }
 }
 

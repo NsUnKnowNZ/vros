@@ -1,0 +1,5 @@
+# VROS has no signals: the crate is empty there. crossbeam-channel uses it
+# only in an example, which is not built.
+=== src/lib.rs
+<<< #![doc(
++++ #![cfg(not(target_os = "vros"))]

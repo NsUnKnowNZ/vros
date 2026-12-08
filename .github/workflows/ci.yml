@@ -96,6 +96,57 @@ jobs:
             build/vros-test.img.sha256
             build/pieces/
 
+  # M3 exit criterion: the regex, serde_json, hashbrown and crossbeam-channel
+  # test suites and the 64-thread std program, on 4 and 1 vCPUs. Per-binary
+  # results are printed in the log.
+  m3-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install QEMU and OVMF
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: M3 exit criterion
+        run: cargo xtask test --m3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m3-linux-results
+          path: build/m3-smp*-report.txt
+
+  m3-windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-qemu
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: M3 exit criterion (TCG)
+        timeout-minutes: 70
+        run: cargo xtask test --m3
+        env:
+          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
+          VROS_ACCEL: tcg
+          VROS_TEST_TIMEOUT: "90"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: m3-windows-results
+          path: build/m3-smp*-report.txt
+
   same-image:
     needs: [linux, windows]
     runs-on: ubuntu-24.04

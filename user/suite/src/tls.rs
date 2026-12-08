@@ -100,3 +100,44 @@ pub fn rt_spawn_and_join(_: &mut crate::Ctx) -> Outcome {
     }
     Ok(())
 }
+
+static DETACHED_RAN: AtomicUsize = AtomicUsize::new(0);
+
+fn detached_thread(_: usize) {
+    DETACHED_RAN.fetch_add(1, Ordering::SeqCst);
+}
+
+/// A detached thread's stack is freed once it has ended (by a later spawn):
+/// 64 detached threads with 4 MiB stacks leave no 256 MiB behind.
+pub fn rt_detached_stacks_are_freed(_: &mut crate::Ctx) -> Outcome {
+    use vros_rt::thread;
+    const N: usize = 64;
+    const STACK: usize = 4 << 20;
+    let committed = || {
+        sys::system_stats(vros_rt::startup::ACCOUNT)
+            .map(|s| s.committed)
+            .map_err(|_| "system_stats failed")
+    };
+    let before = committed()?;
+    for _ in 0..N {
+        ok_or(thread::spawn(STACK, detached_thread, 0), "spawn failed")?.detach();
+    }
+    let deadline = ms_from_now(5000);
+    while DETACHED_RAN.load(Ordering::SeqCst) < N {
+        if vros_rt::clock_ns() > deadline {
+            return Err("detached threads did not run");
+        }
+        thread::yield_now();
+    }
+    // Let the last ones end, then a spawn reaps them.
+    thread::sleep_until(ms_from_now(20));
+    ok_or(
+        ok_or(thread::spawn(0, detached_thread, 0), "spawn failed")?.join(),
+        "join failed",
+    )?;
+    let after = committed()?;
+    if after > before + 8 * STACK as u64 {
+        return Err("detached threads' stacks were not freed");
+    }
+    Ok(())
+}

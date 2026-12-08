@@ -1,0 +1,18 @@
+# VROS: random bytes from std's SystemRng (the kernel's random_get).
+=== src/lib.rs
+<<< #![no_std]
++++ #![cfg_attr(target_os = "vros", feature(random))]
+=== src/lib.rs
+<<<     } else if #[cfg(all(feature = "rdrand",
++++     } else if #[cfg(target_os = "vros")] {
++++         mod imp {
++++             extern crate std;
++++             use crate::{util::uninit_slice_fill_zero, Error};
++++             use core::mem::MaybeUninit;
++++             use std::random::{Rng, SystemRng};
++++
++++             pub fn getrandom_inner(dest: &mut [MaybeUninit<u8>]) -> Result<(), Error> {
++++                 SystemRng.fill_bytes(uninit_slice_fill_zero(dest));
++++                 Ok(())
++++             }
++++         }

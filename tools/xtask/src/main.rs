@@ -3,10 +3,11 @@
 //! Runs the same way on Windows and Linux (ROADMAP.md, test infrastructure).
 //!
 //! ```text
-//! cargo xtask build [--test|--suite|--std]  build build/vros.img (or vros-test.img, ...)
+//! cargo xtask build [--test|--suite|--std|--m3]  build build/vros.img (or vros-test.img, ...)
 //! cargo xtask run                build and boot in a QEMU window
 //! cargo xtask test [--bless | --std]     the exit tests: M1 boot test, then the test suite on 1 and 4 CPUs
 //! cargo xtask test --std         only the std checks
+//! cargo xtask test --m3          the M3 exit criterion (crate test suites, 64 threads) on 1 and 4 CPUs
 //! cargo xtask repro              build twice from clean target dirs and compare images
 //! cargo xtask lint               unsafe-code gate + clippy on every target
 //! cargo xtask sysroot            prepare the patched std sources (target/vros-std)
@@ -14,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 mod build;
+mod crates;
 mod image;
 mod lint;
 mod qemu;
@@ -49,6 +51,8 @@ fn main() -> ExitCode {
                 build::Kind::Suite
             } else if flag("--std") {
                 build::Kind::Std
+            } else if flag("--m3") {
+                build::Kind::Exit
             } else {
                 build::Kind::Normal
             };
@@ -58,13 +62,14 @@ fn main() -> ExitCode {
             build::image(build::Kind::Normal, None).and_then(|img| qemu::run_interactive(&img.path))
         }
         Some("test") if flag("--std") => test::run_std(),
+        Some("test") if flag("--m3") => test::run_m3(),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
         Some("sysroot") => sysroot::prepare().map(|_| ()),
         _ => {
             println!(
-                "usage: cargo xtask <build [--test | --suite | --std] | run | test [--bless | --std] | repro | lint | sysroot>"
+                "usage: cargo xtask <build [--test | --suite | --std | --m3] | run | test [--bless | --std | --m3] | repro | lint | sysroot>"
             );
             Ok(())
         }

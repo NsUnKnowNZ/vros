@@ -33,9 +33,17 @@ impl Thread {
     }
 
     pub fn join(self) {
-        if self.inner.join().is_err() {
+        let this = crate::mem::ManuallyDrop::new(self);
+        if this.inner.join().is_err() {
             rtabort!("joining a thread failed");
         }
+    }
+}
+
+impl Drop for Thread {
+    /// Dropped without `join`: detached.
+    fn drop(&mut self) {
+        self.inner.detach();
     }
 }
 

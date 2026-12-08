@@ -33,19 +33,23 @@ impl Image {
 }
 
 /// Flags that make the output independent of where and on which OS it was built.
-fn reproducible_flags() -> Vec<String> {
+pub fn reproducible_flags() -> Vec<String> {
     let mut flags = vec!["-Zlocation-detail=none".to_string()];
     flags.push(format!("--remap-path-prefix={}=/vros", root().display()));
-    let cargo_home = std::env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| home_dir().map(|h| h.join(".cargo")));
-    if let Some(home) = cargo_home {
+    if let Some(home) = cargo_home() {
         flags.push(format!("--remap-path-prefix={}=/cargo", home.display()));
     }
     if let Some(sysroot) = sysroot() {
         flags.push(format!("--remap-path-prefix={sysroot}=/rust"));
     }
     flags
+}
+
+/// `$CARGO_HOME`, by default `~/.cargo`.
+pub fn cargo_home() -> Option<PathBuf> {
+    std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".cargo")))
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -67,7 +71,7 @@ fn sysroot() -> Option<String> {
 /// Set when this program runs as cargo's `RUSTC_WRAPPER` (see `rustc_wrapper`).
 pub const WRAPPER_ENV: &str = "VROS_XTASK_RUSTC_WRAPPER";
 
-fn wrapper() -> Result<PathBuf> {
+pub fn wrapper() -> Result<PathBuf> {
     std::env::current_exe().map_err(|e| format!("cannot find the xtask binary: {e}"))
 }
 
@@ -170,7 +174,7 @@ fn cargo(
     Ok(target_dir.join(triple).join("release"))
 }
 
-fn user_target() -> String {
+pub fn user_target() -> String {
     root()
         .join("targets")
         .join("x86_64-unknown-vros.json")
@@ -178,7 +182,7 @@ fn user_target() -> String {
         .into_owned()
 }
 
-fn user_link_script() -> String {
+pub fn user_link_script() -> String {
     format!(
         "-Clink-arg=-T{}",
         root().join("targets").join("user.ld").display()
@@ -204,6 +208,13 @@ pub fn user_program(package: &str, target_dir: &Path) -> Result<PathBuf> {
 
 /// Builds a std program against the patched std (`cargo xtask sysroot`),
 /// in `<target>/std-<stamp>` (see `sysroot::std_stamp`).
+/// Cargo flags that build std from the patched sources for the VROS target.
+pub const STD_BUILD_FLAGS: [&str; 3] = [
+    "-Zbuild-std=std,panic_abort",
+    "-Zbuild-std-features=compiler-builtins-mem",
+    "-Zjson-target-spec",
+];
+
 pub fn std_program(package: &str, target_dir: &Path) -> Result<PathBuf> {
     let library = crate::sysroot::prepare()?;
     let target_dir = std_target_dir(target_dir)?;
@@ -211,11 +222,7 @@ pub fn std_program(package: &str, target_dir: &Path) -> Result<PathBuf> {
         package,
         &user_target(),
         &[&user_link_script()],
-        &[
-            "-Zbuild-std=std,panic_abort",
-            "-Zbuild-std-features=compiler-builtins-mem",
-            "-Zjson-target-spec",
-        ],
+        &STD_BUILD_FLAGS,
         &[(crate::sysroot::SRC_ROOT_ENV, &library)],
         &target_dir,
     )
@@ -236,22 +243,43 @@ pub fn std_target_dir(target_dir: &Path) -> Result<PathBuf> {
     Ok(target_dir.join(name))
 }
 
-/// The std image's boot archive: `fs`, the std programs, `etc/run` (what
-/// `runner` starts) and test data that `stdcheck` reads back.
-fn std_archive(target_dir: &Path) -> Result<Vec<u8>> {
+/// The boot archive of the std image (`fs`, `stdcheck`, test data it reads
+/// back) or of the M3 exit image (`fs`, `m3exit`, the crate test suites).
+/// `etc/run` lists what `runner` starts.
+fn std_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let fs = read(&std_program("fs", target_dir)?)?;
-    let stdcheck = read(&std_program("stdcheck", target_dir)?)?;
     // 200 KiB of known bytes: reads cross the 64 KiB copy limit.
     let pattern: Vec<u8> = (0..200 * 1024u32).map(|i| (i % 251) as u8).collect();
-    let files: [(&str, u16, &[u8]); 6] = [
-        ("bin/fs", vros_archive::EXECUTABLE, &fs),
-        ("bin/stdcheck", vros_archive::EXECUTABLE, &stdcheck),
-        ("etc/run", 0, b"bin/stdcheck alpha beta\n"),
-        ("data/hello.txt", 0, b"hello from the boot archive\n"),
-        ("data/pattern.bin", 0, &pattern),
-        ("data/sub/empty", 0, b""),
-    ];
+    let mut owned: Vec<(String, u16, Vec<u8>)> = Vec::new();
+    let mut run = String::new();
+    if kind == Kind::Exit {
+        let m3exit = read(&std_program("m3exit", target_dir)?)?;
+        owned.push(("bin/m3exit".into(), vros_archive::EXECUTABLE, m3exit));
+        run.push_str("bin/m3exit\n");
+        for t in crate::crates::build()? {
+            run.push_str(&format!("{} -q {}\n", t.path, t.args));
+            owned.push((t.path, vros_archive::EXECUTABLE, t.bytes));
+        }
+    } else {
+        let stdcheck = read(&std_program("stdcheck", target_dir)?)?;
+        owned.push(("bin/stdcheck".into(), vros_archive::EXECUTABLE, stdcheck));
+        run.push_str("bin/stdcheck alpha beta\n");
+        owned.push((
+            "data/hello.txt".into(),
+            0,
+            b"hello from the boot archive\n".to_vec(),
+        ));
+        owned.push(("data/sub/empty".into(), 0, Vec::new()));
+    }
+    owned.push(("bin/fs".into(), vros_archive::EXECUTABLE, fs));
+    owned.push(("data/pattern.bin".into(), 0, pattern));
+    owned.push(("etc/run".into(), 0, run.into_bytes()));
+    owned.sort_by(|a, b| a.0.cmp(&b.0));
+    let files: Vec<(&str, u16, &[u8])> = owned
+        .iter()
+        .map(|(p, f, b)| (p.as_str(), *f, b.as_slice()))
+        .collect();
     vros_archive::build(&files)
 }
 
@@ -267,8 +295,12 @@ pub enum Kind {
     Suite,
     /// `build/vros-idle.img`: `init` measures the idle system for 60 s.
     Idle,
-    /// `build/vros-std.img`: the std program `stdcheck` in place of `init`.
+    /// `build/vros-std.img`: `runner` in place of `init`, running the std
+    /// program `stdcheck` from the boot archive.
     Std,
+    /// `build/vros-m3.img`: like `Std`, running the M3 exit criterion's
+    /// programs (`m3exit` and the crate test suites).
+    Exit,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -298,12 +330,12 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     // std image the test runner, which runs programs from the boot archive.
     let init = match kind {
         Kind::Suite => user_program("suite", &target_dir)?,
-        Kind::Std => user_program("runner", &target_dir)?,
+        Kind::Std | Kind::Exit => user_program("runner", &target_dir)?,
         _ => user_program("init", &target_dir)?,
     };
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let archive = match kind {
-        Kind::Std => Some(std_archive(&target_dir)?),
+        Kind::Std | Kind::Exit => Some(std_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -352,6 +384,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::Suite => "vros-suite.img",
         Kind::Idle => "vros-idle.img",
         Kind::Std => "vros-std.img",
+        Kind::Exit => "vros-m3.img",
     };
     let path = out_dir.join(name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

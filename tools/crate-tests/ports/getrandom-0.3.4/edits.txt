@@ -1,0 +1,21 @@
+# VROS: random bytes from std's SystemRng (the kernel's random_get).
+=== src/lib.rs
+<<< #![no_std]
++++ #![cfg_attr(target_os = "vros", feature(random))]
+=== src/backends.rs
+<<<     } else if #[cfg(target_os = "solid_asp3")] {
++++     } else if #[cfg(target_os = "vros")] {
++++         mod vros {
++++             extern crate std;
++++             use crate::{util::uninit_slice_fill_zero, Error};
++++             use core::mem::MaybeUninit;
++++             use std::random::{Rng, SystemRng};
++++
++++             pub use crate::util::{inner_u32, inner_u64};
++++
++++             pub fn fill_inner(dest: &mut [MaybeUninit<u8>]) -> Result<(), Error> {
++++                 SystemRng.fill_bytes(uninit_slice_fill_zero(dest));
++++                 Ok(())
++++             }
++++         }
++++         pub use vros::*;

@@ -20,3 +20,12 @@ has been copied from other projects.
 | `fatfs` 0.3 | MIT | Writes the FAT32 EFI system partition. |
 | `png` 0.18 | MIT OR Apache-2.0 | Golden screenshots. |
 | `sha2` 0.10 | MIT OR Apache-2.0 | Image hashes for the reproducibility check. |
+
+## Test inputs only (M3 exit criterion)
+
+The test suites of regex 1.13.2, serde_json 1.0.157, hashbrown 0.16.1 and
+crossbeam-channel 0.5.17 (with their dev-dependencies, pinned in
+`tools/crate-tests/locks/`) are built into `build/vros-m3.img` only, to
+test the std port. Nothing in VROS depends on them. Six of their test-only
+dependencies get small VROS ports (`tools/crate-tests/ports/`); see
+`tools/crate-tests/README.md`.

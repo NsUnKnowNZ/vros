@@ -1,0 +1,5 @@
+# VROS has no errno: the crate is empty there (signal-hook-registry, the
+# only user, is empty on VROS too).
+=== src/lib.rs
+<<< #![cfg_attr(not(feature = "std"), no_std)]
++++ #![cfg(not(target_os = "vros"))]

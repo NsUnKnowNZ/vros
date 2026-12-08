@@ -1,0 +1,10 @@
+# No terminals on VROS yet: nothing is a tty.
+=== src/lib.rs
+<<< /// returns true if this is a tty
+<<< #[cfg(target_arch = "wasm32")]
++++ /// returns true if this is a tty
++++ #[cfg(target_os = "vros")]
++++ pub fn is(_stream: Stream) -> bool {
++++     false
++++ }
++++

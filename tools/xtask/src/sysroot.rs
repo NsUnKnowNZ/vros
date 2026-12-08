@@ -64,7 +64,7 @@ fn rustc_version() -> String {
 }
 
 /// Files under `dir`, as paths relative to it, sorted.
-fn files_under(dir: &Path) -> Result<Vec<PathBuf>> {
+pub(crate) fn files_under(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     let mut stack = vec![PathBuf::new()];
     while let Some(rel) = stack.pop() {
@@ -84,11 +84,11 @@ fn files_under(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-fn read(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read(path: &Path) -> Result<Vec<u8>> {
     fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -96,7 +96,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-fn hash_dir(h: &mut Sha256, dir: &Path) -> Result<()> {
+pub(crate) fn hash_dir(h: &mut Sha256, dir: &Path) -> Result<()> {
     for rel in files_under(dir)? {
         h.update(rel.to_string_lossy().replace('\\', "/"));
         h.update([0]);
@@ -134,18 +134,20 @@ pub fn std_stamp() -> Result<String> {
         .collect())
 }
 
-/// One insertion from `edits.txt`.
-struct Edit {
+/// One insertion from an `edits.txt` (`tools/std-patches`,
+/// `tools/crate-tests/ports`): the `+++` lines go before the `<<<` anchor.
+pub(crate) struct Edit {
     file: String,
     anchor: String,
     insert: String,
 }
 
-fn parse_edits(text: &str) -> Result<Vec<Edit>> {
+/// Parses an edit list; `origin` names it in errors.
+pub(crate) fn parse_edits(text: &str, origin: &str) -> Result<Vec<Edit>> {
     let mut edits: Vec<Edit> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let line = line.strip_suffix('\r').unwrap_or(line);
-        let bad = || format!("tools/std-patches/edits.txt:{}: unexpected line", n + 1);
+        let bad = || format!("{origin}:{}: unexpected line", n + 1);
         if let Some(file) = line.strip_prefix("=== ") {
             edits.push(Edit {
                 file: file.trim().to_string(),
@@ -169,30 +171,33 @@ fn parse_edits(text: &str) -> Result<Vec<Edit>> {
         .find(|e| e.anchor.is_empty() || e.insert.is_empty())
     {
         return Err(format!(
-            "edit of {} has no anchor or nothing to insert",
+            "{origin}: edit of {} has no anchor or nothing to insert",
             e.file
         ));
     }
     Ok(edits)
 }
 
-fn apply(lib: &Path, edit: &Edit) -> Result<()> {
-    let path = lib.join(&edit.file);
+/// Makes `edit` in the tree at `dir`.
+pub(crate) fn apply(dir: &Path, edit: &Edit) -> Result<()> {
+    let path = dir.join(&edit.file);
     let text =
         String::from_utf8(read(&path)?).map_err(|_| format!("{} is not UTF-8", path.display()))?;
-    // rust-src has Unix line endings everywhere; match on those.
+    // rust-src and crates.io sources have Unix line endings; match on those.
     let text = text.replace("\r\n", "\n");
     let mut found = text.match_indices(&edit.anchor);
     let (at, _) = found.next().ok_or_else(|| {
         format!(
-            "std patch: anchor not found in {}:\n{}",
-            edit.file, edit.anchor
+            "patch: anchor not found in {}:\n{}",
+            path.display(),
+            edit.anchor
         )
     })?;
     if found.next().is_some() {
         return Err(format!(
-            "std patch: anchor occurs more than once in {}:\n{}",
-            edit.file, edit.anchor
+            "patch: anchor occurs more than once in {}:\n{}",
+            path.display(),
+            edit.anchor
         ));
     }
     let patched = format!("{}{}{}", &text[..at], edit.insert, &text[at..]);
@@ -235,7 +240,7 @@ pub fn prepare() -> Result<PathBuf> {
     }
     let edits = String::from_utf8(read(&patches().join("edits.txt"))?)
         .map_err(|_| "tools/std-patches/edits.txt is not UTF-8".to_string())?;
-    let edits = parse_edits(&edits)?;
+    let edits = parse_edits(&edits, "tools/std-patches/edits.txt")?;
     for edit in &edits {
         apply(&lib, edit)?;
     }

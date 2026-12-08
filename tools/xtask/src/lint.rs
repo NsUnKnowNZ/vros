@@ -178,7 +178,7 @@ fn clippy() -> Result<()> {
     ];
     let library = crate::sysroot::prepare()?;
     let std_run: (&[&str], &str, &[&str]) = (
-        &["stdcheck", "fs"],
+        &["stdcheck", "fs", "m3exit"],
         &user_target,
         &[
             "-Zbuild-std=std,panic_abort",
