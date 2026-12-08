@@ -66,31 +66,52 @@ impl Signals {
     }
 
     fn set_with(&self, bits: u32, handoff: bool) {
-        let woken: Vec<Waiter> = {
-            let mut waiters = self.waiters.lock();
-            let now = self.bits.fetch_or(bits, Ordering::AcqRel) | bits;
-            let (hit, keep): (Vec<Waiter>, Vec<Waiter>) =
-                waiters.drain(..).partition(|w| match w {
-                    Waiter::Thread { mask, .. } => now & mask != 0,
-                    Waiter::Set { mask, .. } => now & mask != 0,
-                });
-            *waiters = keep;
-            hit
-        };
-        for w in woken {
-            match w {
-                Waiter::Thread { thread, .. } => {
-                    if handoff {
-                        sched::wake_handoff(&thread);
+        // Waiters are taken out in batches into a buffer on the stack, so
+        // setting a signal allocates nothing (and the list keeps its
+        // capacity for the next waiter). Wakes happen outside the lock.
+        const BATCH: usize = 8;
+        let mut now = None;
+        loop {
+            let mut woken: [Option<Waiter>; BATCH] = Default::default();
+            let mut n = 0;
+            {
+                let mut waiters = self.waiters.lock();
+                let now =
+                    *now.get_or_insert_with(|| self.bits.fetch_or(bits, Ordering::AcqRel) | bits);
+                let mut i = 0;
+                while i < waiters.len() && n < BATCH {
+                    let mask = match &waiters[i] {
+                        Waiter::Thread { mask, .. } | Waiter::Set { mask, .. } => *mask,
+                    };
+                    if now & mask != 0 {
+                        woken[n] = Some(waiters.swap_remove(i));
+                        n += 1;
                     } else {
-                        sched::wake(&thread);
+                        i += 1;
                     }
                 }
-                Waiter::Set { set, key, mask } => {
-                    if let Some(set) = set.upgrade() {
-                        set.notify(key, self.get() & mask);
+            }
+            if n == 0 {
+                return;
+            }
+            for w in woken.into_iter().flatten() {
+                match w {
+                    Waiter::Thread { thread, .. } => {
+                        if handoff {
+                            sched::wake_handoff(&thread);
+                        } else {
+                            sched::wake(&thread);
+                        }
+                    }
+                    Waiter::Set { set, key, mask } => {
+                        if let Some(set) = set.upgrade() {
+                            set.notify(key, self.get() & mask);
+                        }
                     }
                 }
+            }
+            if n < BATCH {
+                return;
             }
         }
     }

@@ -203,6 +203,13 @@ pub fn call_and_benchmark(_: &mut Ctx) -> Outcome {
     println!(
         "measure: user::ipc_round_trip_ns {ns} ({irqs} interrupts in {ROUND_TRIPS} round trips)"
     );
+    // The cheapest system call, for comparison.
+    let start = clock_ns();
+    for _ in 0..ROUND_TRIPS {
+        clock_ns();
+    }
+    let ns = (clock_ns() - start) / ROUND_TRIPS;
+    println!("measure: user::null_syscall_ns {ns}");
     ok_or(call(&mut buf, b"quit"), "call failed")?;
     if wait_exit(p, 5000)? != 0 {
         return Err("server failed");
