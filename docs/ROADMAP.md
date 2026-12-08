@@ -81,7 +81,9 @@ QEMU and passes when, within 30 s:
 3. Kernel time runs at the right rate: `init` waits until the kernel clock has
    advanced 1 s, and the host measures 0.8–1.6 s between `init`'s two serial
    lines around that wait; the kernel's timer-interrupt count matches 100 Hz
-   within 25%. (Sharpened during M1: the original wording, "two reads 100 ms
+   within 25% (enforced with hardware acceleration; under TCG the count is
+   reported only, per ARCHITECTURE.md §12, since QEMU drops ticks when the
+   host falls behind). (Sharpened during M1: the original wording, "two reads 100 ms
    apart differ by 90–150 ms", only compared the clock with itself.)
 4. A QMP screenshot of the framebuffer region holding the process table header
    matches its golden image exactly.
