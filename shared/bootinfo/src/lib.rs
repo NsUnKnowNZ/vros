@@ -18,6 +18,8 @@ pub const MAX_REGIONS: usize = 512;
 /// `BootInfo::flags`: on `init` exit, wait for one byte on COM1 and then exit
 /// QEMU through the `isa-debug-exit` device. Only set by test images.
 pub const FLAG_TEST_EXIT: u32 = 1 << 0;
+/// `BootInfo::flags`: run the kernel test suite before starting `init`.
+pub const FLAG_KERNEL_TESTS: u32 = 1 << 1;
 
 /// Kinds of physical memory region.
 pub mod region {

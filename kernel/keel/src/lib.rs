@@ -45,6 +45,15 @@ pub fn boot_info(addr: u64) -> Option<&'static BootInfo> {
     (info.version == BOOTINFO_VERSION).then_some(info)
 }
 
+/// Why `init` failed.
+#[derive(Clone, Copy, Debug)]
+pub enum InitError {
+    /// The frame allocator could not be set up.
+    Frames(frames::InitError),
+    /// The kernel's page tables could not be built.
+    Paging(paging::MapError),
+}
+
 /// What `init` set up, for the boot log.
 #[derive(Clone, Copy, Debug)]
 pub struct InitReport {
@@ -58,11 +67,11 @@ pub struct InitReport {
 /// frame allocator, the kernel's own page tables, SMEP/SMAP/UMIP, the IDT and
 /// `syscall`. Interrupts stay disabled; call `interrupts::start_timer` and
 /// `interrupts::enable` next.
-pub fn init(info: &BootInfo) -> Result<InitReport, paging::MapError> {
+pub fn init(info: &BootInfo) -> Result<InitReport, InitError> {
     gdt::init();
     let nx = cpu::enable_efer_and_wp();
-    frames::init(info);
-    paging::init(info, nx, interrupts::lapic_phys())?;
+    frames::init(info).map_err(InitError::Frames)?;
+    paging::init(info, nx, interrupts::lapic_phys()).map_err(InitError::Paging)?;
     let protections = cpu::enable_cr4_protections(nx);
     interrupts::init();
     syscall::init();

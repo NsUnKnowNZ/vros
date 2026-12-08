@@ -41,6 +41,7 @@ jobs:
           name: linux-results
           path: |
             build/test-report.txt
+            build/suite-smp*-report.txt
             build/screen.png
             build/process-table.actual.png
             build/vros-test.img.sha256
@@ -82,6 +83,7 @@ jobs:
           name: windows-results
           path: |
             build/test-report.txt
+            build/suite-smp*-report.txt
             build/screen.png
             build/process-table.actual.png
             build/vros-test.img.sha256

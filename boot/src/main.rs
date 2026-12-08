@@ -25,8 +25,8 @@ use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
 use uefi::table::cfg::ConfigTableEntry;
 use uefi::{CStr16, Status, cstr16, println, system};
 use vros_bootinfo::{
-    BOOTINFO_VERSION, BootInfo, FLAG_TEST_EXIT, Framebuffer, MAX_REGIONS, MemoryRegion,
-    PHYS_OFFSET, pixel,
+    BOOTINFO_VERSION, BootInfo, FLAG_KERNEL_TESTS, FLAG_TEST_EXIT, Framebuffer, MAX_REGIONS,
+    MemoryRegion, PHYS_OFFSET, pixel,
 };
 use vros_elf::Elf;
 
@@ -134,7 +134,12 @@ fn boot(boot_tsc: u64) -> Result<Never, &'static str> {
 
     let info = BootInfo {
         version: BOOTINFO_VERSION,
-        flags: if cfg.test_exit { FLAG_TEST_EXIT } else { 0 },
+        flags: if cfg.test_exit { FLAG_TEST_EXIT } else { 0 }
+            | if cfg.kernel_tests {
+                FLAG_KERNEL_TESTS
+            } else {
+                0
+            },
         boot_tsc,
         kernel_phys,
         kernel_virt: k_lo,

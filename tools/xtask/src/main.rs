@@ -3,9 +3,9 @@
 //! Runs the same way on Windows and Linux (ROADMAP.md, test infrastructure).
 //!
 //! ```text
-//! cargo xtask build [--test]     build build/vros.img (or build/vros-test.img)
+//! cargo xtask build [--test|--suite]  build build/vros.img (or vros-test.img, vros-suite.img)
 //! cargo xtask run                build and boot in a QEMU window
-//! cargo xtask test [--bless]     boot the test image headless and check the M1 exit criterion
+//! cargo xtask test [--bless]     the exit tests: M1 boot test, then the test suite on 1 and 4 CPUs
 //! cargo xtask repro              build twice from clean target dirs and compare images
 //! cargo xtask lint               unsafe-code gate + clippy on every target
 //! ```
@@ -40,14 +40,25 @@ fn main() -> ExitCode {
     let flag = |name: &str| args.iter().any(|a| a == name);
     let result = match args.first().map(String::as_str) {
         Some("build") => {
-            build::image(flag("--test"), None).map(|img| println!("{}", img.summary()))
+            let kind = if flag("--test") {
+                build::Kind::Test
+            } else if flag("--suite") {
+                build::Kind::Suite
+            } else {
+                build::Kind::Normal
+            };
+            build::image(kind, None).map(|img| println!("{}", img.summary()))
         }
-        Some("run") => build::image(false, None).and_then(|img| qemu::run_interactive(&img.path)),
+        Some("run") => {
+            build::image(build::Kind::Normal, None).and_then(|img| qemu::run_interactive(&img.path))
+        }
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
         _ => {
-            println!("usage: cargo xtask <build [--test] | run | test [--bless] | repro | lint>");
+            println!(
+                "usage: cargo xtask <build [--test | --suite] | run | test [--bless] | repro | lint>"
+            );
             Ok(())
         }
     };

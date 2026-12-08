@@ -3,6 +3,7 @@
 //! ```text
 //! resolution = 1280x800   # framebuffer mode; default keeps the firmware's mode
 //! test_exit = true        # test images only: exit QEMU when init exits
+//! kernel_tests = true     # test images only: run the kernel test suite first
 //! ```
 
 /// Parsed boot configuration.
@@ -12,6 +13,8 @@ pub struct Config {
     pub resolution: Option<(u32, u32)>,
     /// Exit QEMU through `isa-debug-exit` when `init` exits.
     pub test_exit: bool,
+    /// Run the kernel test suite before `init`.
+    pub kernel_tests: bool,
 }
 
 impl Config {
@@ -30,6 +33,7 @@ impl Config {
                         .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
                 }
                 ("test_exit", v) => cfg.test_exit = v == "true",
+                ("kernel_tests", v) => cfg.kernel_tests = v == "true",
                 _ => {}
             }
         }
