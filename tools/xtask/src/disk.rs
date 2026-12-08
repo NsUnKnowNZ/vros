@@ -42,10 +42,10 @@ pub fn data_disk() -> Result<(PathBuf, String)> {
     let mut state = SEED;
     let mut chunk = vec![0u8; 1 << 20];
     for c in 0..SIZE as usize / chunk.len() {
-        for (s, sector) in chunk.chunks_exact_mut(SECTOR).enumerate() {
+        for (s, sector) in chunk.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
             let lba = (c * (1 << 20) / SECTOR + s) as u64;
             sector[..8].copy_from_slice(&lba.to_le_bytes());
-            for word in sector[8..].chunks_exact_mut(8) {
+            for word in sector[8..].as_chunks_mut::<8>().0 {
                 word.copy_from_slice(&splitmix(&mut state).to_le_bytes());
             }
         }

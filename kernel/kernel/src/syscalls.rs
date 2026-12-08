@@ -124,6 +124,8 @@ typed_get! {
     event => Event(Event),
     waitset => WaitSet(WaitSet),
     timer => Timer(Timer),
+    pci_root => PciRoot(crate::pci::PciRoot),
+    pci_device => PciDevice(crate::pci::PciDevice),
 }
 
 fn handle(call: Call) -> u64 {
@@ -208,6 +210,26 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::ACCOUNT_MOVE => {
             let target = cx.account(a0, rights::MANAGE)?;
             cx.process(a1, rights::MANAGE)?.move_to(&target).map(|()| 0)
+        }
+        nr::PCI_DEVICE_GET => {
+            let root = cx.pci_root(a0, rights::MANAGE)?;
+            let address = u32::try_from(a1).map_err(|_| Error::InvalidArgument)?;
+            cx.add(Object::PciDevice(root.device(address)?))
+        }
+        nr::PCI_CONFIG_READ => cx
+            .pci_device(a0, rights::READ)?
+            .read(a1, a2)
+            .map(|v| v as usize),
+        nr::PCI_CONFIG_WRITE => {
+            let device = cx.pci_device(a0, rights::WRITE)?;
+            let value = u32::try_from(a3).map_err(|_| Error::InvalidArgument)?;
+            device
+                .write(a1, a2, value)
+                .map(|()| 0)
+                .map_err(|e| match e {
+                    Error::AccessDenied => cx.deny(a0 as u32, 0, None, e),
+                    e => e,
+                })
         }
         _ => Err(Error::UnknownCall),
     };

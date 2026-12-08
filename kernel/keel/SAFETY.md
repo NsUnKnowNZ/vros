@@ -14,7 +14,7 @@ cites it.
    (usable, ACPI, firmware runtime, VROS boot) is mapped at
    `PHYS_OFFSET + phys`, writable and non-executable. Device memory is never in
    the direct map; it is mapped separately with the right cache attributes
-   (framebuffer write-through, local APIC uncached).
+   (framebuffer write-combining, local APIC and `mmio` uncached).
 3. **Frames have one owner.** A block from `frames::alloc*` belongs to its
    caller until passed to `frames::free`. Free-list links live in the frame
    metadata array, not in the frames; `free` refuses an address that does not
@@ -85,3 +85,10 @@ cites it.
     FS. A context's FS base (`task::set_thread_pointer`) only ever holds an
     address in the user half, so loading it into `IA32_FS_BASE` cannot
     fault, and `switch_to` restores it for the thread that runs next.
+16. **Device registers have one mapping.** `mmio::map` maps only page-aligned
+    physical ranges that overlap no direct-mapped RAM region, the framebuffer
+    or the local APIC page, uncached (PAT entry 3) and non-executable, in the
+    device window `layout::MMIO_VIRT`, whose PML4 entry exists from `init`
+    on (so every address space shares it). Window addresses are handed out
+    once and never unmapped, so an `Mmio` stays valid forever. The window's
+    page tables change only inside `mmio::map`, under its lock.

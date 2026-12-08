@@ -521,6 +521,13 @@ pub fn load_init(
             Error::OutOfMemory => "out of memory loading init",
             _ => "cannot start init",
         })?;
+    // All of PCI configuration space, as init's handle `startup::PCI_ROOT`.
+    let pci = crate::pci::root().ok_or("PCI is not set up")?;
+    let pci = Object::PciRoot(pci);
+    let rights = crate::object::default_rights(&pci);
+    if p.add_handle(pci, rights) != Ok(startup::PCI_ROOT) {
+        return Err("cannot give init the PCI root");
+    }
     // The boot archive, read-only, as init's handle `startup::BOOT_ARCHIVE`.
     if info.archive_len != 0 {
         let bytes = vros_keel::user::boot_file(info, info.archive_phys, info.archive_len)

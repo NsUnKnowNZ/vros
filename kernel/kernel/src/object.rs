@@ -8,6 +8,7 @@
 use crate::account::Account;
 use crate::channel::Endpoint;
 use crate::memory::MemoryObject;
+use crate::pci::{PciDevice, PciRoot};
 use crate::process::Process;
 use crate::sched::Thread;
 use crate::wait::Signals;
@@ -75,6 +76,10 @@ pub enum Object {
     Memory(Arc<MemoryObject>),
     /// One end of a channel.
     Channel(Arc<Endpoint>),
+    /// PCI Express configuration space.
+    PciRoot(Arc<PciRoot>),
+    /// One PCI function.
+    PciDevice(Arc<PciDevice>),
 }
 
 impl Object {
@@ -89,6 +94,8 @@ impl Object {
             Object::Timer(_) => object_type::TIMER,
             Object::Memory(_) => object_type::MEMORY,
             Object::Channel(_) => object_type::CHANNEL,
+            Object::PciRoot(_) => object_type::PCI_ROOT,
+            Object::PciDevice(_) => object_type::PCI_DEVICE,
         }
     }
 
@@ -101,7 +108,9 @@ impl Object {
             Object::WaitSet(w) => Some(&w.signals),
             Object::Timer(t) => Some(&t.signals),
             Object::Channel(c) => Some(c.signals()),
-            Object::Account(_) | Object::Memory(_) => None,
+            Object::Account(_) | Object::Memory(_) | Object::PciRoot(_) | Object::PciDevice(_) => {
+                None
+            }
         }
     }
 }
@@ -120,6 +129,8 @@ pub fn default_rights(object: &Object) -> u32 {
         // executable, so a process cannot write code and then run it.
         Object::Memory(_) => rights::READ | rights::WRITE | rights::MAP,
         Object::Channel(_) => rights::READ | rights::WRITE | rights::WAIT,
+        Object::PciRoot(_) => rights::READ | rights::MANAGE,
+        Object::PciDevice(_) => rights::READ | rights::WRITE | rights::MANAGE,
     }
 }
 

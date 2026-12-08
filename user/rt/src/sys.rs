@@ -660,3 +660,37 @@ pub fn futex_wait(
 pub fn futex_wake(word: &core::sync::atomic::AtomicU32, count: usize) -> Result<usize, Error> {
     call(nr::FUTEX_WAKE, [word.as_ptr() as usize, count, 0, 0, 0])
 }
+
+/// The PCI function at `address` (`vros_abi::pci::address`); needs
+/// `MANAGE` on the `PciRoot`.
+pub fn pci_device_get(root: Handle, address: u32) -> Result<Handle, Error> {
+    call(
+        nr::PCI_DEVICE_GET,
+        [root as usize, address as usize, 0, 0, 0],
+    )
+    .map(h)
+}
+
+/// Reads `width` (1, 2 or 4) bytes of a function's configuration space.
+pub fn pci_config_read(device: Handle, offset: u32, width: u32) -> Result<u32, Error> {
+    call(
+        nr::PCI_CONFIG_READ,
+        [device as usize, offset as usize, width as usize, 0, 0],
+    )
+    .map(|v| v as u32)
+}
+
+/// Writes `width` (1, 2 or 4) bytes of a function's configuration space.
+pub fn pci_config_write(device: Handle, offset: u32, width: u32, value: u32) -> Result<(), Error> {
+    call(
+        nr::PCI_CONFIG_WRITE,
+        [
+            device as usize,
+            offset as usize,
+            width as usize,
+            value as usize,
+            0,
+        ],
+    )
+    .map(|_| ())
+}

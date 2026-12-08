@@ -5,7 +5,7 @@
 //! borrowed [`AddressSpace`].
 
 use crate::frames;
-use crate::layout::{FRAMEBUFFER_VIRT, LAPIC_VIRT, PHYS_OFFSET};
+use crate::layout::{FRAMEBUFFER_VIRT, LAPIC_VIRT, MMIO_VIRT, PHYS_OFFSET};
 use core::sync::atomic::{AtomicU64, Ordering};
 use vros_bootinfo::{BootInfo, region};
 
@@ -62,7 +62,8 @@ fn table_mut(_space: &mut AddressSpace, phys: u64) -> &mut [u64; 512] {
     // returned borrow is tied to `&mut AddressSpace`, so no other reference to
     // the table exists while it lives. User spaces are only changed through
     // `&mut UserSpace` (the kernel keeps each behind a lock); the shared
-    // kernel half is only modified during `init`.
+    // kernel half is only modified during `init`, except the tables under
+    // the device window, which only `mmio::map` changes, under its lock.
     unsafe { &mut *ptr }
 }
 
@@ -302,6 +303,18 @@ unsafe extern "C" {
     static __kernel_end: u8;
 }
 
+/// Whether memory of this boot region kind is RAM, mapped in the direct map.
+pub(crate) fn is_direct_mapped(kind: u32) -> bool {
+    matches!(
+        kind,
+        region::USABLE
+            | region::ACPI_RECLAIM
+            | region::ACPI_NVS
+            | region::FIRMWARE_RUNTIME
+            | region::VROS_BOOT
+    )
+}
+
 /// Builds the kernel's own page tables and switches to them.
 pub(crate) fn init(info: &BootInfo, nx: bool, lapic_phys: u64) -> Result<(), MapError> {
     NX_MASK.store(if nx { NO_EXECUTE } else { 0 }, Ordering::Relaxed);
@@ -334,15 +347,7 @@ pub(crate) fn init(info: &BootInfo, nx: bool, lapic_phys: u64) -> Result<(), Map
 
     // Direct map of RAM (never MMIO or reserved ranges).
     for r in info.regions() {
-        let ram = matches!(
-            r.kind,
-            region::USABLE
-                | region::ACPI_RECLAIM
-                | region::ACPI_NVS
-                | region::FIRMWARE_RUNTIME
-                | region::VROS_BOOT
-        );
-        if ram {
+        if is_direct_mapped(r.kind) {
             space.map_range(
                 PHYS_OFFSET + r.start,
                 r.start,
@@ -367,6 +372,10 @@ pub(crate) fn init(info: &BootInfo, nx: bool, lapic_phys: u64) -> Result<(), Map
         lapic_phys,
         WRITABLE | NO_EXECUTE | WRITE_THROUGH | NO_CACHE,
     )?;
+
+    // The device window's PML4 entry, so user spaces created from now on
+    // share every mapping `mmio::map` adds below it.
+    space.walk_create(MMIO_VIRT, 1, false)?;
 
     KERNEL_PML4.store(space.pml4, Ordering::Relaxed);
     space.activate();

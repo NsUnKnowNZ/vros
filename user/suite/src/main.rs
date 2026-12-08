@@ -15,6 +15,7 @@ use vros_rt::{
 
 vros_rt::entry!(main);
 
+mod devices;
 mod ipc;
 mod procs;
 mod random;
@@ -101,6 +102,7 @@ const TESTS: &[Test] = &[
     ("futex::wait_and_wake", ipc::futex_wait_wake),
     ("process::layout_is_randomised", procs::layout_is_randomised),
     ("random::random_bytes", random::random_bytes),
+    ("devices::pci_config_access", devices::pci_config_access),
     // Last: every call refused above must be in the denials ring.
     ("caps::every_denial_recorded", denials_recorded),
 ];

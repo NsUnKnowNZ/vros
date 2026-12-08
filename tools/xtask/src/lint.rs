@@ -229,6 +229,8 @@ fn host_tests() -> Result<()> {
             "vros-abi",
             "-p",
             "vros-archive",
+            "-p",
+            "vros-acpi",
             "--features",
             "vros-archive/alloc",
         ])

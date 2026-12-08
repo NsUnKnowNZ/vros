@@ -9,6 +9,11 @@ pub const MAX_CPUS: usize = 16;
 pub const FRAMEBUFFER_VIRT: u64 = 0xFFFF_E000_0000_0000;
 /// Where the local APIC registers are mapped (uncached).
 pub const LAPIC_VIRT: u64 = 0xFFFF_E100_0000_0000;
+/// Start of the window for kernel mappings of device registers (`mmio`),
+/// one PML4 entry (512 GiB) created at `init`.
+pub const MMIO_VIRT: u64 = 0xFFFF_E200_0000_0000;
+/// Size of that window.
+pub const MMIO_WINDOW: u64 = 1 << 39;
 /// First address above the user half.
 pub const USER_TOP: u64 = 0x0000_8000_0000_0000;
 

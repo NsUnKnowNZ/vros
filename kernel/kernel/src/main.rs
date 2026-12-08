@@ -21,6 +21,7 @@ mod ktest;
 mod log;
 mod memory;
 mod object;
+mod pci;
 mod process;
 mod random;
 mod sched;
@@ -106,6 +107,7 @@ fn main(boot_info: u64) -> ! {
         timer.lapic_hz / 1_000_000
     );
     smp::start_others(info);
+    pci::init(info);
     if test_image {
         timer_check();
     }

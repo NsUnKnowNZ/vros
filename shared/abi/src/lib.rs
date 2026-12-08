@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 
 /// System call numbers.
 pub mod nr {
@@ -136,6 +136,18 @@ pub mod nr {
     pub const ACCOUNT_MOVE: usize = 82;
     /// `object_inspect(h, topic, buf, cap) -> len`: needs `INSPECT`.
     pub const OBJECT_INSPECT: usize = 83;
+
+    /// `pci_device_get(root, address) -> h`: the function at
+    /// [`pci::address`](super::pci::address) (needs `MANAGE` on the
+    /// `PciRoot`); `NotFound` if nothing answers there.
+    pub const PCI_DEVICE_GET: usize = 90;
+    /// `pci_config_read(h, offset, width) -> value`: `width` 1, 2 or 4
+    /// bytes, naturally aligned, within the 4 KiB configuration space.
+    pub const PCI_CONFIG_READ: usize = 91;
+    /// `pci_config_write(h, offset, width, value)`: refused
+    /// (`AccessDenied`) where [`pci`](super::pci) says the kernel keeps the
+    /// register.
+    pub const PCI_CONFIG_WRITE: usize = 92;
 }
 
 /// Handle rights (ARCHITECTURE.md §6.1).
@@ -198,6 +210,57 @@ pub mod object_type {
     pub const WAITSET: u32 = 7;
     /// Timer.
     pub const TIMER: u32 = 8;
+    /// All of PCI Express configuration space (only `init` gets one).
+    pub const PCI_ROOT: u32 = 9;
+    /// One PCI function.
+    pub const PCI_DEVICE: u32 = 10;
+}
+
+/// PCI Express functions (ARCHITECTURE.md §8.2).
+///
+/// A `PciDevice` handle reads the function's whole configuration space.
+/// Writes are allowed to the command and status registers, cache line
+/// size, latency timer, interrupt line and the capability area (0x40-0xFF)
+/// except the MSI and MSI-X capabilities, which the kernel programs. Writes
+/// to the identity and base address registers, to bridges, and to extended
+/// configuration space (0x100 and up) are refused, as is setting the bus
+/// master bit of a device not attached to an IOMMU domain.
+pub mod pci {
+    /// Packs a function's address: segment in bits 16-31, bus in 8-15,
+    /// device (0-31) in 3-7, function (0-7) in 0-2.
+    pub const fn address(segment: u16, bus: u8, device: u8, function: u8) -> u32 {
+        ((segment as u32) << 16)
+            | ((bus as u32) << 8)
+            | (((device & 31) as u32) << 3)
+            | (function & 7) as u32
+    }
+
+    /// Size of one function's configuration space.
+    pub const CONFIG_SIZE: u32 = 4096;
+    /// Vendor ID register (16 bits).
+    pub const VENDOR_ID: u32 = 0x00;
+    /// Device ID register (16 bits).
+    pub const DEVICE_ID: u32 = 0x02;
+    /// Command register (16 bits).
+    pub const COMMAND: u32 = 0x04;
+    /// Status register (16 bits).
+    pub const STATUS: u32 = 0x06;
+    /// Class code (24 bits at 0x09) and revision (8 bits).
+    pub const CLASS_REVISION: u32 = 0x08;
+    /// Header type (8 bits; bit 7 = multi-function).
+    pub const HEADER_TYPE: u32 = 0x0E;
+    /// First base address register.
+    pub const BAR0: u32 = 0x10;
+    /// Offset of the first capability (8 bits).
+    pub const CAPABILITIES: u32 = 0x34;
+    /// Command bit: respond to memory space accesses.
+    pub const COMMAND_MEMORY: u16 = 1 << 1;
+    /// Command bit: the function may master the bus (DMA).
+    pub const COMMAND_BUS_MASTER: u16 = 1 << 2;
+    /// Capability ID of MSI.
+    pub const CAP_MSI: u8 = 0x05;
+    /// Capability ID of MSI-X.
+    pub const CAP_MSIX: u8 = 0x11;
 }
 
 pub mod block;
@@ -216,9 +279,11 @@ pub mod startup {
     pub const IMAGE: u32 = 3;
     /// First handle passed by the spawner (`SpawnArgs::handles`, in order).
     pub const FIRST_PASSED: u32 = 4;
+    /// `init` only: the `PciRoot` (all of PCI Express configuration space).
+    pub const PCI_ROOT: u32 = 4;
     /// `init` only, when the image has one: the boot archive (a read-only
     /// memory object in `vros-archive` format).
-    pub const BOOT_ARCHIVE: u32 = 4;
+    pub const BOOT_ARCHIVE: u32 = 5;
 }
 
 /// Bits of `init`'s start-up argument, set by the kernel from the boot

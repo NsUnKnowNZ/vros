@@ -650,6 +650,23 @@ fn suite(image: &build::Image, smp: u32, footprint: &mut Footprint) -> Result<bo
         ok: online == Some(smp),
         detail: online.map_or("no smp line".into(), |n| format!("{n} of {smp} online")),
     });
+    // M4: the kernel maps PCIe configuration space and sees the IOMMU.
+    let found = |prefix: &str| {
+        session
+            .lines
+            .iter()
+            .find_map(|(_, l)| l.split(prefix).nth(1).map(str::to_string))
+    };
+    let (ecam, dmar) = (found("kernel: pci: segment "), found("kernel: iommu: DMAR "));
+    checks.push(Check {
+        name: "PCIe ECAM mapped and VT-d unit listed (MCFG, DMAR)",
+        ok: ecam.is_some() && dmar.is_some(),
+        detail: format!(
+            "ECAM: {}; DMAR: {}",
+            ecam.as_deref().unwrap_or("missing"),
+            dmar.as_deref().unwrap_or("missing")
+        ),
+    });
     // ARCHITECTURE.md §12: target 2 µs, hard ceiling 5 µs; timing limits are
     // enforced only with hardware acceleration.
     let ipc = measure(&session, "user::ipc_round_trip_ns");
