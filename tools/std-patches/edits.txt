@@ -1,0 +1,136 @@
+# Insertions into the pinned nightly's library sources (see README.md).
+#
+# `=== path` starts an edit of a file under library/. The `<<< ` lines that
+# follow are the anchor: lines that must occur exactly once in the file.
+# The `+++ ` lines are inserted just before the anchor. Everything after
+# the four-character marker is copied verbatim.
+
+=== std/build.rs
+<<<         || target_os == "motor"
++++         || target_os == "vros"
+
+=== std/Cargo.toml
+<<< [target.'cfg(target_os = "motor")'.dependencies]
++++ [target.'cfg(target_os = "vros")'.dependencies]
++++ vros-rt = { path = "../../../../user/rt", features = ['rustc-dep-of-std'] }
++++
+
+=== std/src/sys/pal/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         pub use self::vros::*;
++++     }
+
+=== std/src/sys/alloc/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         use vros as imp;
++++     }
+
+=== std/src/sys/args/mod.rs
+<<<     target_os = "motor",
+<<<     target_os = "uefi",
++++     target_os = "vros",
+
+=== std/src/sys/args/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         pub use vros::*;
++++     }
+
+=== std/src/sys/env/mod.rs
+<<<     target_os = "motor",
+<<<     all(target_vendor = "fortanix", target_env = "sgx"),
++++     target_os = "vros",
+
+=== std/src/sys/env/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         pub use vros::*;
++++     }
+
+=== std/src/sys/exit.rs
+<<<         target_os = "motor" => moto_rt::process::exit(code),
++++         target_os = "vros" => vros_rt::exit(code),
+
+=== std/src/sys/random/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         pub use vros::fill_bytes;
++++     }
+
+=== std/src/sys/stdio/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         pub use vros::*;
++++     }
+
+=== std/src/sys/thread/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         pub use vros::*;
++++     }
+
+=== std/src/sys/time/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         use vros as imp;
++++     }
+
+=== std/src/sys/io/error/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         pub use vros::*;
++++     }
+
+=== std/src/sys/thread_local/mod.rs
+<<<         target_os = "motor" => {
+<<<             mod racy;
++++         target_os = "vros" => {
++++             mod racy;
++++             mod vros;
++++             pub(super) use vros::{Key, get, set};
++++             use vros::{create, destroy};
++++             pub(super) use racy::LazyKey;
++++         }
+
+=== std/src/sys/sync/futex/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         pub use vros_rt::futex::*;
++++     }
+
+=== std/src/sys/sync/mutex/mod.rs
+<<<         target_os = "motor",
++++         target_os = "vros",
+
+=== std/src/sys/sync/condvar/mod.rs
+<<<         target_os = "motor",
++++         target_os = "vros",
+
+=== std/src/sys/sync/rwlock/mod.rs
+<<<         target_os = "motor",
++++         target_os = "vros",
+
+=== std/src/sys/sync/once/mod.rs
+<<<         target_os = "motor",
++++         target_os = "vros",
+
+=== std/src/sys/sync/thread_parking/mod.rs
+<<<         target_os = "motor",
++++         target_os = "vros",
+
+=== std/src/os/mod.rs
+<<< #[cfg(target_os = "motor")]
+<<< pub mod motor;
++++ #[cfg(target_os = "vros")]
++++ pub mod vros;

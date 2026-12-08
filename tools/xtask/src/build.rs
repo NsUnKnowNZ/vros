@@ -133,6 +133,7 @@ fn cargo(
     target: &str,
     extra_flags: &[&str],
     extra_args: &[&str],
+    envs: &[(&str, &Path)],
     target_dir: &Path,
 ) -> Result<PathBuf> {
     let mut flags = reproducible_flags();
@@ -156,6 +157,7 @@ fn cargo(
         .env("RUSTC_WRAPPER", wrapper()?)
         .env(WRAPPER_ENV, "1")
         .env_remove("RUSTFLAGS")
+        .envs(envs.iter().copied())
         .status()
         .map_err(|e| format!("cannot run cargo: {e}"))?;
     if !status.success() {
@@ -166,6 +168,56 @@ fn cargo(
         .and_then(|s| s.to_str())
         .unwrap_or(target);
     Ok(target_dir.join(triple).join("release"))
+}
+
+fn user_target() -> String {
+    root()
+        .join("targets")
+        .join("x86_64-unknown-vros.json")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn user_link_script() -> String {
+    format!(
+        "-Clink-arg=-T{}",
+        root().join("targets").join("user.ld").display()
+    )
+}
+
+/// Builds a `no_std` user program (`core` only, `vros-rt` for the rest).
+pub fn user_program(package: &str, target_dir: &Path) -> Result<PathBuf> {
+    cargo(
+        package,
+        &user_target(),
+        &[&user_link_script()],
+        &[
+            "-Zbuild-std=core",
+            "-Zbuild-std-features=compiler-builtins-mem",
+            "-Zjson-target-spec",
+        ],
+        &[],
+        target_dir,
+    )
+    .map(|dir| dir.join(package))
+}
+
+/// Builds a std program against the patched std (`cargo xtask sysroot`).
+pub fn std_program(package: &str, target_dir: &Path) -> Result<PathBuf> {
+    let library = crate::sysroot::prepare()?;
+    cargo(
+        package,
+        &user_target(),
+        &[&user_link_script()],
+        &[
+            "-Zbuild-std=std,panic_abort",
+            "-Zbuild-std-features=compiler-builtins-mem",
+            "-Zjson-target-spec",
+        ],
+        &[(crate::sysroot::SRC_ROOT_ENV, &library)],
+        target_dir,
+    )
+    .map(|dir| dir.join(package))
 }
 
 /// Which disk image to build; they differ only in `BOOT.CFG`.
@@ -180,6 +232,8 @@ pub enum Kind {
     Suite,
     /// `build/vros-idle.img`: `init` measures the idle system for 60 s.
     Idle,
+    /// `build/vros-std.img`: the std program `stdcheck` in place of `init`.
+    Std,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -192,6 +246,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         "x86_64-unknown-uefi",
         &["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"],
         &[],
+        &[],
         &target_dir,
     )?
     .join("vros-boot.efi");
@@ -200,28 +255,17 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         "x86_64-unknown-none",
         &["-Crelocation-model=static"],
         &[],
+        &[],
         &target_dir,
     )?
     .join("vros-kernel");
-    let user_target = root().join("targets").join("x86_64-unknown-vros.json");
-    let user_script = format!(
-        "-Clink-arg=-T{}",
-        root().join("targets").join("user.ld").display()
-    );
-    // The suite image runs the user test program as its first process.
-    let init_crate = if kind == Kind::Suite { "suite" } else { "init" };
-    let init = cargo(
-        init_crate,
-        &user_target.to_string_lossy(),
-        &[&user_script],
-        &[
-            "-Zbuild-std=core",
-            "-Zbuild-std-features=compiler-builtins-mem",
-            "-Zjson-target-spec",
-        ],
-        &target_dir,
-    )?
-    .join(init_crate);
+    // The suite image runs the user test program as its first process, the
+    // std image the first std program.
+    let init = match kind {
+        Kind::Suite => user_program("suite", &target_dir)?,
+        Kind::Std => std_program("stdcheck", &target_dir)?,
+        _ => user_program("init", &target_dir)?,
+    };
 
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -251,7 +295,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let out_dir = root().join("build");
     // The individual files too, so CI can compare them across build machines
     // (not for the suite image, whose INIT is the test program).
-    if kind != Kind::Suite {
+    if matches!(kind, Kind::Normal | Kind::Test | Kind::Idle) {
         let pieces_dir = out_dir.join("pieces");
         std::fs::create_dir_all(&pieces_dir)
             .map_err(|e| format!("cannot create build/pieces/: {e}"))?;
@@ -266,6 +310,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::Test => "vros-test.img",
         Kind::Suite => "vros-suite.img",
         Kind::Idle => "vros-idle.img",
+        Kind::Std => "vros-std.img",
     };
     let path = out_dir.join(name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

@@ -9,3 +9,4 @@
 "kernel/kernel" = 1    # only #[unsafe(no_mangle)] on the entry symbol `_start`
 "user/init" = 0        # entry symbol comes from vros_rt::entry! (macro expansion)
 "user/suite" = 0       # user test program (unsafe only via vros_rt::entry!)
+"tools/std-patches" = 24 # std's VROS files: `unsafe fn` signatures std's interfaces dictate, entry calling main, allocator, thread closure

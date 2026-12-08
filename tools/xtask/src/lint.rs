@@ -23,8 +23,13 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 /// (lines containing `unsafe` outside comments, total non-blank lines)
 pub fn count(crate_dir: &Path) -> (usize, usize) {
+    count_in(&crate_dir.join("src"))
+}
+
+/// As [`count`], for every `.rs` file under `dir`.
+fn count_in(dir: &Path) -> (usize, usize) {
     let mut files = Vec::new();
-    rust_files(&crate_dir.join("src"), &mut files);
+    rust_files(dir, &mut files);
     let (mut unsafe_lines, mut total) = (0, 0);
     for file in files {
         let text = std::fs::read_to_string(&file).unwrap_or_default();
@@ -118,6 +123,21 @@ fn unsafe_gate() -> Result<()> {
             _ => {}
         }
     }
+    // The std patch series is not a crate, but its new files carry
+    // `unsafe` where std's internal interfaces require it (ARCHITECTURE.md
+    // §3.1), so it has a budget too.
+    let patches = "tools/std-patches";
+    let (unsafe_lines, total) = count_in(&root().join(patches).join("files"));
+    let budget = allow.iter().find(|(k, _)| k == patches).map(|(_, v)| *v);
+    println!(
+        "{patches:<16} {unsafe_lines:>8} {:>8} {total:>8}",
+        budget.map_or("none".into(), |b| b.to_string())
+    );
+    if budget.is_none_or(|b| unsafe_lines > b) {
+        errors.push(format!(
+            "{patches}: {unsafe_lines} unsafe lines exceed its budget in unsafe-allowlist.toml"
+        ));
+    }
     if errors.is_empty() {
         Ok(())
     } else {
@@ -155,9 +175,20 @@ fn clippy() -> Result<()> {
             &[],
         ),
     ];
-    for (packages, target, extra) in runs {
+    let library = crate::sysroot::prepare()?;
+    let std_run: (&[&str], &str, &[&str]) = (
+        &["stdcheck"],
+        &user_target,
+        &[
+            "-Zbuild-std=std,panic_abort",
+            "-Zbuild-std-features=compiler-builtins-mem",
+            "-Zjson-target-spec",
+        ],
+    );
+    for (packages, target, extra) in runs.into_iter().chain([std_run]) {
         let mut cmd = Command::new(&cargo);
         cmd.current_dir(root())
+            .env(crate::sysroot::SRC_ROOT_ENV, &library)
             .args(["clippy", "--release", "--locked"]);
         for p in packages {
             cmd.args(["-p", p]);

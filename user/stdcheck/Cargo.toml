@@ -1,0 +1,15 @@
+[package]
+name = "stdcheck"
+description = "First std program on VROS: threads, Mutex, channels, Instant, args and stdio."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "stdcheck"
+test = false
+bench = false
+
+[lints]
+workspace = true

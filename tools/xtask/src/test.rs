@@ -261,15 +261,78 @@ pub fn run(bless: bool) -> Result<()> {
         }
         Ok(ok)
     });
+    let std = std_checks();
     footprint.write();
-    match (m1, suite, idle) {
-        (Ok(true), Ok(true), Ok(true)) => {
+    match (m1, suite, idle, std) {
+        (Ok(true), Ok(true), Ok(true), Ok(true)) => {
             println!("exit tests: PASSED (reports in build/)");
             Ok(())
         }
-        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
+        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => Err(e),
         _ => Err("exit tests FAILED (reports in build/)".into()),
     }
+}
+
+fn std_checks() -> Result<bool> {
+    let image = build::image(build::Kind::Std, None)?;
+    println!("std image: {}", image.summary());
+    let mut ok = true;
+    for smp in [1, 4] {
+        ok &= std_check(&image, smp)?;
+    }
+    Ok(ok)
+}
+
+/// `cargo xtask test --std`: only the std checks.
+pub fn run_std() -> Result<()> {
+    if std_checks()? {
+        println!("std checks: PASSED (reports in build/)");
+        Ok(())
+    } else {
+        Err("std checks FAILED (reports in build/)".into())
+    }
+}
+
+/// M3: the std program `stdcheck` runs as the first process and prints
+/// `stdcheck: ok` after its own checks.
+fn std_check(image: &build::Image, smp: u32) -> Result<bool> {
+    let session = boot(&image.path, smp, false, Duration::ZERO)?;
+    let mut checks = Vec::new();
+    let failed: Vec<&str> = session
+        .lines
+        .iter()
+        .filter_map(|(_, l)| l.split("stdcheck: FAILED: ").nth(1))
+        .collect();
+    let ok = session
+        .lines
+        .iter()
+        .any(|(_, l)| l.contains("stdcheck: ok"));
+    checks.push(Check {
+        name: "std program runs (threads, Mutex, mpsc, Instant, args, stdio)",
+        ok: ok && failed.is_empty(),
+        detail: if failed.is_empty() {
+            if ok {
+                "ok".into()
+            } else {
+                "no \"stdcheck: ok\" line".into()
+            }
+        } else {
+            failed.join("; ")
+        },
+    });
+    exit_checks(&session, &mut checks);
+    let passed = checks.iter().all(|c| c.ok);
+    let report = session_report(
+        &format!(
+            "VROS std check, {smp} CPU(s) ({})\nimage sha256 {}",
+            accel_label(),
+            image.sha256
+        ),
+        &session,
+        &checks,
+    );
+    print_report(&format!("std-smp{smp}-report.txt"), &report, passed);
+    Ok(passed)
 }
 
 /// Everything after `name ` on a `measure:` line.

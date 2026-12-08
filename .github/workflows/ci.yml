@@ -44,6 +44,7 @@ jobs:
             build/test-report.txt
             build/suite-smp*-report.txt
             build/idle-smp*-report.txt
+            build/std-smp*-report.txt
             build/footprint.md
             build/screen.png
             build/process-table.actual.png
@@ -74,7 +75,7 @@ jobs:
           $p = Start-Process -FilePath "$q\bin\qemu-system-x86_64.exe" -ArgumentList "--version" -NoNewWindow -PassThru
           if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "qemu --version did not finish in 60 s" }
       - name: Milestone exit test (TCG)
-        timeout-minutes: 10
+        timeout-minutes: 25
         run: cargo xtask test
         env:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
@@ -88,6 +89,7 @@ jobs:
             build/test-report.txt
             build/suite-smp*-report.txt
             build/idle-smp*-report.txt
+            build/std-smp*-report.txt
             build/footprint.md
             build/screen.png
             build/process-table.actual.png
