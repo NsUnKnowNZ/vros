@@ -4,8 +4,19 @@ A new x86_64 operating system written entirely in Rust, from the UEFI
 bootloader up. Nothing runs unless you chose it, every process is visible and
 controllable, and the system explains itself.
 
-Status: design phase. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md),
-[docs/DESIGN.md](docs/DESIGN.md) and [docs/ROADMAP.md](docs/ROADMAP.md).
+Status: Milestone 1 (first boot and first process). See
+[docs/PROGRESS.md](docs/PROGRESS.md) for what is verified, and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/DESIGN.md](docs/DESIGN.md)
+and [docs/ROADMAP.md](docs/ROADMAP.md) for the plan.
+
+## Try it
+
+See [docs/DEV_SETUP.md](docs/DEV_SETUP.md). With rustup and QEMU installed:
+
+```text
+cargo xtask run     # boot VROS in a QEMU window
+cargo xtask test    # run the current milestone's exit test
+```
 
 ## License
 

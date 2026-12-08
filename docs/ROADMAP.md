@@ -78,8 +78,11 @@ QEMU and passes when, within 30 s:
    `kernel: idt on`, `kernel: timer on`, `kernel: init spawned`.
 2. `init` reports running at CPL 3 and prints a process table on serial whose
    rows include `1  init  running`.
-3. `init` reads the clock twice 100 ms apart and the difference is between
-   90 and 150 ms (proves the timer drives time).
+3. Kernel time runs at the right rate: `init` waits until the kernel clock has
+   advanced 1 s, and the host measures 0.8–1.6 s between `init`'s two serial
+   lines around that wait; the kernel's timer-interrupt count matches 100 Hz
+   within 25%. (Sharpened during M1: the original wording, "two reads 100 ms
+   apart differ by 90–150 ms", only compared the clock with itself.)
 4. A QMP screenshot of the framebuffer region holding the process table header
    matches its golden image exactly.
 5. `init` exits through `isa-debug-exit` with the success code.

@@ -1,0 +1,124 @@
+//! The handoff from `vros-boot` to the kernel (ARCHITECTURE.md §11).
+//!
+//! Plain `#[repr(C)]` data with no pointers, so the kernel can read it without
+//! trusting anything but its location. Every field that names a kind of thing is
+//! a `u32` plus constants rather than an enum, so any bit pattern is valid.
+#![no_std]
+#![forbid(unsafe_code)]
+
+/// Bumped whenever the layout of [`BootInfo`] changes.
+pub const BOOTINFO_VERSION: u32 = 1;
+
+/// Base of the direct map of physical memory in the kernel half.
+pub const PHYS_OFFSET: u64 = 0xFFFF_8000_0000_0000;
+
+/// Maximum number of memory regions the handoff can carry.
+pub const MAX_REGIONS: usize = 512;
+
+/// `BootInfo::flags`: on `init` exit, wait for one byte on COM1 and then exit
+/// QEMU through the `isa-debug-exit` device. Only set by test images.
+pub const FLAG_TEST_EXIT: u32 = 1 << 0;
+
+/// Kinds of physical memory region.
+pub mod region {
+    /// Free for the kernel to use.
+    pub const USABLE: u32 = 1;
+    /// Reserved by firmware or hardware; never touch.
+    pub const RESERVED: u32 = 2;
+    /// ACPI tables; reclaimable once parsed.
+    pub const ACPI_RECLAIM: u32 = 3;
+    /// ACPI non-volatile storage; never touch.
+    pub const ACPI_NVS: u32 = 4;
+    /// Memory-mapped I/O.
+    pub const MMIO: u32 = 5;
+    /// UEFI runtime services code and data.
+    pub const FIRMWARE_RUNTIME: u32 = 6;
+    /// Allocated by `vros-boot` for the kernel: kernel image, boot page tables,
+    /// boot stack, this structure, and the init image.
+    pub const VROS_BOOT: u32 = 7;
+}
+
+/// Pixel layouts of the boot framebuffer.
+pub mod pixel {
+    /// Bytes in memory: red, green, blue, reserved.
+    pub const RGBX: u32 = 1;
+    /// Bytes in memory: blue, green, red, reserved.
+    pub const BGRX: u32 = 2;
+}
+
+/// One contiguous range of physical memory.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryRegion {
+    /// Physical start address, 4 KiB aligned.
+    pub start: u64,
+    /// Length in 4 KiB pages.
+    pub pages: u64,
+    /// One of the [`region`] constants.
+    pub kind: u32,
+    /// Always zero.
+    pub reserved: u32,
+}
+
+impl MemoryRegion {
+    /// Physical end address (exclusive).
+    pub fn end(&self) -> u64 {
+        self.start + self.pages * 4096
+    }
+}
+
+/// The linear framebuffer set up by firmware (UEFI GOP).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Framebuffer {
+    /// Physical address of the first pixel.
+    pub phys: u64,
+    /// Size in bytes.
+    pub size: u64,
+    /// Visible width in pixels.
+    pub width: u32,
+    /// Visible height in pixels.
+    pub height: u32,
+    /// Pixels per scan line (≥ width).
+    pub stride: u32,
+    /// One of the [`pixel`] constants.
+    pub format: u32,
+}
+
+/// Everything the kernel learns from the bootloader.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct BootInfo {
+    /// Must equal [`BOOTINFO_VERSION`].
+    pub version: u32,
+    /// Bit set of `FLAG_*` constants.
+    pub flags: u32,
+    /// TSC value when `vros-boot` started; the start of the boot timeline.
+    pub boot_tsc: u64,
+    /// Physical address the kernel image was loaded at.
+    pub kernel_phys: u64,
+    /// Virtual address the kernel image is linked at.
+    pub kernel_virt: u64,
+    /// Size of the loaded kernel image in bytes (page aligned).
+    pub kernel_size: u64,
+    /// Physical address of the `init` ELF file.
+    pub init_phys: u64,
+    /// Length of the `init` ELF file in bytes.
+    pub init_len: u64,
+    /// Physical address of the ACPI RSDP, or 0 if firmware gave none.
+    pub rsdp: u64,
+    /// The boot framebuffer.
+    pub framebuffer: Framebuffer,
+    /// Number of valid entries in `regions`.
+    pub region_count: u64,
+    /// Physical memory map, sorted by address.
+    pub regions: [MemoryRegion; MAX_REGIONS],
+}
+
+impl BootInfo {
+    /// The valid part of the memory map.
+    pub fn regions(&self) -> &[MemoryRegion] {
+        let n = (self.region_count as usize).min(MAX_REGIONS);
+        &self.regions[..n]
+    }
+}

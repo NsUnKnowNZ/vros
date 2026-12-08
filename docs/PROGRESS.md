@@ -1,0 +1,67 @@
+# Progress
+
+What is **verified working** (with the evidence), kept separate from what is
+**planned**. Updated at the end of every milestone and whenever a verified
+result changes.
+
+## Verified
+
+### Milestone 1: first boot and first process
+
+Verified 2026-12-08 by `cargo xtask test` on Linux under QEMU 8.2 with TCG
+(software emulation, no KVM), OVMF from Ubuntu 24.04. CI results on Windows
+and Linux are recorded below once the first CI run completes.
+
+| Exit criterion (ROADMAP.md M1) | Result |
+|---|---|
+| 1. Boot markers in order (`boot: loaded` → `kernel: paging on` → `kernel: idt on` → `kernel: timer on` → `kernel: init spawned`) | PASS |
+| 2. `init` at CPL 3 prints a process table containing `1  init  running` | PASS: `  1  init  running  kernel` |
+| 3. 1 s of kernel time measured as 0.8–1.6 s of host time; timer at 100 Hz ± 25% | PASS: 1.002 s; 100 ticks in 1005 ms |
+| 4. Framebuffer region with the process table matches the golden image exactly | PASS (`tests/golden/process-table.png`, checked by eye before committing) |
+| 5. QEMU exits through `isa-debug-exit` with the success status (33) | PASS |
+| Within 30 s | PASS: 3.6 s for the whole QEMU run |
+| Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `5951eb8c…7a690` both times |
+| Same image from the Windows and Linux CI jobs | pending first CI run |
+
+What runs, concretely:
+
+- `vros-boot` (UEFI application) reads `\VROS\KERNEL`, `\VROS\INIT` and
+  `\VROS\BOOT.CFG`, sets 1280×800, builds page tables (identity + direct map +
+  higher-half kernel), exits boot services and jumps to the kernel.
+- The kernel loads its own GDT/TSS/IDT, enables NX, SMEP, SMAP and UMIP (all
+  four reported on), builds its own page tables (kernel text RX, rodata R,
+  data RW+NX, direct map of RAM only, framebuffer write-through, LAPIC
+  uncached), starts the frame allocator and heap, calibrates TSC and LAPIC
+  against the PIT, runs the LAPIC timer at 100 Hz, and draws its log on the
+  framebuffer in the DESIGN.md colours.
+- `init` runs at CPL 3 in its own address space (W^X enforced), using four
+  system calls through `syscall`: `log_write`, `clock_get`, `process_list`,
+  `process_exit`. Kernel access to user memory is checked page by page and
+  bracketed with `stac`/`clac`.
+- Boot timeline under TCG (varies by run): bootloader 50–90 ms, kernel entry to `init` about 60 ms.
+
+Measurements at M1:
+
+| Metric | Value |
+|---|---|
+| Disk image | 64 MiB (fixed size); files: bootloader 51 KiB, kernel 49 KiB, init 17 KiB |
+| `unsafe` lines (keyword count, `cargo xtask lint`) | keel 83 / 90, boot 7 / 12, rt 3 / 8, kernel 1 / 1 (entry symbol), all other crates forbid unsafe |
+| `keel` size | 1,635 non-blank lines (budget at the desktop milestone: 6,000) |
+| Clippy, warnings as errors, every target | clean |
+
+## Planned, not yet done
+
+Deliberate M1 simplifications, each scheduled in the roadmap:
+
+- **Frame allocator** is bump + free list; the buddy allocator and frame
+  metadata come in M2.
+- **User executables** are static non-PIE at 0x400000; static PIE with ASLR
+  (ARCHITECTURE.md §4.2) comes with M2/M3.
+- **Boot image** is the single `INIT` file; the boot archive with the
+  supervisor, drivers and manifest comes with M4.
+- **One CPU, one process**: no scheduler, no SMP, periodic 100 Hz timer
+  (tickless comes in M2). Page tables of exited processes are not freed.
+- **ACPI** is not parsed yet (RSDP is passed through `BootInfo`).
+- `process_list` is a temporary system call, replaced by `object_inspect` in M2.
+- Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
+  images identical across build machines).

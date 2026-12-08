@@ -1,0 +1,17 @@
+[package]
+name = "vros-keel"
+description = "The VROS kernel's unsafe core: the only kernel crate allowed to use `unsafe`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+vros-bootinfo = { path = "../../shared/bootinfo" }
+
+[lints]
+workspace = true

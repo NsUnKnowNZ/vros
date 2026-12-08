@@ -1,0 +1,10 @@
+[package]
+name = "vros-elf"
+description = "Minimal, safe ELF64 reader for loading the kernel and user programs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

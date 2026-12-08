@@ -1,0 +1,15 @@
+[package]
+name = "xtask"
+description = "Host tool: builds the VROS disk image and runs it in QEMU (`cargo xtask help`)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
+png = "0.18"
+sha2 = "0.10"
+
+[lints]
+workspace = true

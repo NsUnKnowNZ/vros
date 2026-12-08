@@ -1,0 +1,82 @@
+# Runs the current milestone's exit test on Linux (with KVM) and Windows, the
+# lint gate, the reproducibility check, and compares the image built on each OS.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install QEMU and OVMF
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Lint (unsafe gate + clippy)
+        run: cargo xtask lint
+      - name: Format check
+        run: cargo fmt --all --check
+      - name: Milestone exit test
+        run: cargo xtask test
+      - name: Reproducibility (two clean builds)
+        run: cargo xtask repro
+      - name: Rebuild the test image for comparison
+        run: cargo xtask build --test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-results
+          path: |
+            build/test-report.txt
+            build/screen.png
+            build/process-table.actual.png
+            build/vros-test.img.sha256
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install QEMU
+        run: choco install qemu -y --no-progress
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Milestone exit test (TCG)
+        run: cargo xtask test
+        env:
+          VROS_ACCEL: tcg
+          VROS_TEST_TIMEOUT: "90"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-results
+          path: |
+            build/test-report.txt
+            build/screen.png
+            build/process-table.actual.png
+            build/vros-test.img.sha256
+
+  same-image:
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Windows and Linux built the same image
+        run: |
+          cat linux-results/vros-test.img.sha256 windows-results/vros-test.img.sha256
+          a=$(cut -d' ' -f1 linux-results/vros-test.img.sha256)
+          b=$(cut -d' ' -f1 windows-results/vros-test.img.sha256)
+          test "$a" = "$b"

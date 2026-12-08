@@ -1,0 +1,152 @@
+//! `vros-rt`: the user-space runtime (ARCHITECTURE.md §9.2, Phase A).
+//!
+//! Provides the process entry point, safe wrappers for the system calls, and
+//! a panic handler. Programs supply `fn main() -> i32` through [`entry!`].
+//! All `unsafe` in user space lives in this crate.
+#![no_std]
+
+use vros_abi::nr;
+pub use vros_abi::{Error, ProcessRecord, state};
+
+#[inline(always)]
+fn syscall2(number: usize, a0: usize, a1: usize) -> usize {
+    let ret: usize;
+    // SAFETY: `syscall` enters the kernel, which only reads/writes user memory
+    // after validating the pointers it is given. The kernel clobbers rcx and r11
+    // (return address and flags) and preserves everything else except rax.
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            inlateout("rax") number => ret,
+            in("rdi") a0,
+            in("rsi") a1,
+            lateout("rcx") _,
+            lateout("r11") _,
+            lateout("rdx") _,
+            lateout("r8") _,
+            lateout("r9") _,
+            lateout("r10") _,
+            options(nostack),
+        );
+    }
+    ret
+}
+
+/// Writes UTF-8 text to the kernel log and console.
+pub fn log_write(text: &str) -> Result<usize, Error> {
+    Error::decode(syscall2(nr::LOG_WRITE, text.as_ptr() as usize, text.len()))
+}
+
+/// Monotonic nanoseconds since the kernel started.
+pub fn clock_ns() -> u64 {
+    syscall2(nr::CLOCK_GET, 0, 0) as u64
+}
+
+/// Fills `out` with process records; returns how many processes exist.
+pub fn process_list(out: &mut [ProcessRecord]) -> Result<usize, Error> {
+    const MAX: usize = 64;
+    let mut buf = [0u8; MAX * ProcessRecord::SIZE];
+    let cap = out.len().min(MAX);
+    let total = Error::decode(syscall2(nr::PROCESS_LIST, buf.as_mut_ptr() as usize, cap))?;
+    for (record, bytes) in out
+        .iter_mut()
+        .take(total.min(cap))
+        .zip(buf.as_chunks::<{ ProcessRecord::SIZE }>().0)
+    {
+        *record = ProcessRecord::decode(bytes);
+    }
+    Ok(total)
+}
+
+/// Ends the process.
+pub fn exit(code: i32) -> ! {
+    syscall2(nr::PROCESS_EXIT, code as usize, 0);
+    // The kernel never returns from `process_exit`.
+    loop {
+        core::hint::spin_loop();
+    }
+}
+
+/// The privilege level this code runs at (low two bits of CS).
+pub fn current_privilege_level() -> u8 {
+    let cs: u16;
+    // SAFETY: reading the CS selector has no side effects.
+    unsafe {
+        core::arch::asm!("mov {:x}, cs", out(reg) cs, options(nomem, nostack, preserves_flags))
+    };
+    (cs & 3) as u8
+}
+
+/// A `core::fmt::Write` sink that buffers a line and sends it with `log_write`.
+#[derive(Debug)]
+pub struct Line {
+    buf: [u8; 512],
+    len: usize,
+}
+
+impl Line {
+    /// An empty line.
+    pub const fn new() -> Self {
+        Self {
+            buf: [0; 512],
+            len: 0,
+        }
+    }
+
+    /// Sends the buffered text (if any).
+    pub fn flush(&mut self) {
+        if let Ok(text) = core::str::from_utf8(&self.buf[..self.len]) {
+            let _ = log_write(text);
+        }
+        self.len = 0;
+    }
+}
+
+impl Default for Line {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl core::fmt::Write for Line {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for chunk in s.as_bytes().chunks(64) {
+            if self.len + chunk.len() > self.buf.len() {
+                self.flush();
+            }
+            self.buf[self.len..self.len + chunk.len()].copy_from_slice(chunk);
+            self.len += chunk.len();
+        }
+        Ok(())
+    }
+}
+
+/// Prints formatted text followed by a newline.
+#[macro_export]
+macro_rules! println {
+    ($($arg:tt)*) => {{
+        let mut line = $crate::Line::new();
+        let _ = core::fmt::Write::write_fmt(&mut line, format_args!("{}\n", format_args!($($arg)*)));
+        line.flush();
+    }};
+}
+
+/// Defines the process entry point `_start`, which runs `$main` and exits with
+/// its return value.
+#[macro_export]
+macro_rules! entry {
+    ($main:path) => {
+        #[allow(unsafe_code)]
+        #[unsafe(no_mangle)]
+        extern "C" fn _start() -> ! {
+            let main: fn() -> i32 = $main;
+            $crate::exit(main())
+        }
+    };
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    println!("panic: {}", info.message());
+    exit(101)
+}

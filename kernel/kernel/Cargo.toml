@@ -1,0 +1,23 @@
+[package]
+name = "vros-kernel"
+description = "The VROS kernel: safe Rust over the `keel` core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vros-kernel"
+test = false
+bench = false
+
+[dependencies]
+vros-keel = { path = "../keel" }
+vros-abi = { path = "../../shared/abi" }
+vros-bootinfo = { path = "../../shared/bootinfo" }
+vros-elf = { path = "../../shared/elf" }
+# Pre-rasterized Noto Sans Mono (crate MIT; font SIL OFL 1.1). No unsafe code.
+noto-sans-mono-bitmap = { version = "0.4", default-features = false, features = ["regular", "size_16", "unicode-basic-latin", "unicode-specials"] }
+
+[lints]
+workspace = true

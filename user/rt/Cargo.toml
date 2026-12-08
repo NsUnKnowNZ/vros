@@ -1,0 +1,17 @@
+[package]
+name = "vros-rt"
+description = "VROS user-space runtime: entry point and system call stubs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+test = false
+bench = false
+
+[dependencies]
+vros-abi = { path = "../../shared/abi" }
+
+[lints]
+workspace = true

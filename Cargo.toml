@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "boot",
+    "kernel/keel",
+    "kernel/kernel",
+    "shared/abi",
+    "shared/bootinfo",
+    "shared/elf",
+    "user/rt",
+    "user/init",
+    "tools/xtask",
+]
+# Plain `cargo build` at the root only builds the host tool; every other crate is
+# built by `cargo xtask build` with its own target.
+default-members = ["tools/xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "allow"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+debug = false
+strip = true
+codegen-units = 1
+lto = "thin"

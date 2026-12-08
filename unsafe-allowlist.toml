@@ -1,0 +1,10 @@
+# Crates allowed to contain `unsafe`, with a budget: the maximum number of
+# source lines containing the `unsafe` keyword (ARCHITECTURE.md §3.1).
+# Every other workspace crate must carry #![forbid(unsafe_code)].
+# `cargo xtask lint` enforces this.
+
+"kernel/keel" = 90     # the kernel's unsafe core
+"boot" = 12            # vros-boot: the handoff module only
+"user/rt" = 8          # syscall stubs, entry point
+"kernel/kernel" = 1    # only #[unsafe(no_mangle)] on the entry symbol `_start`
+"user/init" = 0        # entry symbol comes from vros_rt::entry! (macro expansion)

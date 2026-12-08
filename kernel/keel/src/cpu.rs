@@ -1,0 +1,99 @@
+//! CPU feature setup: protection bits in CR0/CR4/EFER.
+
+use crate::arch::{cpuid, rdmsr, wrmsr};
+use core::arch::asm;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+const IA32_EFER: u32 = 0xC000_0080;
+const EFER_SCE: u64 = 1 << 0;
+const EFER_NXE: u64 = 1 << 11;
+
+static SMAP: AtomicBool = AtomicBool::new(false);
+
+/// Which protections ended up enabled.
+#[derive(Clone, Copy, Debug)]
+pub struct Protections {
+    /// No-execute pages.
+    pub nx: bool,
+    /// Supervisor-mode execution prevention.
+    pub smep: bool,
+    /// Supervisor-mode access prevention.
+    pub smap: bool,
+    /// User-mode instruction prevention.
+    pub umip: bool,
+}
+
+/// Whether SMAP is on (user-memory access then needs `stac`/`clac`).
+pub(crate) fn smap_enabled() -> bool {
+    SMAP.load(Ordering::Relaxed)
+}
+
+/// Enables NX and `syscall` in EFER and write protection in CR0. Must run
+/// before any page table with NX bits is loaded.
+pub(crate) fn enable_efer_and_wp() -> bool {
+    let nx = cpuid(0x8000_0001, 0).edx & (1 << 20) != 0;
+    // SAFETY: EFER exists on every x86_64 CPU. Setting SCE enables `syscall`
+    // (handled once `syscall::init` sets LSTAR), and NXE only adds the meaning
+    // of bit 63 in page tables, which `keel` sets deliberately.
+    let efer = unsafe { rdmsr(IA32_EFER) };
+    let new = efer | EFER_SCE | if nx { EFER_NXE } else { 0 };
+    // SAFETY: as above.
+    unsafe { wrmsr(IA32_EFER, new) };
+    let mut cr0: u64;
+    // SAFETY: reading CR0 has no side effects.
+    unsafe { asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack, preserves_flags)) };
+    cr0 |= 1 << 16; // WP: honour read-only pages in the kernel too.
+    // SAFETY: setting WP only makes the CPU stricter about writes.
+    unsafe { asm!("mov cr0, {}", in(reg) cr0, options(nostack, preserves_flags)) };
+    nx
+}
+
+/// Enables SMEP, SMAP and UMIP where supported. Must run after the kernel's
+/// own page tables are active (the bootloader's mark everything as kernel).
+pub(crate) fn enable_cr4_protections(nx: bool) -> Protections {
+    let leaf7 = cpuid(7, 0);
+    let smep = leaf7.ebx & (1 << 7) != 0;
+    let smap = leaf7.ebx & (1 << 20) != 0;
+    let umip = leaf7.ecx & (1 << 2) != 0;
+    let mut cr4: u64;
+    // SAFETY: reading CR4 has no side effects.
+    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    if smep {
+        cr4 |= 1 << 20;
+    }
+    if smap {
+        cr4 |= 1 << 21;
+    }
+    if umip {
+        cr4 |= 1 << 11;
+    }
+    // SAFETY: these bits only forbid things: executing or touching user pages
+    // from the kernel (except inside `user`'s stac/clac windows), and user-mode
+    // use of SGDT/SIDT-style instructions.
+    unsafe { asm!("mov cr4, {}", in(reg) cr4, options(nostack, preserves_flags)) };
+    SMAP.store(smap, Ordering::Relaxed);
+    Protections {
+        nx,
+        smep,
+        smap,
+        umip,
+    }
+}
+
+/// Stops this CPU for good.
+pub fn halt_forever() -> ! {
+    loop {
+        crate::arch::cli();
+        crate::arch::hlt();
+    }
+}
+
+/// Waits for interrupts forever with interrupts enabled.
+pub fn idle_forever() -> ! {
+    // SAFETY: only called after `interrupts::init`, which installs handlers for
+    // every enabled source.
+    unsafe { crate::arch::sti() };
+    loop {
+        crate::arch::hlt();
+    }
+}

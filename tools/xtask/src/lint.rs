@@ -1,0 +1,174 @@
+//! `cargo xtask lint`: the unsafe-code gate (ARCHITECTURE.md §3.2) and clippy.
+//!
+//! Every crate must either carry `#![forbid(unsafe_code)]` or be listed in
+//! `unsafe-allowlist.toml` with a budget for the number of source lines that
+//! contain the `unsafe` keyword. Counts are printed for docs/PROGRESS.md.
+
+use crate::{Result, root};
+use std::path::Path;
+use std::process::Command;
+
+fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// (lines containing `unsafe` outside comments, total non-blank lines)
+fn count(crate_dir: &Path) -> (usize, usize) {
+    let mut files = Vec::new();
+    rust_files(&crate_dir.join("src"), &mut files);
+    let (mut unsafe_lines, mut total) = (0, 0);
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        for line in text.lines() {
+            // Drop comments and string literals (crudely: text between quotes).
+            let code: String = line
+                .split("//")
+                .next()
+                .unwrap_or("")
+                .split('"')
+                .step_by(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !line.trim().is_empty() {
+                total += 1;
+            }
+            let has_keyword = code
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == "unsafe");
+            if has_keyword
+                && !code.contains("forbid(unsafe_code)")
+                && !code.contains("deny(unsafe_code)")
+            {
+                unsafe_lines += 1;
+            }
+        }
+    }
+    (unsafe_lines, total)
+}
+
+fn allowlist() -> Vec<(String, usize)> {
+    let text = std::fs::read_to_string(root().join("unsafe-allowlist.toml")).unwrap_or_default();
+    text.lines()
+        .filter_map(|line| {
+            let line = line.split('#').next()?.trim();
+            let (key, value) = line.split_once('=')?;
+            Some((
+                key.trim().trim_matches('"').to_string(),
+                value.trim().parse().ok()?,
+            ))
+        })
+        .collect()
+}
+
+fn members() -> Vec<String> {
+    let text = std::fs::read_to_string(root().join("Cargo.toml")).unwrap_or_default();
+    let block = text
+        .split("members = [")
+        .nth(1)
+        .and_then(|s| s.split(']').next())
+        .unwrap_or("");
+    block
+        .split(',')
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn unsafe_gate() -> Result<()> {
+    let allow = allowlist();
+    let mut errors = Vec::new();
+    println!(
+        "{:<16} {:>8} {:>8} {:>8}",
+        "crate", "unsafe", "budget", "lines"
+    );
+    for member in members() {
+        let dir = root().join(&member);
+        let (unsafe_lines, total) = count(&dir);
+        let budget = allow.iter().find(|(k, _)| *k == member).map(|(_, v)| *v);
+        let entry = ["src/lib.rs", "src/main.rs"]
+            .iter()
+            .map(|f| dir.join(f))
+            .find(|p| p.exists());
+        let forbids = entry
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|t| t.contains("#![forbid(unsafe_code)]"));
+        println!(
+            "{member:<16} {unsafe_lines:>8} {:>8} {total:>8}",
+            budget.map_or("forbid".into(), |b| b.to_string())
+        );
+        match budget {
+            None if !forbids => errors.push(format!(
+                "{member}: not in unsafe-allowlist.toml and lacks #![forbid(unsafe_code)]"
+            )),
+            None if unsafe_lines > 0 => errors.push(format!(
+                "{member}: forbids unsafe but has {unsafe_lines} unsafe lines"
+            )),
+            Some(b) if unsafe_lines > b => errors.push(format!(
+                "{member}: {unsafe_lines} unsafe lines exceed the budget of {b}"
+            )),
+            _ => {}
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+fn clippy() -> Result<()> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let user_target = root().join("targets").join("x86_64-unknown-vros.json");
+    let user_target = user_target.to_string_lossy().into_owned();
+    let runs: [(&[&str], &str, &[&str]); 4] = [
+        (&["vros-boot"], "x86_64-unknown-uefi", &[]),
+        (&["vros-kernel", "vros-keel"], "x86_64-unknown-none", &[]),
+        (
+            &["init", "vros-rt"],
+            &user_target,
+            &[
+                "-Zbuild-std=core",
+                "-Zbuild-std-features=compiler-builtins-mem",
+                "-Zjson-target-spec",
+            ],
+        ),
+        (&["xtask", "vros-abi", "vros-bootinfo", "vros-elf"], "", &[]),
+    ];
+    for (packages, target, extra) in runs {
+        let mut cmd = Command::new(&cargo);
+        cmd.current_dir(root())
+            .args(["clippy", "--release", "--locked"]);
+        for p in packages {
+            cmd.args(["-p", p]);
+        }
+        if !target.is_empty() {
+            cmd.args(["--target", target]);
+        }
+        cmd.args(extra).args(["--", "-D", "warnings"]);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("cannot run clippy: {e}"))?;
+        if !status.success() {
+            return Err(format!("clippy failed for {}", packages.join(", ")));
+        }
+    }
+    Ok(())
+}
+
+/// Runs both checks.
+pub fn run() -> Result<()> {
+    unsafe_gate()?;
+    println!("unsafe gate: OK");
+    clippy()?;
+    println!("clippy: OK");
+    Ok(())
+}

@@ -1,0 +1,3 @@
+# Same bytes on Windows and Linux checkouts: the image build must be bit-identical.
+* text=auto eol=lf
+*.png binary

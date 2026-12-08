@@ -1,0 +1,24 @@
+//! Fixed virtual address layout (ARCHITECTURE.md §4.2).
+
+pub use vros_bootinfo::PHYS_OFFSET;
+
+/// Where the boot framebuffer is mapped (write-through).
+pub const FRAMEBUFFER_VIRT: u64 = 0xFFFF_E000_0000_0000;
+/// Where the local APIC registers are mapped (uncached).
+pub const LAPIC_VIRT: u64 = 0xFFFF_E100_0000_0000;
+/// First address above the user half.
+pub const USER_TOP: u64 = 0x0000_8000_0000_0000;
+
+/// GDT selectors. The order is fixed by `syscall`/`sysret`.
+pub mod selector {
+    /// Kernel code.
+    pub const KERNEL_CODE: u16 = 0x08;
+    /// Kernel data / stack.
+    pub const KERNEL_DATA: u16 = 0x10;
+    /// User data / stack (RPL 3).
+    pub const USER_DATA: u16 = 0x18 | 3;
+    /// User code (RPL 3).
+    pub const USER_CODE: u16 = 0x20 | 3;
+    /// Task state segment.
+    pub const TSS: u16 = 0x28;
+}

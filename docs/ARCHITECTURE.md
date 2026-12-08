@@ -650,7 +650,8 @@ can show any process's log with one keystroke (DESIGN.md).
    - reads `\VROS\boot.toml`, the kernel ELF and the boot image (a read-only
      archive holding `init`, `supervisor`, `devmgr`, drivers, services, and the
      default manifest) via the UEFI Simple File System protocol;
-   - picks a GOP framebuffer mode (highest resolution, or the configured one);
+   - picks a GOP framebuffer mode (the configured one, otherwise the mode the
+     firmware is already using);
    - finds the ACPI RSDP;
    - loads the kernel into the higher half, builds its initial page tables, and
      allocates a boot stack;
