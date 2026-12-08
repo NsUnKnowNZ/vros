@@ -169,8 +169,11 @@ impl<'a> Server<'a> {
     }
 
     fn serve_control(&mut self, control: Handle) {
+        // A connection is one handle; the bytes (the client's name, from
+        // the supervisor) are not needed.
+        let mut name = [0u8; 64];
         let mut handles = [0; 1];
-        if let Ok(got) = sys::channel_recv(control, &mut [], &mut handles, 1)
+        if let Ok(got) = sys::channel_recv(control, &mut name, &mut handles, 1)
             && got.handles == 1
             && self.add_client(handles[0]).is_err()
         {

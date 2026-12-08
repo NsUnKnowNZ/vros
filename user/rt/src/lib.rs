@@ -127,10 +127,15 @@ impl Line {
         }
     }
 
-    /// Sends the buffered text (if any).
+    /// Sends the buffered text (if any) to stdout: the channel the
+    /// start-up block names, else the kernel console.
     pub fn flush(&mut self) {
-        if let Ok(text) = core::str::from_utf8(&self.buf[..self.len]) {
-            let _ = log_write(text);
+        let mut rest = &self.buf[..self.len];
+        while !rest.is_empty() {
+            match stdio::write(stdio::Output::Stdout, rest) {
+                Ok(n) if n > 0 => rest = &rest[n..],
+                _ => break,
+            }
         }
         self.len = 0;
     }

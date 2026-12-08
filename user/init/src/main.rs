@@ -1,18 +1,28 @@
-//! `init`, the first user process (Milestone 1).
+//! `init`, the first user process.
 //!
-//! Proves the system works end to end: it runs at CPL 3, measures the kernel
-//! clock, prints the process table, and exits.
+//! When the image has a boot archive with `bin/supervisor`, `init` starts
+//! the supervisor in a `system` account, gives it the PCI root and the boot
+//! archive, and waits for it (M4). Otherwise it proves the system works
+//! end to end (M1): it runs at CPL 3, measures the kernel clock, prints the
+//! process table, and exits.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
-use vros_rt::{ProcessRecord, clock_ns, init_arg, println, signal, startup, state, sys};
+use vros_archive::{Archive, Node};
+use vros_rt::process::{self, Spawn, Stdio};
+use vros_rt::{
+    Error, ProcessRecord, clock_ns, init_arg, perm, println, signal, startup, state, sys,
+};
 
 vros_rt::entry!(main);
 
 fn main() -> i32 {
     if vros_rt::startup_arg() & init_arg::IDLE_CHECK != 0 {
         return idle_check();
+    }
+    if let Some(code) = supervisor() {
+        return code;
     }
     println!(
         "init: running at CPL {}",
@@ -121,4 +131,79 @@ fn idle_check() -> i32 {
         s1.committed / 1024
     );
     0
+}
+
+/// The boot archive, mapped read-only for the life of the process, if the
+/// image has one.
+fn archive() -> Option<Archive<'static>> {
+    let mut header = [0u8; 16];
+    sys::mo_read(startup::BOOT_ARCHIVE, 0, &mut header).ok()?;
+    let len = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
+    let bytes = sys::vm_map(startup::BOOT_ARCHIVE, 0, len, perm::READ)
+        .ok()?
+        .leak();
+    Archive::parse(bytes)
+}
+
+/// Starts `bin/supervisor` and waits for it; returns its exit code, or
+/// `None` when the image has no supervisor.
+fn supervisor() -> Option<i32> {
+    let archive = archive()?;
+    let Some(Node::File(file)) = archive.lookup(b"bin/supervisor") else {
+        return None;
+    };
+    Some(match start_supervisor(&file) {
+        Ok(p) => {
+            let code = process::wait(p).unwrap_or(-1);
+            println!("init: supervisor exited with {code}");
+            code as i32
+        }
+        Err(e) => {
+            println!("init: cannot start the supervisor: {e:?}");
+            1
+        }
+    })
+}
+
+fn start_supervisor(file: &vros_archive::File<'_>) -> Result<sys::Handle, Error> {
+    let len = file.data.len() as u64;
+    let image = sys::mo_copy(startup::BOOT_ARCHIVE, file.offset as u64, len)?;
+    let result = sys::account_create(startup::ACCOUNT, "system").and_then(|account| {
+        let mut s = Spawn {
+            image,
+            image_len: len,
+            account,
+            name: b"supervisor",
+            reason: b"starts the system services in the manifest",
+            args: &[b"supervisor"],
+            env: &[],
+            stdio: [Stdio::Null, Stdio::Console, Stdio::Console],
+            namespace: None,
+            spawn_account: Some(account),
+            extra: &[startup::PCI_ROOT, startup::BOOT_ARCHIVE],
+        };
+        let (mut pci, mut arc) = ([0u8; 10], [0u8; 10]);
+        let pci = decimal(s.extra_number(0), &mut pci);
+        let arc = decimal(s.extra_number(1), &mut arc);
+        let env: [(&[u8], &[u8]); 2] =
+            [(b"VROS_CAP_pci-root", pci), (b"VROS_CAP_boot-archive", arc)];
+        s.env = &env;
+        let p = process::spawn(&s);
+        let _ = sys::handle_close(account);
+        p
+    });
+    let _ = sys::handle_close(image);
+    result
+}
+
+fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            return &buf[i..];
+        }
+    }
 }

@@ -32,6 +32,8 @@ jobs:
         run: cargo fmt --all --check
       - name: Milestone exit test
         run: cargo xtask test
+      - name: M4 checks (supervisor, devices)
+        run: cargo xtask test --m4
       - name: Reproducibility (two clean builds)
         run: cargo xtask repro
       - name: Rebuild the test image for comparison
@@ -77,6 +79,13 @@ jobs:
       - name: Milestone exit test (TCG)
         timeout-minutes: 25
         run: cargo xtask test
+        env:
+          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
+          VROS_ACCEL: tcg
+          VROS_TEST_TIMEOUT: "90"
+      - name: M4 checks (TCG)
+        timeout-minutes: 15
+        run: cargo xtask test --m4
         env:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg

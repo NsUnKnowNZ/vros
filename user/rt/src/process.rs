@@ -49,11 +49,16 @@ pub struct Spawn<'a> {
 impl Spawn<'_> {
     /// The number the child will see for `extra[i]`.
     pub fn extra_number(&self, i: usize) -> u32 {
-        let channels = self
+        let mut channels = self
             .stdio
             .iter()
             .filter(|s| matches!(s, Stdio::Channel(_)))
             .count();
+        if let (Stdio::Channel(a), Stdio::Channel(b)) = (self.stdio[1], self.stdio[2])
+            && a == b
+        {
+            channels -= 1;
+        }
         let named = channels
             + [self.namespace, self.spawn_account]
                 .iter()
@@ -71,14 +76,12 @@ fn held(h: Handle) -> Result<u32, Error> {
 /// Starts the program; returns a handle to the process. The caller keeps
 /// its own handles.
 pub fn spawn(s: &Spawn<'_>) -> Result<Handle, Error> {
-    if 1 + 5 + s.extra.len() > SPAWN_HANDLES_MAX {
-        return Err(Error::InvalidArgument);
-    }
     let mut passed = [(0u32, 0u32); SPAWN_HANDLES_MAX];
     let mut count = 1; // slot 0: the block
     let mut numbered = |h: Option<Handle>| -> Result<u32, Error> {
         match h {
             None => Ok(0),
+            Some(_) if count >= SPAWN_HANDLES_MAX => Err(Error::InvalidArgument),
             Some(h) => {
                 passed[count] = (h, held(h)?);
                 count += 1;
@@ -91,10 +94,17 @@ pub fn spawn(s: &Spawn<'_>) -> Result<Handle, Error> {
         Stdio::Null => Ok(block::NULL),
         Stdio::Channel(h) => numbered(Some(h)),
     };
+    let stdin = stdio(s.stdio[0])?;
+    let stdout = stdio(s.stdio[1])?;
+    // stdout and stderr on the same channel share one passed handle.
+    let stderr = match (s.stdio[1], s.stdio[2]) {
+        (Stdio::Channel(a), Stdio::Channel(b)) if a == b => stdout,
+        (_, e) => stdio(e)?,
+    };
     let handles = Handles {
-        stdin: stdio(s.stdio[0])?,
-        stdout: stdio(s.stdio[1])?,
-        stderr: stdio(s.stdio[2])?,
+        stdin,
+        stdout,
+        stderr,
         namespace: numbered(s.namespace)?,
         account: numbered(s.spawn_account)?,
     };

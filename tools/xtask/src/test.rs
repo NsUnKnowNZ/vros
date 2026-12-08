@@ -585,6 +585,122 @@ fn accel_label() -> &'static str {
     }
 }
 
+/// `cargo xtask test --m4`: the M4 image on 4 and 1 CPUs.
+pub fn run_m4() -> Result<()> {
+    let image = build::image(build::Kind::M4, None)?;
+    println!("M4 image: {}", image.summary());
+    let mut ok = true;
+    for smp in [4, 1] {
+        ok &= m4_check(&image, smp)?;
+    }
+    if ok {
+        println!("M4 checks: PASSED (reports in build/)");
+        Ok(())
+    } else {
+        Err("M4 checks FAILED (reports in build/)".into())
+    }
+}
+
+fn m4_check(image: &build::Image, smp: u32) -> Result<bool> {
+    let session = boot(&image.path, smp, false, Duration::ZERO)?;
+    let mut checks = Vec::new();
+    supervisor_checks(&session, &mut checks);
+    exit_checks(&session, &mut checks);
+    let ok = checks.iter().all(|c| c.ok);
+    let report = session_report(
+        &format!(
+            "VROS M4 checks, {smp} CPU(s) ({})\nimage sha256 {}",
+            accel_label(),
+            image.sha256
+        ),
+        &session,
+        &checks,
+    );
+    print_report(&format!("m4-smp{smp}-report.txt"), &report, ok);
+    Ok(ok)
+}
+
+/// The supervisor and the services of `tools/m4/manifest.toml`.
+fn supervisor_checks(session: &Session, checks: &mut Vec<Check>) {
+    let text: Vec<&str> = session.lines.iter().map(|(_, l)| l.as_str()).collect();
+    let find = |needle: &str| text.iter().position(|l| l.contains(needle));
+    let has = |needle: &str| find(needle).is_some();
+    let (fs, check) = (
+        find("supervisor: started fs (pid"),
+        find("supervisor: started m4check (pid"),
+    );
+    checks.push(Check {
+        name: "services start in dependency order (fs before m4check)",
+        ok: matches!((fs, check), (Some(a), Some(b)) if a < b),
+        detail: format!("fs at line {fs:?}, m4check at line {check:?}"),
+    });
+    let failures: Vec<&str> = text
+        .iter()
+        .filter_map(|l| l.split("m4check: FAILED: ").nth(1))
+        .collect();
+    checks.push(Check {
+        name: "a service gets exactly its capabilities and account limits (m4check)",
+        ok: has("m4check: all checks passed") && failures.is_empty(),
+        detail: if failures.is_empty() {
+            "connect:fs works, no other handles, 8 MiB limit holds".into()
+        } else {
+            failures.join("; ")
+        },
+    });
+    checks.push(Check {
+        name: "service output reaches the log (stdout channel)",
+        ok: has("flaky: VROS_RESTARTS=0") && has("chatty: line 63"),
+        detail: "flaky and chatty lines on the console".into(),
+    });
+    checks.push(Check {
+        name: "a failed service restarts at once (flaky)",
+        ok: has("exited with 1 after") && has("flaky: VROS_RESTARTS=1"),
+        detail: text
+            .iter()
+            .find(|l| l.contains("supervisor: flaky (pid"))
+            .map_or("no exit line for flaky".into(), |l| l.trim().to_string()),
+    });
+    let delays: Vec<u64> = text
+        .iter()
+        .filter(|l| l.contains("supervisor: crash (pid"))
+        .filter_map(|l| {
+            l.split("restarting in ")
+                .nth(1)?
+                .strip_suffix(" ms")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    checks.push(Check {
+        name: "repeated failures back off (0, 100, 200, 400 ms)",
+        ok: delays.starts_with(&[0, 100, 200, 400]),
+        detail: format!("delays {delays:?}"),
+    });
+    checks.push(Check {
+        name: "on-failure leaves a clean exit stopped (once)",
+        ok: text
+            .iter()
+            .any(|l| l.contains("supervisor: once (pid") && l.contains("not restarted")),
+        detail: "once exited with 0".into(),
+    });
+    let kept = text
+        .iter()
+        .find_map(|l| l.split("supervisor: log chatty: ").nth(1));
+    checks.push(Check {
+        name: "the log ring keeps at most log_kib (chatty: 1 KiB)",
+        ok: kept.is_some_and(|k| k.starts_with("1024 bytes kept")),
+        detail: kept.unwrap_or("no log report for chatty").to_string(),
+    });
+    checks.push(Check {
+        name: "init starts the supervisor and ends with it",
+        ok: has("init: supervisor exited with 0"),
+        detail: text
+            .iter()
+            .find(|l| l.contains("init: supervisor exited"))
+            .map_or("no line from init".into(), |l| l.trim().to_string()),
+    });
+}
+
 fn exit_checks(session: &Session, checks: &mut Vec<Check>) {
     let code = session.status.and_then(|s| s.code());
     checks.push(Check {

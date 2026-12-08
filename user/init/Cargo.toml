@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 vros-rt = { path = "../rt" }
+vros-archive = { path = "../../shared/archive" }
 
 [lints]
 workspace = true

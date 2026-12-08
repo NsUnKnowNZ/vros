@@ -189,14 +189,14 @@ pub fn user_link_script() -> String {
     )
 }
 
-/// Builds a `no_std` user program (`core` only, `vros-rt` for the rest).
+/// Builds a `no_std` user program (`core` and `alloc`, `vros-rt` for the rest).
 pub fn user_program(package: &str, target_dir: &Path) -> Result<PathBuf> {
     cargo(
         package,
         &user_target(),
         &[&user_link_script()],
         &[
-            "-Zbuild-std=core",
+            "-Zbuild-std=core,alloc",
             "-Zbuild-std-features=compiler-builtins-mem",
             "-Zjson-target-spec",
         ],
@@ -283,6 +283,37 @@ fn std_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     vros_archive::build(&files)
 }
 
+/// The boot archive of the M4 image: `init` starts `supervisor`, which
+/// starts the services of `tools/m4/manifest.toml`.
+fn m4_archive(target_dir: &Path) -> Result<Vec<u8>> {
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
+    let manifest = read(&root().join("tools").join("m4").join("manifest.toml"))?;
+    let mut owned: Vec<(String, u16, Vec<u8>)> = vec![
+        (
+            "bin/fs".into(),
+            vros_archive::EXECUTABLE,
+            read(&std_program("fs", target_dir)?)?,
+        ),
+        (
+            "bin/m4check".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("m4check", target_dir)?)?,
+        ),
+        (
+            "bin/supervisor".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("supervisor", target_dir)?)?,
+        ),
+        ("etc/manifest.toml".into(), 0, manifest),
+    ];
+    owned.sort_by(|a, b| a.0.cmp(&b.0));
+    let files: Vec<(&str, u16, &[u8])> = owned
+        .iter()
+        .map(|(p, f, b)| (p.as_str(), *f, b.as_slice()))
+        .collect();
+    vros_archive::build(&files)
+}
+
 /// Which disk image to build; they differ only in `BOOT.CFG`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -301,6 +332,9 @@ pub enum Kind {
     /// `build/vros-m3.img`: like `Std`, running the M3 exit criterion's
     /// programs (`m3exit` and the crate test suites).
     Exit,
+    /// `build/vros-m4.img`: `init` starts `supervisor` with the M4 test
+    /// manifest (`tools/m4/manifest.toml`).
+    M4,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -336,6 +370,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let archive = match kind {
         Kind::Std | Kind::Exit => Some(std_archive(&target_dir, kind)?),
+        Kind::M4 => Some(m4_archive(&target_dir)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -386,6 +421,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::Idle => "vros-idle.img",
         Kind::Std => "vros-std.img",
         Kind::Exit => "vros-m3.img",
+        Kind::M4 => "vros-m4.img",
     };
     let path = out_dir.join(name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

@@ -1,0 +1,480 @@
+//! `supervisor` (ARCHITECTURE.md §10): reads `etc/manifest.toml` from the
+//! boot archive, starts every service in dependency order with exactly the
+//! capabilities and account limits the manifest gives it, restarts services
+//! per their policy (first restart at once, then with doubling back-off),
+//! and keeps a bounded log ring per service, fed by the service's stdout
+//! and stderr channel. Log lines are also copied to the console.
+//!
+//! Each service runs in an account of its own under the supervisor's. Its
+//! capabilities arrive as extra handles, each named by a `VROS_CAP_<name>`
+//! variable (`vros_rt::env::capability`); `{name}` in its arguments becomes
+//! that handle's number. `VROS_RESTARTS` says how often it was restarted.
+//!
+//! A service marked `shutdown_on_exit` ends the system when it ends (test
+//! images): the supervisor stops the others and exits with its code.
+#![no_std]
+#![no_main]
+#![deny(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::collections::VecDeque;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+use vros_archive::{Archive, Node};
+use vros_manifest::{Manifest, Restart, Service};
+use vros_rt::process::{self, Spawn, Stdio};
+use vros_rt::sys::{self, Handle};
+use vros_rt::{AccountLimits, Error, WaitResult, perm, println, signal};
+
+#[global_allocator]
+static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
+
+vros_rt::entry!(main);
+
+/// Restart back-off: first restart at once, then from this, doubling.
+const BACKOFF_FIRST_MS: u64 = 100;
+const BACKOFF_MAX_MS: u64 = 10_000;
+/// A service that ran this long before ending is restarted at once again.
+const STABLE_MS: u64 = 30_000;
+
+/// What the supervisor itself was given.
+struct Given {
+    archive: Archive<'static>,
+    archive_mo: Handle,
+    pci_root: Option<Handle>,
+    /// The account services' accounts go under (`MANAGE`).
+    account: Handle,
+}
+
+/// A running instance of a service.
+struct Instance {
+    process: Handle,
+    pid: u64,
+    /// Our end of its stdout/stderr channel.
+    log: Option<Handle>,
+    /// Our end of its `accept` channel (client connections go in here).
+    accept: Option<Handle>,
+    started_ns: u64,
+}
+
+struct Svc {
+    spec: Service,
+    account: Handle,
+    instance: Option<Instance>,
+    restarts: u32,
+    backoff_ms: u64,
+    /// When to start it again.
+    restart_at: Option<u64>,
+    /// Its log, oldest bytes dropped first.
+    ring: VecDeque<u8>,
+    shutdown_on_exit: bool,
+}
+
+/// Waitset keys: service index * 2, + 1 for its log channel.
+fn key(i: usize, log: bool) -> u64 {
+    (i as u64) * 2 + u64::from(log)
+}
+
+fn main() -> i32 {
+    let given = match given() {
+        Ok(g) => g,
+        Err(why) => {
+            println!("supervisor: {why}");
+            return 1;
+        }
+    };
+    let text = match given.archive.lookup(b"etc/manifest.toml") {
+        Some(Node::File(f)) => core::str::from_utf8(f.data).unwrap_or(""),
+        _ => {
+            println!("supervisor: no etc/manifest.toml in the boot archive");
+            return 1;
+        }
+    };
+    let manifest = match Manifest::parse(text) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("supervisor: the manifest is refused: {e:?}");
+            return 1;
+        }
+    };
+    let order = manifest.start_order().unwrap_or_default();
+    let Ok(waitset) = sys::waitset_create() else {
+        println!("supervisor: no waitset");
+        return 1;
+    };
+    let mut svcs = Vec::new();
+    for s in manifest.service {
+        let account = match make_account(&given, &s) {
+            Ok(a) => a,
+            Err(e) => {
+                println!("supervisor: cannot make an account for {}: {e:?}", s.name);
+                return 1;
+            }
+        };
+        svcs.push(Svc {
+            shutdown_on_exit: s.shutdown_on_exit,
+            ring: VecDeque::new(),
+            spec: s,
+            account,
+            instance: None,
+            restarts: 0,
+            backoff_ms: 0,
+            restart_at: None,
+        });
+    }
+    println!(
+        "supervisor: manifest has {} service(s) and {} driver(s)",
+        svcs.len(),
+        manifest.driver.len()
+    );
+    for &i in &order {
+        start(&given, &mut svcs, i, waitset);
+    }
+    run(&given, &mut svcs, waitset)
+}
+
+fn given() -> Result<Given, &'static str> {
+    let archive_mo = vros_rt::env::capability("boot-archive").ok_or("no boot archive")?;
+    let mut header = [0u8; 16];
+    sys::mo_read(archive_mo, 0, &mut header).map_err(|_| "cannot read the boot archive")?;
+    let len = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
+    let bytes = sys::vm_map(archive_mo, 0, len, perm::READ)
+        .map_err(|_| "cannot map the boot archive")?
+        .leak();
+    let archive = Archive::parse(bytes).ok_or("the boot archive is malformed")?;
+    let account = process::spawn_account().map_err(|_| "no account to start services in")?;
+    Ok(Given {
+        archive,
+        archive_mo,
+        pci_root: vros_rt::env::capability("pci-root"),
+        account,
+    })
+}
+
+fn make_account(given: &Given, s: &Service) -> Result<Handle, Error> {
+    let account = sys::account_create(given.account, &s.name)?;
+    let limits = AccountLimits {
+        cpu_weight: 1024,
+        cpu_budget_ns: 0,
+        cpu_period_ns: 100_000_000,
+        affinity: u64::MAX,
+        memory_commit: s.limits.memory_mib << 20,
+        handles: 4096,
+        threads: s.limits.threads,
+        processes: s.limits.processes,
+    };
+    sys::account_set_limits(account, &limits)?;
+    Ok(account)
+}
+
+/// Starts service `i`; on failure schedules a retry per its policy.
+fn start(given: &Given, svcs: &mut [Svc], i: usize, waitset: Handle) {
+    match spawn(given, svcs, i) {
+        Ok(inst) => {
+            let s = &svcs[i];
+            println!(
+                "supervisor: started {} (pid {}){}",
+                s.spec.name,
+                inst.pid,
+                if s.restarts > 0 {
+                    format!(", restart {}", s.restarts)
+                } else {
+                    String::new()
+                }
+            );
+            let _ = sys::waitset_add(waitset, inst.process, signal::TERMINATED, key(i, false));
+            if let Some(log) = inst.log {
+                let _ = sys::waitset_add(
+                    waitset,
+                    log,
+                    signal::READABLE | signal::PEER_CLOSED,
+                    key(i, true),
+                );
+            }
+            svcs[i].instance = Some(inst);
+        }
+        Err(why) => {
+            println!("supervisor: cannot start {}: {why}", svcs[i].spec.name);
+            schedule_restart(&mut svcs[i], false);
+        }
+    }
+}
+
+fn spawn(given: &Given, svcs: &[Svc], i: usize) -> Result<Instance, String> {
+    let s = &svcs[i];
+    let file = match given.archive.lookup(s.spec.image.as_bytes()) {
+        Some(Node::File(f)) if f.flags & vros_archive::EXECUTABLE != 0 => f,
+        _ => {
+            return Err(format!(
+                "{} is not a program in the boot archive",
+                s.spec.image
+            ));
+        }
+    };
+    let image = sys::mo_copy(given.archive_mo, f_offset(&file), file.data.len() as u64)
+        .map_err(|e| format!("cannot load {}: {e:?}", s.spec.image))?;
+    let mut to_close = Vec::new();
+    to_close.push(image);
+    let result = spawn_with(given, svcs, i, image, file.data.len() as u64, &mut to_close);
+    for h in to_close {
+        let _ = sys::handle_close(h);
+    }
+    result
+}
+
+fn f_offset(f: &vros_archive::File<'_>) -> u64 {
+    f.offset as u64
+}
+
+fn spawn_with(
+    given: &Given,
+    svcs: &[Svc],
+    i: usize,
+    image: Handle,
+    image_len: u64,
+    to_close: &mut Vec<Handle>,
+) -> Result<Instance, String> {
+    let s = &svcs[i];
+    let (log_ours, log_theirs) = sys::channel_create().map_err(|e| format!("{e:?}"))?;
+    to_close.push(log_theirs);
+    let mut extra: Vec<(String, Handle)> = Vec::new();
+    let mut accept = None;
+    let mut spawn_account = None;
+    for cap in &s.spec.capabilities {
+        match cap.as_str() {
+            "pci-root" => {
+                let root = given.pci_root.ok_or("no PCI root to give")?;
+                extra.push((cap.clone(), root));
+            }
+            "boot-archive" => extra.push((cap.clone(), given.archive_mo)),
+            "spawn" => spawn_account = Some(s.account),
+            "accept" => {
+                let (ours, theirs) = sys::channel_create().map_err(|e| format!("{e:?}"))?;
+                to_close.push(theirs);
+                accept = Some(ours);
+                extra.push((cap.clone(), theirs));
+            }
+            other => {
+                let target = other.strip_prefix("connect:").unwrap_or(other);
+                let server = svcs
+                    .iter()
+                    .find(|t| t.spec.name == target)
+                    .and_then(|t| t.instance.as_ref()?.accept)
+                    .ok_or_else(|| format!("{target} is not running"))?;
+                let (client, theirs) = sys::channel_create().map_err(|e| format!("{e:?}"))?;
+                to_close.push(client);
+                sys::channel_send(server, s.spec.name.as_bytes(), &[theirs])
+                    .map_err(|e| format!("{target} takes no clients: {e:?}"))?;
+                extra.push((cap.clone(), client));
+            }
+        }
+    }
+    let handles: Vec<Handle> = extra.iter().map(|(_, h)| *h).collect();
+    let mut sp = Spawn {
+        image,
+        image_len,
+        account: s.account,
+        name: s.spec.name.as_bytes(),
+        reason: s.spec.reason.as_bytes(),
+        args: &[],
+        env: &[],
+        stdio: [
+            Stdio::Null,
+            Stdio::Channel(log_theirs),
+            Stdio::Channel(log_theirs),
+        ],
+        namespace: None,
+        spawn_account,
+        extra: &handles,
+    };
+    let numbers: Vec<(String, String)> = extra
+        .iter()
+        .enumerate()
+        .map(|(n, (name, _))| (name.clone(), format!("{}", sp.extra_number(n))))
+        .collect();
+    let mut args: Vec<String> = Vec::new();
+    args.push(s.spec.image.clone());
+    for a in &s.spec.args {
+        let mut a = a.clone();
+        for (name, number) in &numbers {
+            a = a.replace(&format!("{{{name}}}"), number);
+        }
+        args.push(a);
+    }
+    let mut env: Vec<(String, String)> = numbers
+        .iter()
+        .map(|(name, number)| (format!("VROS_CAP_{name}"), number.clone()))
+        .collect();
+    env.push(("VROS_RESTARTS".into(), format!("{}", s.restarts)));
+    let arg_bytes: Vec<&[u8]> = args.iter().map(|a| a.as_bytes()).collect();
+    let env_bytes: Vec<(&[u8], &[u8])> = env
+        .iter()
+        .map(|(k, v)| (k.as_bytes(), v.as_bytes()))
+        .collect();
+    sp.args = &arg_bytes;
+    sp.env = &env_bytes;
+    let process = process::spawn(&sp).map_err(|e| {
+        let _ = sys::handle_close(log_ours);
+        if let Some(a) = accept {
+            let _ = sys::handle_close(a);
+        }
+        format!("process_spawn: {e:?}")
+    })?;
+    Ok(Instance {
+        process,
+        pid: process::id(process).unwrap_or(0),
+        log: Some(log_ours),
+        accept,
+        started_ns: vros_rt::clock_ns(),
+    })
+}
+
+/// Decides whether and when an ended service starts again; returns the
+/// delay in ms, or `None` if it stays stopped.
+fn schedule_restart(s: &mut Svc, exited_cleanly: bool) -> Option<u64> {
+    let again = match s.spec.restart {
+        Restart::Never => false,
+        Restart::OnFailure => !exited_cleanly,
+        Restart::Always => true,
+    };
+    if !again {
+        s.restart_at = None;
+        return None;
+    }
+    let delay = s.backoff_ms;
+    s.backoff_ms = if delay == 0 {
+        BACKOFF_FIRST_MS
+    } else {
+        (delay * 2).min(BACKOFF_MAX_MS)
+    };
+    s.restart_at = Some(vros_rt::clock_ns() + delay * 1_000_000);
+    Some(delay)
+}
+
+/// Appends to a service's log ring and copies complete output to the
+/// console.
+fn log(s: &mut Svc, bytes: &[u8]) {
+    let cap = (s.spec.log_kib as usize) << 10;
+    s.ring.extend(bytes);
+    while s.ring.len() > cap {
+        s.ring.pop_front();
+    }
+    for chunk in bytes.utf8_chunks() {
+        let _ = vros_rt::log_write(chunk.valid());
+    }
+}
+
+fn drain_log(s: &mut Svc) -> bool {
+    let Some(ch) = s.instance.as_ref().and_then(|i| i.log) else {
+        return false;
+    };
+    let mut buf = alloc::vec![0u8; vros_rt::MESSAGE_BYTES_MAX];
+    loop {
+        match sys::channel_recv(ch, &mut buf, &mut [], 1) {
+            Ok(r) => {
+                let n = r.bytes;
+                log(s, &buf[..n]);
+            }
+            Err(Error::ShouldWait | Error::TimedOut) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+fn run(given: &Given, svcs: &mut [Svc], waitset: Handle) -> i32 {
+    let mut results = [WaitResult::default(); 16];
+    loop {
+        let next = svcs.iter().filter_map(|s| s.restart_at).min().unwrap_or(0);
+        let n = match sys::waitset_wait(waitset, &mut results, next) {
+            Ok(n) => n,
+            Err(Error::TimedOut) => 0,
+            Err(e) => {
+                println!("supervisor: waitset_wait: {e:?}");
+                return 1;
+            }
+        };
+        for r in &results[..n] {
+            let i = (r.key / 2) as usize;
+            if i >= svcs.len() {
+                continue;
+            }
+            if r.key % 2 == 1 {
+                if !drain_log(&mut svcs[i])
+                    && let Some(inst) = svcs[i].instance.as_mut()
+                    && let Some(ch) = inst.log.take()
+                {
+                    let _ = sys::waitset_remove(waitset, key(i, true));
+                    let _ = sys::handle_close(ch);
+                }
+                continue;
+            }
+            // The process ended: collect the rest of its output first.
+            drain_log(&mut svcs[i]);
+            let Some(inst) = svcs[i].instance.take() else {
+                continue;
+            };
+            let code = process::try_wait(inst.process).ok().flatten().unwrap_or(-1);
+            let _ = sys::waitset_remove(waitset, key(i, false));
+            let _ = sys::waitset_remove(waitset, key(i, true));
+            for h in [Some(inst.process), inst.log, inst.accept]
+                .into_iter()
+                .flatten()
+            {
+                let _ = sys::handle_close(h);
+            }
+            let s = &mut svcs[i];
+            if s.shutdown_on_exit {
+                println!(
+                    "supervisor: {} (pid {}) exited with {code}; shutting down",
+                    s.spec.name, inst.pid
+                );
+                stop_all(svcs);
+                return code as i32;
+            }
+            let ran_ms = (vros_rt::clock_ns() - inst.started_ns) / 1_000_000;
+            if ran_ms >= STABLE_MS {
+                s.backoff_ms = 0;
+            }
+            match schedule_restart(s, code == 0) {
+                Some(wait) => {
+                    s.restarts += 1;
+                    println!(
+                        "supervisor: {} (pid {}) exited with {code} after {ran_ms} ms; restarting in {wait} ms",
+                        s.spec.name, inst.pid
+                    );
+                }
+                None => println!(
+                    "supervisor: {} (pid {}) exited with {code}; not restarted ({:?})",
+                    s.spec.name, inst.pid, s.spec.restart
+                ),
+            }
+        }
+        let now = vros_rt::clock_ns();
+        for i in 0..svcs.len() {
+            if svcs[i].restart_at.is_some_and(|t| t <= now) {
+                svcs[i].restart_at = None;
+                start(given, svcs, i, waitset);
+            }
+        }
+    }
+}
+
+/// Stops every service, then reports how much of each log is kept.
+fn stop_all(svcs: &mut [Svc]) {
+    for s in svcs.iter_mut() {
+        if let Some(inst) = s.instance.take() {
+            let _ = process::kill(inst.process);
+            let _ = process::wait(inst.process);
+        }
+    }
+    for s in svcs.iter() {
+        println!(
+            "supervisor: log {}: {} bytes kept (limit {} KiB)",
+            s.spec.name,
+            s.ring.len(),
+            s.spec.log_kib
+        );
+    }
+}

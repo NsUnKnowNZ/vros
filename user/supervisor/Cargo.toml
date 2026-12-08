@@ -1,0 +1,20 @@
+[package]
+name = "supervisor"
+description = "Starts the services in the manifest, restarts them per policy, keeps their logs (ARCHITECTURE.md §10)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "supervisor"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-archive = { path = "../../shared/archive" }
+vros-manifest = { path = "../manifest" }
+
+[lints]
+workspace = true

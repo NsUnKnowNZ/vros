@@ -11,6 +11,7 @@ has been copied from other projects.
 |---|---|---|---|---|
 | `uefi` 0.42 (+ `uefi-raw`, `uefi-macros`, `uguid`, `ucs2`, `ptr_meta`, `bitflags`, `bit_field`, `log`) | `vros-boot` | MIT OR Apache-2.0 (`ptr_meta`: MIT) | yes (FFI to firmware) | Safe wrappers for UEFI boot services; only runs before `ExitBootServices`. |
 | `dlmalloc` 0.2.14 (+ `cfg-if`) | `vros-rt` (the user heap) | MIT OR Apache-2.0 | yes (an allocator) | Rust port of Doug Lea's malloc; the same crate and version std uses for wasm, so std's sysroot builds it from its own lockfile. VROS supplies the page source (memory objects mapped with `vm_map`). |
+| `toml` 1.2 (+ `toml_parser`, `toml_datetime`, `serde_spanned`, `winnow`), `serde` 1.0 (+ `serde_core`, `serde_derive`) | `vros-manifest` (in `supervisor`, later `devmgr`) | MIT OR Apache-2.0 (`winnow`: MIT) | yes (`toml_parser` and `winnow`: unchecked UTF-8 slicing in the parser; `serde`: a few `str::from_utf8_unchecked`) | Parses the manifest (ARCHITECTURE.md §10.2): TOML with `deny_unknown_fields`, so a typo is an error. Built `no_std` + `alloc` with default features off (`toml`: `parse`, `serde`). The proc-macro crates (`serde_derive`, `syn`, `quote`, `proc-macro2`, `unicode-ident`) run only at build time. |
 | `noto-sans-mono-bitmap` 0.4 | kernel console | crate MIT; glyph data from Noto Sans Mono, SIL Open Font License 1.1 | no | Pre-rasterized 16 px glyphs for the boot console. |
 
 ## Host tools only (`tools/xtask`)

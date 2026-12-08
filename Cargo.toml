@@ -19,6 +19,9 @@ members = [
     "user/runner",
     "user/m3exit",
     "user/virtio",
+    "user/manifest",
+    "user/supervisor",
+    "user/m4check",
     "tools/xtask",
 ]
 # Plain `cargo build` at the root only builds the host tool; every other crate is

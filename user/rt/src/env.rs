@@ -69,6 +69,16 @@ pub fn var(key: &[u8]) -> Option<&'static [u8]> {
     vars().find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
+/// The handle a capability arrived as: the spawner names each in a
+/// `VROS_CAP_<name>` variable (the supervisor's convention, ARCHITECTURE.md
+/// §10.2), such as `VROS_CAP_pci-root=7`.
+pub fn capability(name: &str) -> Option<sys::Handle> {
+    vars().find_map(|(k, v)| {
+        let rest = k.strip_prefix(b"VROS_CAP_")?;
+        (rest == name.as_bytes()).then(|| core::str::from_utf8(v).ok()?.parse().ok())?
+    })
+}
+
 /// The stdio, namespace and account handles the block names.
 pub fn handles() -> Handles {
     block().map(|b| b.handles).unwrap_or_default()

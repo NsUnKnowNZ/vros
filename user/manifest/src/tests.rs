@@ -1,0 +1,106 @@
+use super::*;
+
+const SAMPLE: &str = r#"
+[[service]]
+name = "client"
+image = "bin/client"
+reason = "test client"
+capabilities = ["connect:devmgr"]
+restart = "never"
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept"]
+restart = "always"
+memory_mib = 64
+processes = 16
+
+[[driver]]
+name = "blk-virtio"
+image = "bin/blk-virtio"
+pci = { vendor = 0x1af4, device = 0x1042 }
+provides = "block"
+
+[[driver]]
+name = "input-ps2"
+image = "bin/input-ps2"
+legacy = "i8042"
+provides = "input"
+enabled = false
+"#;
+
+#[test]
+fn parses_services_and_drivers() {
+    let m = Manifest::parse(SAMPLE).unwrap();
+    assert_eq!(m.service.len(), 2);
+    let devmgr = &m.service[1];
+    assert_eq!(devmgr.restart, Restart::Always);
+    assert_eq!(devmgr.limits.memory_mib, 64);
+    assert_eq!(devmgr.limits.processes, 16);
+    assert_eq!(devmgr.limits.threads, 16);
+    assert_eq!(devmgr.log_kib, 256);
+    assert_eq!(m.service[0].restart, Restart::Never);
+    assert_eq!(
+        m.driver[0].pci,
+        Some(PciMatch {
+            vendor: 0x1AF4,
+            device: 0x1042
+        })
+    );
+    assert!(!m.driver[1].enabled);
+    // The client connects to devmgr, so devmgr starts first.
+    assert_eq!(m.start_order().unwrap(), [1, 0]);
+}
+
+#[test]
+fn refuses_mistakes() {
+    let typo = SAMPLE.replace("restart = \"never\"", "restrat = \"never\"");
+    assert!(matches!(
+        Manifest::parse(&typo),
+        Err(ManifestError::Syntax(_))
+    ));
+    let unknown = SAMPLE.replace("connect:devmgr", "connect:nobody");
+    assert_eq!(
+        Manifest::parse(&unknown),
+        Err(ManifestError::UnknownService("nobody".into()))
+    );
+    let cap = SAMPLE.replace("\"spawn\"", "\"root\"");
+    assert_eq!(
+        Manifest::parse(&cap),
+        Err(ManifestError::UnknownCapability("root".into()))
+    );
+    let dup = SAMPLE.replace("name = \"client\"", "name = \"devmgr\"");
+    assert_eq!(
+        Manifest::parse(&dup),
+        Err(ManifestError::Duplicate("devmgr".into()))
+    );
+    let cycle = SAMPLE.replace(
+        "capabilities = [\"pci-root\"",
+        "depends = [\"client\"]\ncapabilities = [\"pci-root\"",
+    );
+    assert_eq!(
+        Manifest::parse(&cycle),
+        Err(ManifestError::Cycle("client".into()))
+    );
+    let nodev = SAMPLE.replace("legacy = \"i8042\"", "legacy = \"floppy\"");
+    assert_eq!(
+        Manifest::parse(&nodev),
+        Err(ManifestError::NoDevice("input-ps2".into()))
+    );
+}
+
+#[test]
+fn m4_test_manifest_parses() {
+    let m = Manifest::parse(include_str!("../../../tools/m4/manifest.toml")).unwrap();
+    let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["fs", "m4check", "flaky", "crash", "once", "chatty"]);
+    let check = &m.service[1];
+    assert!(check.shutdown_on_exit);
+    assert_eq!(check.limits.memory_mib, 8);
+    assert_eq!(m.service[5].log_kib, 1);
+    let order = m.start_order().unwrap();
+    let at = |i: usize| order.iter().position(|&o| o == i).unwrap();
+    assert!(at(0) < at(1), "fs starts before m4check");
+}

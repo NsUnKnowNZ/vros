@@ -1,0 +1,14 @@
+[package]
+name = "vros-manifest"
+description = "The supervisor's manifest (ARCHITECTURE.md §10.2): services and drivers, read from TOML."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+
+[lints]
+workspace = true

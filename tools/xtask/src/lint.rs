@@ -153,10 +153,17 @@ fn clippy() -> Result<()> {
         (&["vros-boot"], "x86_64-unknown-uefi", &[]),
         (&["vros-kernel", "vros-keel"], "x86_64-unknown-none", &[]),
         (
-            &["init", "suite", "runner", "vros-rt", "vros-virtio"],
+            &[
+                "init",
+                "suite",
+                "runner",
+                "supervisor",
+                "vros-rt",
+                "vros-virtio",
+            ],
             &user_target,
             &[
-                "-Zbuild-std=core",
+                "-Zbuild-std=core,alloc",
                 "-Zbuild-std-features=compiler-builtins-mem",
                 "-Zjson-target-spec",
             ],
@@ -171,6 +178,7 @@ fn clippy() -> Result<()> {
                 "vros-blake3",
                 "vros-chacha20",
                 "vros-archive",
+                "vros-manifest",
             ],
             "",
             &[],
@@ -231,6 +239,8 @@ fn host_tests() -> Result<()> {
             "vros-archive",
             "-p",
             "vros-acpi",
+            "-p",
+            "vros-manifest",
             "--features",
             "vros-archive/alloc",
         ])

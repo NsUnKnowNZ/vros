@@ -1,0 +1,18 @@
+[package]
+name = "m4check"
+description = "Test services for the M4 image: checks what the supervisor gives a service, and misbehaves on purpose to exercise restarts and log rings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "m4check"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+
+[lints]
+workspace = true

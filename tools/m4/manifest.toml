@@ -1,0 +1,48 @@
+# Manifest of the M4 test image (`cargo xtask test --m4`). Each `m4check`
+# role shows one supervisor behaviour; `check` ends the run.
+
+[[service]]
+name = "fs"
+image = "bin/fs"
+reason = "file service for the boot archive"
+args = ["{boot-archive}", "{accept}"]
+capabilities = ["boot-archive", "accept"]
+restart = "always"
+threads = 4
+
+[[service]]
+name = "m4check"
+image = "bin/m4check"
+reason = "checks what the supervisor gives a service"
+args = ["check"]
+capabilities = ["connect:fs"]
+depends = ["fs"]
+restart = "never"
+memory_mib = 8
+shutdown_on_exit = true
+
+[[service]]
+name = "flaky"
+image = "bin/m4check"
+reason = "fails once, then stays up"
+args = ["flaky"]
+
+[[service]]
+name = "crash"
+image = "bin/m4check"
+reason = "always fails, to show the restart back-off"
+args = ["crash"]
+
+[[service]]
+name = "once"
+image = "bin/m4check"
+reason = "exits with 0, so on-failure leaves it stopped"
+args = ["once"]
+
+[[service]]
+name = "chatty"
+image = "bin/m4check"
+reason = "writes more log than its ring keeps"
+args = ["chatty"]
+restart = "always"
+log_kib = 1
