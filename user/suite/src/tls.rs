@@ -59,3 +59,44 @@ pub fn keys_are_per_thread(_: &mut crate::Ctx) -> Outcome {
     tls::set(key, core::ptr::null_mut());
     Ok(())
 }
+
+static RAN: AtomicUsize = AtomicUsize::new(0);
+static RT_KEY: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+fn rt_thread(n: usize) {
+    let key = RT_KEY.load(Ordering::SeqCst);
+    // A fresh thread starts with empty slots, then keeps its own value.
+    if tls::get(key).is_null() {
+        tls::set(key, (n + 1) as *mut u8);
+        if tls::get(key) as usize == n + 1 {
+            RAN.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// `vros_rt::thread`: threads with their own mapped stack and TLS block
+/// start, run their entry with its argument, and are joined (which frees
+/// the stack); the CPU count is known.
+pub fn rt_spawn_and_join(_: &mut crate::Ctx) -> Outcome {
+    use vros_rt::thread;
+    let key = tls::create(None).ok_or("no TLS key left")?;
+    RT_KEY.store(key, Ordering::SeqCst);
+    let mut threads = [const { None }; 8];
+    for (n, slot) in threads.iter_mut().enumerate() {
+        *slot = Some(ok_or(thread::spawn(0, rt_thread, n), "spawn failed")?);
+    }
+    for t in threads.into_iter().flatten() {
+        ok_or(t.join(), "join failed")?;
+    }
+    if RAN.load(Ordering::SeqCst) != 8 {
+        return Err("not every thread ran with its own TLS slot");
+    }
+    let stats = ok_or(
+        sys::system_stats(vros_rt::startup::ACCOUNT),
+        "system_stats failed",
+    )?;
+    if thread::cpus() as u64 != stats.cpus {
+        return Err("the CPU count differs from the system's");
+    }
+    Ok(())
+}

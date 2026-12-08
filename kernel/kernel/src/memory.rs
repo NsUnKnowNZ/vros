@@ -218,13 +218,17 @@ impl Vm {
             .or_else(|| self.find_free_in(MAP_BASE, MAP_END, len))
     }
 
+    /// Lowest free range of `len` bytes in `from..to` with an unmapped
+    /// guard page on each side, so that running off either end of a mapping
+    /// (a thread overflowing its stack, say) faults instead of reaching the
+    /// next one.
     fn find_free_in(&self, from: u64, to: u64, len: u64) -> Option<u64> {
         let mut at = from;
-        for a in self.areas.iter().filter(|a| a.end() > from) {
-            if a.start >= at + len {
+        for a in self.areas.iter().filter(|a| a.end() + PAGE > from) {
+            if a.start >= at + len + PAGE {
                 break;
             }
-            at = at.max(a.end().next_multiple_of(PAGE) + PAGE); // one guard page
+            at = at.max(a.end().next_multiple_of(PAGE) + PAGE);
         }
         (at + len <= to).then_some(at)
     }

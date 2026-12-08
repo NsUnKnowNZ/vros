@@ -3,17 +3,28 @@
 //! Provides the process entry point, safe wrappers for the system calls, and
 //! a panic handler. Programs supply `fn main() -> i32` through [`entry!`].
 //! All `unsafe` in user space lives in this crate.
+//!
+//! It is also the platform layer std is built on (ARCHITECTURE.md §9.2,
+//! Phase B): with the `rustc-dep-of-std` feature it becomes a dependency of
+//! the patched std, which calls the heap, threads, TLS, futex, start-up
+//! block and stdio modules here.
 #![no_std]
 
-pub use vros_abi::nr;
 pub use vros_abi::{
     AccountLimits, AccountStats, Denial, Error, MESSAGE_BYTES_MAX, MESSAGE_HANDLES_MAX,
     MessageArgs, ProcessRecord, ProvenanceRecord, RANDOM_MAX, REASON_MAX, SPAWN_HANDLES_MAX,
     SpawnArgs, SystemStats, WaitResult, cause, init_arg, object_type, perm, rights, signal,
     startup, state, topic,
 };
+pub use vros_abi::{block, nr};
 
+pub mod alloc;
+pub mod env;
+pub mod futex;
+pub mod lock;
+pub mod stdio;
 pub mod sys;
+pub mod thread;
 pub mod tls;
 
 #[inline(always)]
@@ -72,6 +83,12 @@ pub fn startup_arg() -> u64 {
 
 #[doc(hidden)]
 pub static STARTUP_ARG: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Ends the process after a fatal error (exit code 134, as for SIGABRT
+/// elsewhere).
+pub fn abort() -> ! {
+    exit(134)
+}
 
 /// Ends the process.
 pub fn exit(code: i32) -> ! {
@@ -161,17 +178,26 @@ macro_rules! entry {
 
 static MAIN_TLS: tls::Block = tls::Block::new();
 
-/// What [`entry!`]'s `_start` does: records the start-up argument, gives
-/// the main thread its thread-local block, runs `main` and exits with its
-/// result.
+/// What [`entry!`]'s `_start` does: [`init`], then runs `main` and exits
+/// with its result.
 pub fn start(arg: u64, main: fn() -> i32) -> ! {
+    init(arg);
+    exit(main())
+}
+
+/// Sets the process up before its `main`: records the start-up argument,
+/// gives the main thread its thread-local block and maps the start-up block
+/// (if the argument names one). Called once, by the entry point (std's
+/// included).
+pub fn init(arg: u64) {
     STARTUP_ARG.store(arg, core::sync::atomic::Ordering::Relaxed);
     if tls::install_static(&MAIN_TLS).is_err() {
         exit(126);
     }
-    exit(main())
+    env::init(arg);
 }
 
+#[cfg(not(feature = "rustc-dep-of-std"))]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     println!("panic: {}", info.message());

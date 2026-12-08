@@ -19,10 +19,12 @@ use vros_elf::{Elf, flags};
 use vros_keel::sync::SpinLock;
 use vros_keel::user::Perms;
 
-/// Where the first thread's user stack ends (exclusive) and how big it is.
 const PAGE: u64 = 4096;
+/// Where the first thread's user stack ends (exclusive) and how big it is:
+/// 2 MiB, Rust's default thread stack, for std programs (demand-zero, so
+/// only touched pages take RAM; the whole size is committed).
 const USER_STACK_TOP: u64 = 0x0000_7FFF_FFFF_0000;
-const USER_STACK_PAGES: u64 = 16;
+const USER_STACK_PAGES: u64 = 512;
 /// The initial stack's top is up to 1 TiB below `USER_STACK_TOP` (28 bits of
 /// page-granular randomness), still above every `vm_map` area.
 const STACK_SLIDE_PAGES: u64 = 1 << 28;

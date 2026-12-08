@@ -311,6 +311,20 @@ impl Mapping {
     pub fn into_raw(self) -> (usize, usize) {
         (self.addr, self.len)
     }
+
+    /// Keeps the mapping for the rest of the process and returns its bytes.
+    /// (If some code unmaps the range anyway with [`vm_unmap`], reading it
+    /// ends the thread, as in [`Mapping::bytes`].)
+    pub fn leak(self) -> &'static [u8] {
+        // SAFETY: as in `bytes`; `self` is consumed, so `unmap` can no longer
+        // be called on this mapping and the range stays mapped.
+        unsafe { core::slice::from_raw_parts(self.addr as *const u8, self.len) }
+    }
+}
+
+/// Changes the permissions of part of a mapping (page-aligned).
+pub fn vm_protect(addr: usize, len: usize, perms: u64) -> Result<(), Error> {
+    call(nr::VM_PROTECT, [addr, len, perms as usize, 0, 0]).map(|_| ())
 }
 
 /// Removes a mapping by address (see [`Mapping::into_raw`]).

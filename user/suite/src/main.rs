@@ -67,6 +67,7 @@ const TESTS: &[Test] = &[
     ("memory::unmapped_access_ends_thread", unmapped_access),
     ("threads::create_start_exit", threads_run),
     ("threads::tls_keys_are_per_thread", tls::keys_are_per_thread),
+    ("threads::rt_spawn_and_join", tls::rt_spawn_and_join),
     ("time::timer_fires_on_time", timer_on_time),
     ("wait::waitset_reports_ready", waitset_ready),
     ("sched::fair_share_between_equal_threads", fair_share),
@@ -307,6 +308,11 @@ fn mapped_writes(_: &mut Ctx) -> Outcome {
     let other = ok_or(sys::vm_map(mo, 4096, 4096, perm::READ), "second map failed")?;
     if other.bytes()[4] != 0x5A {
         return Err("second mapping does not share the object's pages");
+    }
+    // Mappings never touch: an unmapped guard page lies between them.
+    let (a, b) = (m.addr(), other.addr());
+    if (b > a && b < a + 4 * 4096) || (a > b && a < b + 2 * 4096) {
+        return Err("two mappings have no guard page between them");
     }
     ok_or(other.unmap(), "unmap failed")?;
     ok_or(m.unmap(), "unmap failed")?;

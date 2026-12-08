@@ -6,5 +6,12 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# Set only when std is built on top of this crate (through vros-rt).
+core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
+
+[features]
+rustc-dep-of-std = ["core"]
+
 [lints]
 workspace = true

@@ -499,6 +499,7 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
         }
         (topic::PROCESS, Object::Process(p)) => encode_all(&[p.record()], ProcessRecord::encode),
         (topic::THREAD_CPU, Object::Thread(t)) => t.cpu_time_ns().to_le_bytes().to_vec(),
+        (topic::CPUS, Object::Process(_)) => (sched::online_count() as u64).to_le_bytes().to_vec(),
         (topic::ACCOUNT_STATS, Object::Account(a)) => {
             encode_all(&[a.stats()], AccountStats::encode)
         }
@@ -520,6 +521,7 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             topic::DENIALS
             | topic::PROVENANCE
             | topic::PROCESS
+            | topic::CPUS
             | topic::THREAD_CPU
             | topic::ACCOUNT_STATS
             | topic::PROCESSES

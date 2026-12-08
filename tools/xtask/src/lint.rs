@@ -189,6 +189,8 @@ fn host_tests() -> Result<()> {
             "vros-blake3",
             "-p",
             "vros-chacha20",
+            "-p",
+            "vros-abi",
         ])
         .status()
         .map_err(|e| format!("cannot run cargo test: {e}"))?;

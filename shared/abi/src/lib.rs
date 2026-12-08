@@ -194,6 +194,10 @@ pub mod object_type {
     pub const TIMER: u32 = 8;
 }
 
+pub mod block;
+#[cfg(test)]
+mod tests;
+
 /// Handles every process starts with (all rights on its own process and
 /// account for `init`; spawned processes get what their parent grants).
 pub mod startup {
@@ -252,6 +256,9 @@ pub mod topic {
     pub const THREAD_CPU: u32 = 6;
     /// A process's own row: one [`ProcessRecord`](super::ProcessRecord).
     pub const PROCESS: u32 = 7;
+    /// CPUs online, on a process handle (8 bytes; std's
+    /// `available_parallelism`).
+    pub const CPUS: u32 = 8;
 }
 
 /// Errors a system call can return.
@@ -305,6 +312,36 @@ impl Error {
         Error::BufferTooSmall,
         Error::NotFound,
     ];
+
+    /// The error's number (1..=14), as std's raw OS error code.
+    pub fn code(self) -> i32 {
+        self as i32
+    }
+
+    /// The error with number `code`.
+    pub fn from_code(code: i32) -> Option<Error> {
+        Self::ALL.iter().copied().find(|e| *e as i32 == code)
+    }
+
+    /// A short description.
+    pub fn describe(self) -> &'static str {
+        match self {
+            Error::UnknownCall => "unknown system call",
+            Error::BadAddress => "bad address",
+            Error::InvalidArgument => "invalid argument",
+            Error::NotUtf8 => "text is not UTF-8",
+            Error::BadHandle => "bad handle",
+            Error::AccessDenied => "access denied",
+            Error::OutOfMemory => "out of memory",
+            Error::TimedOut => "timed out",
+            Error::WrongType => "wrong object type",
+            Error::LimitReached => "account limit reached",
+            Error::ShouldWait => "operation would block",
+            Error::PeerClosed => "peer closed",
+            Error::BufferTooSmall => "buffer too small",
+            Error::NotFound => "not found",
+        }
+    }
 
     /// Encodes the error as a raw `rax` value.
     pub fn to_raw(self) -> usize {

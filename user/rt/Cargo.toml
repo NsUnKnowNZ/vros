@@ -1,6 +1,6 @@
 [package]
 name = "vros-rt"
-description = "VROS user-space runtime: entry point and system call stubs."
+description = "VROS user-space runtime: entry point, system call stubs, heap, threads, and the platform layer std is built on."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,15 @@ bench = false
 
 [dependencies]
 vros-abi = { path = "../../shared/abi" }
+# The heap. Pinned to the version std's own lockfile uses, so the workspace
+# and the std sysroot build the same code (docs/DEPENDENCIES.md).
+dlmalloc = { version = "=0.2.14", default-features = false }
+# Set only when std is built on top of this crate (`cargo xtask sysroot`).
+core = { version = "1.0.0", optional = true, package = "rustc-std-workspace-core" }
+
+[features]
+# std's own dependencies must reach `core` through the std workspace.
+rustc-dep-of-std = ["core", "vros-abi/rustc-dep-of-std", "dlmalloc/rustc-dep-of-std"]
 
 [lints]
 workspace = true
