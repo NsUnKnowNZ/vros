@@ -17,34 +17,39 @@ const ROUND_TRIPS: u64 = 10_000;
 pub fn server_main() -> i32 {
     let ch = startup::FIRST_PASSED;
     let mut buf = [0u8; 64];
+    // The answer to the last call, sent together with the next receive.
+    let mut answer: Option<(u64, usize)> = None;
     loop {
-        let Ok(r) = sys::channel_recv(ch, &mut buf, &mut [], 0) else {
+        let received = match answer.take() {
+            Some((id, len)) => sys::channel_reply_recv(ch, id, &mut buf, len, &mut [], 0, 0),
+            None => sys::channel_recv(ch, &mut buf, &mut [], 0),
+        };
+        let Ok(r) = received else {
             return 1;
         };
-        let msg = &buf[..r.bytes];
-        let mut out = [0u8; 16];
-        let reply: &[u8] = if msg == b"who" {
-            out[..8].copy_from_slice(&r.sender_pid.to_le_bytes());
-            out[8..].copy_from_slice(&r.sender_account.to_le_bytes());
-            &out
-        } else if msg == b"spin" {
-            let until = clock_ns() + 2_000_000;
-            while clock_ns() < until {
-                core::hint::spin_loop();
+        let len = match &buf[..r.bytes] {
+            b"who" => {
+                buf[..8].copy_from_slice(&r.sender_pid.to_le_bytes());
+                buf[8..16].copy_from_slice(&r.sender_account.to_le_bytes());
+                16
             }
-            b"done"
-        } else if msg == b"quit" {
-            let _ = sys::channel_reply(ch, r.call_id, b"bye", &[]);
-            return 0;
-        } else {
-            &buf[..r.bytes]
+            b"spin" => {
+                let until = clock_ns() + 2_000_000;
+                while clock_ns() < until {
+                    core::hint::spin_loop();
+                }
+                buf[..4].copy_from_slice(b"done");
+                4
+            }
+            b"quit" => {
+                let _ = sys::channel_reply(ch, r.call_id, b"bye", &[]);
+                return 0;
+            }
+            // Anything else is echoed.
+            _ => r.bytes,
         };
-        // Copy out first: `reply` may borrow `buf`.
-        let mut tmp = [0u8; 64];
-        let n = reply.len();
-        tmp[..n].copy_from_slice(reply);
-        if r.call_id != 0 && sys::channel_reply(ch, r.call_id, &tmp[..n], &[]).is_err() {
-            return 2;
+        if r.call_id != 0 {
+            answer = Some((r.call_id, len));
         }
     }
 }
@@ -129,8 +134,21 @@ pub fn bounded_and_charged(_: &mut Ctx) -> Outcome {
     ok_or(sys::handle_close(a), "close failed")
 }
 
-pub fn recv_deadline_and_size(_: &mut Ctx) -> Outcome {
+pub fn recv_deadline_and_size(cx: &mut Ctx) -> Outcome {
     let (a, b) = ok_or(sys::channel_create(), "channel_create failed")?;
+    // Replying while receiving needs WRITE as well as READ.
+    let read_only = ok_or(
+        sys::handle_duplicate(b, rights::READ | rights::WAIT),
+        "duplicate failed",
+    )?;
+    let mut buf = [0u8; 4];
+    cx.denied(
+        sys::channel_reply_recv(read_only, 1, &mut buf, 0, &mut [], 0, 1),
+        nr::CHANNEL_RECV,
+        read_only,
+        Error::AccessDenied,
+    )?;
+    ok_or(sys::handle_close(read_only), "close failed")?;
     let mut small = [0u8; 2];
     if sys::channel_recv(b, &mut small, &mut [], 1).map(|_| ()) != Err(Error::TimedOut) {
         return Err("polling an empty channel did not time out");

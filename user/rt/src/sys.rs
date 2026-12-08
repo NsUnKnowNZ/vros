@@ -542,6 +542,35 @@ pub fn channel_recv(
     message_call(nr::CHANNEL_RECV, channel, &mut args, deadline)
 }
 
+/// Answers call `call_id` with `buf[..len]` and `handles[..count]`, then
+/// waits for the next message like [`channel_recv`], into the same buffers
+/// (a server's loop in one system call per request). If the reply fails,
+/// its error is returned and nothing is received.
+pub fn channel_reply_recv(
+    channel: Handle,
+    call_id: u64,
+    buf: &mut [u8],
+    len: usize,
+    handles: &mut [Handle],
+    count: usize,
+    deadline: u64,
+) -> Result<Received, Error> {
+    if len > buf.len() || count > handles.len() {
+        return Err(Error::InvalidArgument);
+    }
+    let mut args = MessageArgs {
+        bytes: buf.as_mut_ptr() as u64,
+        bytes_len: len as u32,
+        bytes_cap: buf.len() as u32,
+        handles: handles.as_mut_ptr() as u64,
+        handles_len: count as u32,
+        handles_cap: handles.len() as u32,
+        reply_to: call_id,
+        ..MessageArgs::default()
+    };
+    message_call(nr::CHANNEL_RECV, channel, &mut args, deadline)
+}
+
 /// Sends `buf[..len]` and `handles[..count]` as a call and waits for the
 /// reply, which the kernel writes back into `buf` and `handles` (the
 /// request is copied out first, so one buffer serves both).

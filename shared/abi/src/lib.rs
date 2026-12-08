@@ -98,7 +98,10 @@ pub mod nr {
     pub const CHANNEL_SEND: usize = 61;
     /// `channel_recv(h, msg, len, deadline_ns) -> bytes`: waits for a
     /// message (deadline 0 = none; a past deadline polls) and fills the
-    /// buffers and the output fields of `msg`.
+    /// buffers and the output fields of `msg`. With `reply_to` set it first
+    /// sends `bytes_len` bytes and `handles_len` handles as the reply to that
+    /// call (a server's reply and its next receive in one call); if the reply
+    /// fails, that error is returned and nothing is received.
     pub const CHANNEL_RECV: usize = 62;
     /// `channel_call(h, msg, len, deadline_ns) -> bytes`: sends a request
     /// and waits for its reply, which fills `msg` like `channel_recv`.

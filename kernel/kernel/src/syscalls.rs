@@ -672,15 +672,20 @@ fn write_message_args(cx: &Cx, ptr: u64, args: &MessageArgs) -> Result<(), Error
 fn channel_send(cx: &Cx, h: u64, ptr: u64, len: u64) -> Result<usize, Error> {
     let ep = cx.channel(h, rights::WRITE)?;
     let args = read_message_args(cx, ptr, len)?;
-    let msg = build_message(cx, &ep, &args)?;
     if args.reply_to != 0 {
-        // Answering a call ends the billing to its caller.
-        cx.thread.end_donation();
-        ep.reply(args.reply_to, msg)?;
+        reply(cx, &ep, &args)?;
     } else {
-        ep.send(msg, false)?;
+        ep.send(build_message(cx, &ep, &args)?, false)?;
     }
     Ok(0)
+}
+
+/// Answers call `args.reply_to` with the message `args` describes.
+fn reply(cx: &Cx, ep: &Endpoint, args: &MessageArgs) -> Result<(), Error> {
+    let msg = build_message(cx, ep, args)?;
+    // Answering a call ends the billing to its caller.
+    cx.thread.end_donation();
+    ep.reply(args.reply_to, msg)
 }
 
 /// Hands a received message to the caller: bytes and handle values into
@@ -728,8 +733,18 @@ fn too_small(cx: &Cx, ptr: u64, mut args: MessageArgs, bytes: usize, handles: us
 }
 
 fn channel_recv(cx: &Cx, h: u64, ptr: u64, len: u64, deadline_ns: u64) -> Result<usize, Error> {
-    let ep = cx.channel(h, rights::READ)?;
     let args = read_message_args(cx, ptr, len)?;
+    // Replying first (a server's reply and next receive in one call) also
+    // needs the right to send.
+    let needed = if args.reply_to != 0 {
+        rights::READ | rights::WRITE
+    } else {
+        rights::READ
+    };
+    let ep = cx.channel(h, needed)?;
+    if args.reply_to != 0 {
+        reply(cx, &ep, &args)?;
+    }
     let max_bytes = (args.bytes_cap as usize).min(MESSAGE_BYTES_MAX);
     let max_handles = (args.handles_cap as usize).min(MESSAGE_HANDLES_MAX);
     match ep.recv(max_bytes, max_handles, deadline(deadline_ns)) {
