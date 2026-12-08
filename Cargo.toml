@@ -10,10 +10,13 @@ members = [
     "shared/acpi",
     "shared/blake3",
     "shared/chacha20",
+    "shared/archive",
     "user/rt",
     "user/init",
     "user/suite",
     "user/stdcheck",
+    "user/fs",
+    "user/runner",
     "tools/xtask",
 ]
 # Plain `cargo build` at the root only builds the host tool; every other crate is

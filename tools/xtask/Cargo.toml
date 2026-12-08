@@ -10,6 +10,7 @@ publish.workspace = true
 fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
 png = "0.18"
 sha2 = "0.10"
+vros-archive = { path = "../../shared/archive", features = ["alloc"] }
 
 [lints]
 workspace = true

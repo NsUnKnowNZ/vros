@@ -153,7 +153,7 @@ fn clippy() -> Result<()> {
         (&["vros-boot"], "x86_64-unknown-uefi", &[]),
         (&["vros-kernel", "vros-keel"], "x86_64-unknown-none", &[]),
         (
-            &["init", "suite", "vros-rt"],
+            &["init", "suite", "runner", "vros-rt"],
             &user_target,
             &[
                 "-Zbuild-std=core",
@@ -170,6 +170,7 @@ fn clippy() -> Result<()> {
                 "vros-acpi",
                 "vros-blake3",
                 "vros-chacha20",
+                "vros-archive",
             ],
             "",
             &[],
@@ -177,7 +178,7 @@ fn clippy() -> Result<()> {
     ];
     let library = crate::sysroot::prepare()?;
     let std_run: (&[&str], &str, &[&str]) = (
-        &["stdcheck"],
+        &["stdcheck", "fs"],
         &user_target,
         &[
             "-Zbuild-std=std,panic_abort",
@@ -185,11 +186,15 @@ fn clippy() -> Result<()> {
             "-Zjson-target-spec",
         ],
     );
+    let std_dir = crate::build::std_target_dir(&root().join("target"))?;
     for (packages, target, extra) in runs.into_iter().chain([std_run]) {
         let mut cmd = Command::new(&cargo);
         cmd.current_dir(root())
             .env(crate::sysroot::SRC_ROOT_ENV, &library)
             .args(["clippy", "--release", "--locked"]);
+        if packages[0] == "stdcheck" {
+            cmd.arg("--target-dir").arg(&std_dir);
+        }
         for p in packages {
             cmd.args(["-p", p]);
         }
@@ -222,6 +227,10 @@ fn host_tests() -> Result<()> {
             "vros-chacha20",
             "-p",
             "vros-abi",
+            "-p",
+            "vros-archive",
+            "--features",
+            "vros-archive/alloc",
         ])
         .status()
         .map_err(|e| format!("cannot run cargo test: {e}"))?;

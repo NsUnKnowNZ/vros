@@ -134,3 +134,10 @@
 <<< pub mod motor;
 +++ #[cfg(target_os = "vros")]
 +++ pub mod vros;
+
+=== std/src/sys/fs/mod.rs
+<<<     target_os = "motor" => {
++++     target_os = "vros" => {
++++         mod vros;
++++         use vros as imp;
++++     }

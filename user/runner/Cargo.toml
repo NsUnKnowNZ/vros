@@ -1,0 +1,19 @@
+[package]
+name = "runner"
+description = "Test init for images with a boot archive: starts fs, then runs the programs listed in etc/run."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "runner"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-archive = { path = "../../shared/archive" }
+
+[lints]
+workspace = true

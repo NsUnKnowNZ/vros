@@ -64,6 +64,7 @@ const TESTS: &[Test] = &[
     ("memory::over_commit_refused", over_commit),
     ("memory::rights_limit_mappings", mapping_rights),
     ("memory::mapped_writes_reach_object", mapped_writes),
+    ("memory::copies_keep_execute_never_write", mo_copies),
     ("memory::unmapped_access_ends_thread", unmapped_access),
     ("threads::create_start_exit", threads_run),
     ("threads::tls_keys_are_per_thread", tls::keys_are_per_thread),
@@ -284,6 +285,46 @@ fn mapping_rights(cx: &mut Ctx) -> Outcome {
     ok_or(m.unmap(), "unmap failed")?;
     ok_or(sys::handle_close(ro), "close failed")?;
     ok_or(sys::handle_close(mo), "close failed")
+}
+
+/// `mo_copy`: a copy of an executable object (the program's own image) is
+/// executable and read-only; a copy of a plain object is plain.
+fn mo_copies(cx: &mut Ctx) -> Outcome {
+    let exec = ok_or(
+        sys::mo_copy(startup::IMAGE, 0, 4096),
+        "copy of the image failed",
+    )?;
+    let (_, r) = ok_or(sys::handle_info(exec), "handle_info failed")?;
+    if r & rights::EXECUTE == 0 || r & rights::WRITE != 0 {
+        return Err("a copy of executable memory is not execute-only");
+    }
+    let mut head = [0u8; 4];
+    ok_or(sys::mo_read(exec, 0, &mut head), "mo_read failed")?;
+    if head != *b"\x7fELF" {
+        return Err("the copy does not hold the image's bytes");
+    }
+    cx.denied(
+        sys::mo_write(exec, 0, b"x"),
+        nr::MO_WRITE,
+        exec,
+        Error::AccessDenied,
+    )
+    .map_err(|_| "an executable copy was writable")?;
+    let plain = ok_or(sys::mo_create(8192), "mo_create failed")?;
+    ok_or(sys::mo_write(plain, 4000, b"data"), "mo_write failed")?;
+    let copy = ok_or(sys::mo_copy(plain, 4000, 4), "copy failed")?;
+    let (_, r) = ok_or(sys::handle_info(copy), "handle_info failed")?;
+    ok_or(sys::mo_read(copy, 0, &mut head), "mo_read failed")?;
+    if r & rights::EXECUTE != 0 || head != *b"data" {
+        return Err("a plain copy is executable or wrong");
+    }
+    if sys::mo_copy(plain, 8000, 4096).is_ok() {
+        return Err("a copy past the end was allowed");
+    }
+    for h in [exec, plain, copy] {
+        ok_or(sys::handle_close(h), "close failed")?;
+    }
+    Ok(())
 }
 
 fn mapped_writes(_: &mut Ctx) -> Outcome {

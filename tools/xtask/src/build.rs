@@ -202,9 +202,11 @@ pub fn user_program(package: &str, target_dir: &Path) -> Result<PathBuf> {
     .map(|dir| dir.join(package))
 }
 
-/// Builds a std program against the patched std (`cargo xtask sysroot`).
+/// Builds a std program against the patched std (`cargo xtask sysroot`),
+/// in `<target>/std-<stamp>` (see `sysroot::std_stamp`).
 pub fn std_program(package: &str, target_dir: &Path) -> Result<PathBuf> {
     let library = crate::sysroot::prepare()?;
+    let target_dir = std_target_dir(target_dir)?;
     cargo(
         package,
         &user_target(),
@@ -215,9 +217,42 @@ pub fn std_program(package: &str, target_dir: &Path) -> Result<PathBuf> {
             "-Zjson-target-spec",
         ],
         &[(crate::sysroot::SRC_ROOT_ENV, &library)],
-        target_dir,
+        &target_dir,
     )
     .map(|dir| dir.join(package))
+}
+
+/// `<target>/std-<stamp>`; older `std-*` directories there are removed.
+pub fn std_target_dir(target_dir: &Path) -> Result<PathBuf> {
+    let name = format!("std-{}", crate::sysroot::std_stamp()?);
+    if let Ok(entries) = std::fs::read_dir(target_dir) {
+        for e in entries.flatten() {
+            let other = e.file_name().to_string_lossy().into_owned();
+            if other.starts_with("std-") && other != name {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    Ok(target_dir.join(name))
+}
+
+/// The std image's boot archive: `fs`, the std programs, `etc/run` (what
+/// `runner` starts) and test data that `stdcheck` reads back.
+fn std_archive(target_dir: &Path) -> Result<Vec<u8>> {
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
+    let fs = read(&std_program("fs", target_dir)?)?;
+    let stdcheck = read(&std_program("stdcheck", target_dir)?)?;
+    // 200 KiB of known bytes: reads cross the 64 KiB copy limit.
+    let pattern: Vec<u8> = (0..200 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let files: [(&str, u16, &[u8]); 6] = [
+        ("bin/fs", vros_archive::EXECUTABLE, &fs),
+        ("bin/stdcheck", vros_archive::EXECUTABLE, &stdcheck),
+        ("etc/run", 0, b"bin/stdcheck alpha beta\n"),
+        ("data/hello.txt", 0, b"hello from the boot archive\n"),
+        ("data/pattern.bin", 0, &pattern),
+        ("data/sub/empty", 0, b""),
+    ];
+    vros_archive::build(&files)
 }
 
 /// Which disk image to build; they differ only in `BOOT.CFG`.
@@ -260,14 +295,17 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     )?
     .join("vros-kernel");
     // The suite image runs the user test program as its first process, the
-    // std image the first std program.
+    // std image the test runner, which runs programs from the boot archive.
     let init = match kind {
         Kind::Suite => user_program("suite", &target_dir)?,
-        Kind::Std => std_program("stdcheck", &target_dir)?,
+        Kind::Std => user_program("runner", &target_dir)?,
         _ => user_program("init", &target_dir)?,
     };
-
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
+    let archive = match kind {
+        Kind::Std => Some(std_archive(&target_dir)?),
+        _ => None,
+    };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
     let mut config = String::from("resolution = 1280x800\n");
     if kind != Kind::Normal {
@@ -284,12 +322,15 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         ("kernel", kernel.len(), hex_sha256(&kernel)),
         ("init", init.len(), hex_sha256(&init)),
     ];
-    let files = [
+    let mut files = vec![
         ("EFI/BOOT/BOOTX64.EFI", boot),
         ("VROS/KERNEL", kernel),
         ("VROS/INIT", init),
         ("VROS/BOOT.CFG", config.into_bytes()),
     ];
+    if let Some(archive) = archive {
+        files.push(("VROS/ARCHIVE", archive));
+    }
     let disk = image::disk(&files)?;
 
     let out_dir = root().join("build");

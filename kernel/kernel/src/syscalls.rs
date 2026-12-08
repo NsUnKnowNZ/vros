@@ -190,6 +190,7 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::MO_RESIZE => cx.memory(a0, rights::WRITE)?.resize(a1).map(|()| 0),
         nr::MO_READ => mo_read(&cx, a0, a1, a2, a3),
         nr::MO_WRITE => mo_write(&cx, a0, a1, a2, a3),
+        nr::MO_COPY => mo_copy(&cx, a0, a1, a2),
         nr::VM_MAP => vm_map(&cx, a0, a1, a2, a3),
         nr::VM_UNMAP => vm_unmap(&cx, a0, a1),
         nr::VM_PROTECT => vm_protect(&cx, a0, a1, a2),
@@ -566,6 +567,36 @@ fn mo_read(cx: &Cx, h: u64, offset: u64, buf: u64, len: u64) -> Result<usize, Er
     mo.read(offset, &mut bytes)?;
     cx.process.vm().write(buf, &bytes)?;
     Ok(len)
+}
+
+fn mo_copy(cx: &Cx, h: u64, offset: u64, len: u64) -> Result<usize, Error> {
+    let src = cx.memory(h, rights::READ)?;
+    let executable = cx.get(h, rights::READ)?.rights & rights::EXECUTE != 0;
+    if offset.checked_add(len).is_none_or(|end| end > src.size()) || len == 0 {
+        return Err(Error::InvalidArgument);
+    }
+    let dst = MemoryObject::new(cx.process.account(), len)?;
+    let mut page = alloc::vec![0u8; 4096];
+    let mut done = 0;
+    while done < len {
+        let n = (len - done).min(4096) as usize;
+        src.read(offset + done, &mut page[..n])?;
+        dst.write(done, &page[..n])?;
+        done += n as u64;
+    }
+    let object = Object::Memory(dst);
+    let rights = if executable {
+        // Never writable: what may run must not change.
+        rights::READ
+            | rights::MAP
+            | rights::EXECUTE
+            | rights::DUPLICATE
+            | rights::TRANSFER
+            | rights::INSPECT
+    } else {
+        object::default_rights(&object)
+    };
+    cx.process.add_handle(object, rights).map(|v| v as usize)
 }
 
 fn mo_write(cx: &Cx, h: u64, offset: u64, buf: u64, len: u64) -> Result<usize, Error> {

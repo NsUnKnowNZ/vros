@@ -1,0 +1,18 @@
+[package]
+name = "fs"
+description = "The VROS file service (M3: serves the read-only boot archive)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "fs"
+test = false
+bench = false
+
+[dependencies]
+vros-archive = { path = "../../shared/archive" }
+
+[lints]
+workspace = true

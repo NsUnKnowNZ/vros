@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 /// Bumped whenever the layout of [`BootInfo`] changes.
-pub const BOOTINFO_VERSION: u32 = 1;
+pub const BOOTINFO_VERSION: u32 = 2;
 
 /// Base of the direct map of physical memory in the kernel half.
 pub const PHYS_OFFSET: u64 = 0xFFFF_8000_0000_0000;
@@ -110,6 +110,10 @@ pub struct BootInfo {
     pub init_phys: u64,
     /// Length of the `init` ELF file in bytes.
     pub init_len: u64,
+    /// Physical address of the boot archive (`\\VROS\\ARCHIVE`), 0 if none.
+    pub archive_phys: u64,
+    /// Length of the boot archive in bytes (0 if none).
+    pub archive_len: u64,
     /// Physical address of the ACPI RSDP, or 0 if firmware gave none.
     pub rsdp: u64,
     /// The boot framebuffer.

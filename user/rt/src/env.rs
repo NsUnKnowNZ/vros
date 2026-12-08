@@ -69,7 +69,7 @@ pub fn var(key: &[u8]) -> Option<&'static [u8]> {
     vars().find(|(k, _)| *k == key).map(|(_, v)| v)
 }
 
-/// The stdio and namespace handles the block names.
+/// The stdio, namespace and account handles the block names.
 pub fn handles() -> Handles {
     block().map(|b| b.handles).unwrap_or_default()
 }

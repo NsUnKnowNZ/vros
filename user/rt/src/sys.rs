@@ -258,6 +258,16 @@ pub fn mo_write(mo: Handle, offset: u64, data: &[u8]) -> Result<(), Error> {
     .map(|_| ())
 }
 
+/// A new memory object holding `len` bytes of `mo` from `offset`;
+/// executable (and read-only) if `mo` is executable.
+pub fn mo_copy(mo: Handle, offset: u64, len: u64) -> Result<Handle, Error> {
+    call(
+        nr::MO_COPY,
+        [mo as usize, offset as usize, len as usize, 0, 0],
+    )
+    .map(h)
+}
+
 /// A mapping of (part of) a memory object; unmapped by [`Mapping::unmap`].
 #[derive(Debug)]
 pub struct Mapping {

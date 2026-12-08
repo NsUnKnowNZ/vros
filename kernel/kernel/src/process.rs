@@ -513,13 +513,36 @@ pub fn load_init(
     } else {
         0
     };
-    create(b"init", image, file.len() as u64, account, &origin, arg).map_err(|e| match e {
-        Error::InvalidArgument => {
-            "init is not a valid ELF executable (or a segment overlaps, is W+X or out of range)"
+    let (p, t) =
+        create(b"init", image, file.len() as u64, account, &origin, arg).map_err(|e| match e {
+            Error::InvalidArgument => {
+                "init is not a valid ELF executable (or a segment overlaps, is W+X or out of range)"
+            }
+            Error::OutOfMemory => "out of memory loading init",
+            _ => "cannot start init",
+        })?;
+    // The boot archive, read-only, as init's handle `startup::BOOT_ARCHIVE`.
+    if info.archive_len != 0 {
+        let bytes = vros_keel::user::boot_file(info, info.archive_phys, info.archive_len)
+            .ok_or("the boot archive is not in boot memory")?;
+        let archive = MemoryObject::new(account.clone(), bytes.len() as u64)
+            .map_err(|_| "no memory for the boot archive")?;
+        archive
+            .write(0, bytes)
+            .map_err(|_| "cannot copy the boot archive")?;
+        // EXECUTE: programs in it may be run (copies made with `mo_copy`
+        // inherit it); nobody may write it.
+        let rights = rights::READ
+            | rights::MAP
+            | rights::EXECUTE
+            | rights::INSPECT
+            | rights::TRANSFER
+            | rights::DUPLICATE;
+        if p.add_handle(Object::Memory(archive), rights) != Ok(startup::BOOT_ARCHIVE) {
+            return Err("cannot give init the boot archive");
         }
-        Error::OutOfMemory => "out of memory loading init",
-        _ => "cannot start init",
-    })
+    }
+    Ok((p, t))
 }
 
 /// Snapshot of the process table as ABI records, for processes whose

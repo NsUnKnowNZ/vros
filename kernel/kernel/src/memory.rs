@@ -341,7 +341,11 @@ impl Vm {
             return false;
         }
         if self.space.is_mapped(page_addr) {
-            return false; // present: a protection fault, not a missing page
+            // Another thread of the process faulted on the same page on
+            // another CPU and brought it in first (this fault was taken
+            // before that, the check above says the access is allowed):
+            // retry the access.
+            return true;
         }
         let index = (a.offset + (page_addr - a.start)) / PAGE;
         let perms = a.perms;

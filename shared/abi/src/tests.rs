@@ -9,6 +9,7 @@ fn block_round_trip() {
         stdout: 5,
         stderr: 0,
         namespace: 6,
+        account: block::NULL,
     };
     let args: [&[u8]; 3] = [b"prog", b"", b"--flag=\xff"];
     let env: [(&[u8], &[u8]); 2] = [(b"HOME", b"/"), (b"EMPTY", b"")];
@@ -41,4 +42,48 @@ fn block_rejects_malformed() {
     assert!(Block::parse(&long[..len]).is_none());
     // Too small a buffer.
     assert!(block::encode(Handles::default(), &[b"abc"], &[], &mut out[..len - 1]).is_none());
+}
+
+#[test]
+fn paths_normalize() {
+    use crate::fsproto::normalize;
+    let mut out = [0u8; 64];
+    let mut n = |p: &str| {
+        normalize(p.as_bytes(), &mut out).map(|l| String::from_utf8(out[..l].to_vec()).unwrap())
+    };
+    assert_eq!(n("/bin/fs").as_deref(), Some("bin/fs"));
+    assert_eq!(n("bin//./fs/").as_deref(), Some("bin/fs"));
+    assert_eq!(n("/").as_deref(), Some(""));
+    assert_eq!(n("a/b/../c").as_deref(), Some("a/c"));
+    assert_eq!(n("../../x").as_deref(), Some("x"));
+    assert_eq!(n("a/..").as_deref(), Some(""));
+    let mut small = [0u8; 4];
+    assert_eq!(normalize(b"abcde", &mut small), None);
+}
+
+#[test]
+fn stat_and_dir_entries() {
+    use crate::fsproto::{Stat, dir_entries, kind, reply_status};
+    let s = Stat {
+        kind: kind::FILE,
+        executable: true,
+        size: 1 << 40,
+    };
+    let mut b = [0u8; Stat::SIZE];
+    s.encode(&mut b);
+    assert_eq!(Stat::decode(&b), s);
+    let mut body = 2u32.to_le_bytes().to_vec();
+    for (k, name) in [(kind::DIR, "bin"), (kind::FILE, "x.txt")] {
+        body.push(k);
+        body.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        body.extend_from_slice(name.as_bytes());
+    }
+    let names: Vec<_> = dir_entries(&body).map(|e| (e.kind, e.name)).collect();
+    assert_eq!(names, [(kind::DIR, &b"bin"[..]), (kind::FILE, b"x.txt")]);
+    assert_eq!(dir_entries(&body[..10]).count(), 1);
+    assert_eq!(
+        reply_status(&14i32.to_le_bytes()),
+        Err(crate::Error::NotFound)
+    );
+    assert_eq!(reply_status(&[0, 0, 0, 0, 7]), Ok(&[7u8][..]));
 }

@@ -96,18 +96,42 @@ fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-/// Hash of the toolchain version and every patch file.
-fn stamp() -> Result<String> {
-    let mut h = Sha256::new();
-    h.update(rustc_version());
-    let dir = patches();
-    for rel in files_under(&dir)? {
+fn hash_dir(h: &mut Sha256, dir: &Path) -> Result<()> {
+    for rel in files_under(dir)? {
         h.update(rel.to_string_lossy().replace('\\', "/"));
         h.update([0]);
         h.update(read(&dir.join(&rel))?);
         h.update([0]);
     }
+    Ok(())
+}
+
+/// Hash of the toolchain version and every patch file.
+fn stamp() -> Result<String> {
+    let mut h = Sha256::new();
+    h.update(rustc_version());
+    hash_dir(&mut h, &patches())?;
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Names what std is built from: the patched sources and the crates std
+/// depends on in this workspace (`vros-rt`, `vros-abi`). Cargo does not
+/// notice changes in std's dependencies (it treats the standard library as
+/// fixed), so std programs are built in a target directory named after
+/// this, and a change means a fresh build.
+pub fn std_stamp() -> Result<String> {
+    let mut h = Sha256::new();
+    h.update(stamp()?);
+    for dir in ["user/rt", "shared/abi"] {
+        let dir = root().join(dir);
+        hash_dir(&mut h, &dir.join("src"))?;
+        h.update(read(&dir.join("Cargo.toml"))?);
+    }
+    Ok(h.finalize()
+        .iter()
+        .take(6)
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// One insertion from `edits.txt`.

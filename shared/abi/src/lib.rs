@@ -13,11 +13,11 @@
 //! Records passed through memory (statistics, limits, spawn arguments) are
 //! fixed-size little-endian byte layouts with `encode`/`decode`, so neither
 //! side reinterprets raw memory.
-#![no_std]
+#![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 /// System call numbers.
 pub mod nr {
@@ -90,6 +90,12 @@ pub mod nr {
     pub const MO_READ: usize = 52;
     /// `mo_write(h, offset, buf, len)`.
     pub const MO_WRITE: usize = 53;
+    /// `mo_copy(h, offset, len) -> h`: a new memory object holding a copy
+    /// of `len` bytes of `h` from `offset` (needs `READ`). If `h` has
+    /// `EXECUTE`, the copy may be executed too and is never writable;
+    /// otherwise it gets the usual rights. This is how programs leave the
+    /// boot archive: code only ever comes from what the kernel loaded.
+    pub const MO_COPY: usize = 57;
     /// `vm_map(h, offset, len, perms) -> addr`.
     pub const VM_MAP: usize = 54;
     /// `vm_unmap(addr, len)`.
@@ -195,6 +201,7 @@ pub mod object_type {
 }
 
 pub mod block;
+pub mod fsproto;
 #[cfg(test)]
 mod tests;
 
@@ -209,6 +216,9 @@ pub mod startup {
     pub const IMAGE: u32 = 3;
     /// First handle passed by the spawner (`SpawnArgs::handles`, in order).
     pub const FIRST_PASSED: u32 = 4;
+    /// `init` only, when the image has one: the boot archive (a read-only
+    /// memory object in `vros-archive` format).
+    pub const BOOT_ARCHIVE: u32 = 4;
 }
 
 /// Bits of `init`'s start-up argument, set by the kernel from the boot

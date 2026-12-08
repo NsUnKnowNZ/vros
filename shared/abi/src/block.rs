@@ -1,7 +1,8 @@
 //! The start-up block: what a spawner hands a std program besides handles
 //! (ARCHITECTURE.md §9.2): its arguments, its environment (a plain
 //! key/value list, nothing inherited implicitly) and which of its handles
-//! are stdin, stdout, stderr and its filesystem namespace.
+//! are stdin, stdout, stderr, its filesystem namespace and the account it
+//! may start programs in.
 //!
 //! The spawner writes the block into a memory object, passes that object in
 //! `SpawnArgs::handles` and sets `SpawnArgs::arg` to [`ARG_FLAG`] | the
@@ -9,21 +10,26 @@
 //! kernel does not read the block.
 //!
 //! Layout (little-endian): a [`HEADER`]-byte header (`MAGIC`, `VERSION`,
-//! total length, argc, envc, stdin, stdout, stderr, namespace, each `u32`),
+//! total length, argc, envc, stdin, stdout, stderr, namespace, account,
+//! each `u32`),
 //! then each argument as `u32` length and bytes, then each variable as `u32` key
 //! length, key, `u32` value length and value. Handle fields are numbers in
-//! the child's handle table, 0 for none.
+//! the child's handle table, 0 for none; a stdio field may also be
+//! [`NULL`].
 
 /// "VRSB".
 pub const MAGIC: u32 = u32::from_le_bytes(*b"VRSB");
 /// Layout version.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 /// Bytes before the first argument.
-pub const HEADER: usize = 36;
+pub const HEADER: usize = 40;
 /// `SpawnArgs::arg` bit meaning "the low 32 bits name a start-up block".
 pub const ARG_FLAG: u64 = 1 << 63;
 /// Largest block a program accepts.
 pub const MAX: usize = 1 << 20;
+/// A stdio field meaning "nothing": reads see end of input, writes are
+/// discarded.
+pub const NULL: u32 = u32::MAX;
 
 /// The handles a block names (numbers in the child, 0 for none).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,6 +42,9 @@ pub struct Handles {
     pub stderr: u32,
     /// Directory the process's paths resolve in (none: no filesystem).
     pub namespace: u32,
+    /// Account (with `MANAGE`) the process may start programs in (none: it
+    /// may not start programs).
+    pub account: u32,
 }
 
 /// Bytes [`encode`] writes for these arguments and variables.
@@ -75,6 +84,7 @@ pub fn encode(
         handles.stdout,
         handles.stderr,
         handles.namespace,
+        handles.account,
     ] {
         put(&v.to_le_bytes());
     }
@@ -132,6 +142,7 @@ impl<'a> Block<'a> {
                 stdout: word(24),
                 stderr: word(28),
                 namespace: word(32),
+                account: word(36),
             },
             argc,
             envc,

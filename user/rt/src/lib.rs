@@ -16,12 +16,14 @@ pub use vros_abi::{
     SpawnArgs, SystemStats, WaitResult, cause, init_arg, object_type, perm, rights, signal,
     startup, state, topic,
 };
-pub use vros_abi::{block, nr};
+pub use vros_abi::{block, fsproto, nr};
 
 pub mod alloc;
 pub mod env;
+pub mod fs;
 pub mod futex;
 pub mod lock;
+pub mod process;
 pub mod stdio;
 pub mod sys;
 pub mod thread;

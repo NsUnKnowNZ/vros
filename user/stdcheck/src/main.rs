@@ -1,6 +1,7 @@
-//! The first std program on VROS (M3 step 5). Runs as the first process
-//! of `build/vros-std.img`; each check prints `stdcheck: FAILED: ...` on
-//! failure, and `stdcheck: ok` comes last if all passed.
+//! The first std program on VROS (M3 steps 5-6). `runner` starts it from
+//! the boot archive of `build/vros-std.img`; each check prints
+//! `stdcheck: FAILED: ...` on failure, and `stdcheck: ok` comes last if
+//! all passed.
 #![forbid(unsafe_code)]
 // With key-based TLS (VROS, like Motor OS) clippy misreads `const {}`
 // initializers in `thread_local!` as missing.
@@ -197,15 +198,105 @@ fn memory_and_hashing() -> Outcome {
 }
 
 fn environment() -> Outcome {
-    // `init` gets no start-up block: no arguments or variables.
-    if std::env::args().count() != 0 || std::env::vars().count() != 0 {
-        return Err("arguments or variables without a start-up block".into());
+    // `runner` starts us as `bin/stdcheck alpha beta` with VROS_RUNNER=1.
+    let args: Vec<String> = std::env::args().collect();
+    if args != ["bin/stdcheck", "alpha", "beta"] {
+        return Err(format!("arguments {args:?}"));
     }
-    if std::env::var("VROS_TEST").is_ok() {
-        return Err("unexpected variable".into());
+    if std::env::var("VROS_RUNNER").as_deref() != Ok("1") {
+        return Err("VROS_RUNNER is not 1".into());
+    }
+    if std::env::vars().count() != 2 || std::env::var("HOME").is_ok() {
+        return Err("variables beyond what runner passed".into());
     }
     let cpus = std::thread::available_parallelism().map_err(|e| e.to_string())?;
     println!("stdcheck: {cpus} CPU(s)");
+    Ok(())
+}
+
+fn files() -> Outcome {
+    use std::io::{ErrorKind, Read, Seek, SeekFrom};
+    let text = std::fs::read_to_string("/data/hello.txt").map_err(|e| format!("read: {e}"))?;
+    if text != "hello from the boot archive\n" {
+        return Err(format!("hello.txt reads {text:?}"));
+    }
+    // Relative paths and `..` resolve from the namespace root.
+    if std::fs::read("data/sub/../hello.txt").map_err(|e| e.to_string())? != text.as_bytes() {
+        return Err("relative path read differs".into());
+    }
+    let pattern = std::fs::read("/data/pattern.bin").map_err(|e| e.to_string())?;
+    if pattern.len() != 200 * 1024
+        || pattern
+            .iter()
+            .enumerate()
+            .any(|(i, &b)| b != (i % 251) as u8)
+    {
+        return Err("pattern.bin reads back wrong".into());
+    }
+    let mut f = std::fs::File::open("/data/pattern.bin").map_err(|e| e.to_string())?;
+    f.seek(SeekFrom::Start(100_000))
+        .map_err(|e| e.to_string())?;
+    let mut b = [0u8; 4];
+    f.read_exact(&mut b).map_err(|e| e.to_string())?;
+    if b != [
+        (100_000 % 251) as u8,
+        (100_001 % 251) as u8,
+        (100_002 % 251) as u8,
+        (100_003 % 251) as u8,
+    ] {
+        return Err("seek then read is wrong".into());
+    }
+    let m = std::fs::metadata("/data").map_err(|e| e.to_string())?;
+    if !m.is_dir()
+        || std::fs::metadata("/data/pattern.bin")
+            .map_err(|e| e.to_string())?
+            .len()
+            != 200 * 1024
+    {
+        return Err("metadata wrong".into());
+    }
+    let mut names: Vec<String> = std::fs::read_dir("/data")
+        .map_err(|e| e.to_string())?
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    if names != ["hello.txt", "pattern.bin", "sub"] {
+        return Err(format!("read_dir lists {names:?}"));
+    }
+    let bin: Vec<_> = std::fs::read_dir("/bin")
+        .map_err(|e| e.to_string())?
+        .collect();
+    if bin.len() != 2 {
+        return Err(format!("/bin has {} entries", bin.len()));
+    }
+    match std::fs::read("/data/missing") {
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        other => return Err(format!("missing file: {other:?}")),
+    }
+    match std::fs::write("/data/new", b"x") {
+        Err(e) if e.kind() == ErrorKind::ReadOnlyFilesystem => {}
+        other => return Err(format!("write: {other:?}")),
+    }
+    if !std::fs::read_to_string("/data/sub/empty")
+        .map_err(|e| e.to_string())?
+        .is_empty()
+    {
+        return Err("empty file is not empty".into());
+    }
+    if std::fs::canonicalize("data/./sub/../hello.txt").map_err(|e| e.to_string())?
+        != std::path::Path::new("/data/hello.txt")
+    {
+        return Err("canonicalize".into());
+    }
+    // Many threads reading at once.
+    let hs: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| std::fs::read("/data/pattern.bin").map(|v| v.len())))
+        .collect();
+    for h in hs {
+        if h.join().unwrap().map_err(|e| e.to_string())? != 200 * 1024 {
+            return Err("a concurrent read came back short".into());
+        }
+    }
     Ok(())
 }
 
@@ -213,7 +304,7 @@ fn main() {
     println!("stdcheck: hello from std");
     eprintln!("stdcheck: stderr works too");
     type Check = (&'static str, fn() -> Outcome);
-    let checks: [Check; 7] = [
+    let checks: [Check; 8] = [
         ("threads and Mutex", threads_and_mutex),
         ("mpsc channels", channels),
         ("Condvar, RwLock, Barrier", condvar_rwlock_barrier),
@@ -221,6 +312,7 @@ fn main() {
         ("Instant, sleep, SystemTime", time),
         ("heap and HashMap", memory_and_hashing),
         ("environment", environment),
+        ("std::fs on the boot archive", files),
     ];
     let start = Instant::now();
     let mut failed = 0;

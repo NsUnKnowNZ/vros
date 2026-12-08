@@ -308,7 +308,7 @@ fn std_check(image: &build::Image, smp: u32) -> Result<bool> {
         .iter()
         .any(|(_, l)| l.contains("stdcheck: ok"));
     checks.push(Check {
-        name: "std program runs (threads, Mutex, mpsc, Instant, args, stdio)",
+        name: "std programs run from the boot archive (stdcheck)",
         ok: ok && failed.is_empty(),
         detail: if failed.is_empty() {
             if ok {

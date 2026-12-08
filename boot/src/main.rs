@@ -68,6 +68,8 @@ fn boot(boot_tsc: u64) -> Result<Never, &'static str> {
     };
     let kernel_file = read_file(&mut fs, cstr16!("\\VROS\\KERNEL"))?;
     let init_file = read_file(&mut fs, cstr16!("\\VROS\\INIT"))?;
+    // The boot archive is optional (images without std programs have none).
+    let archive_file = fs.read(Path::new(cstr16!("\\VROS\\ARCHIVE"))).ok();
     drop(fs);
 
     // Kernel image: one physically contiguous block covering all segments.
@@ -91,6 +93,16 @@ fn boot(boot_tsc: u64) -> Result<Never, &'static str> {
         k_size / 1024,
         init_file.len() / 1024
     );
+    let (archive_phys, archive_len) = match &archive_file {
+        Some(bytes) if !bytes.is_empty() => {
+            let (phys, mem) = handoff::alloc_pages(bytes.len().div_ceil(4096))?;
+            mem[..bytes.len()].copy_from_slice(bytes);
+            println!("boot: loaded the boot archive ({} KiB)", bytes.len() / 1024);
+            (phys, bytes.len() as u64)
+        }
+        _ => (0, 0),
+    };
+    drop(archive_file);
 
     let framebuffer = set_up_framebuffer(&cfg)?;
     let rsdp = system::with_config_table(|entries: &[ConfigTableEntry]| {
@@ -147,6 +159,8 @@ fn boot(boot_tsc: u64) -> Result<Never, &'static str> {
         kernel_size: k_size,
         init_phys,
         init_len: init_file.len() as u64,
+        archive_phys,
+        archive_len,
         rsdp,
         framebuffer,
         region_count: 0,
