@@ -24,6 +24,7 @@ use vros_rt::fsproto::{Stat, op, reply_status};
 use vros_rt::process;
 use vros_rt::sys::{self, Handle};
 use vros_rt::{Error, clock_ns, env, object_type, pci, println, signal};
+use vros_virtio::{Part, Queue, Transport};
 
 vros_rt::entry!(main);
 
@@ -90,6 +91,11 @@ fn check() -> i32 {
         println!("m4check: FAILED: {what}: {why:?}");
         failed += 1;
     };
+    // 0. The processes the supervisor and devmgr started, once every
+    // driver is up.
+    if let Err(e) = processes() {
+        fail("process table", &e);
+    }
     // 1. The client channel to fs works: stat the manifest through it.
     match env::capability("connect:fs") {
         None => fail("connect:fs", &"no VROS_CAP_connect:fs"),
@@ -105,10 +111,14 @@ fn check() -> i32 {
     let given: usize = env::vars()
         .filter(|(k, _)| k.starts_with(b"VROS_CAP_"))
         .count();
-    if given != 2 {
-        fail("exactly two capabilities", &given);
+    if given != 3 {
+        fail("exactly three capabilities", &given);
     }
-    let highest = env::capability("connect:devmgr").unwrap_or(0);
+    let highest = ["connect:fs", "connect:devmgr", "inspect"]
+        .iter()
+        .filter_map(|c| env::capability(c))
+        .max()
+        .unwrap_or(0);
     for h in highest + 1..highest + 8 {
         if let Ok((kind, _)) = sys::handle_info(h) {
             fail("unexpected handle", &(h, kind));
@@ -136,7 +146,14 @@ fn check() -> i32 {
             }
         }
     }
-    // 5. The data disk through blk-virtio.
+    // 5. A driver that points its device outside its domain: the IOMMU
+    // blocks the DMA (the kernel logs it), and the system goes on.
+    if let Some(devmgr) = env::capability("connect:devmgr")
+        && let Err(e) = stray_dma(devmgr)
+    {
+        fail("stray DMA", &e);
+    }
+    // 5b. The data disk through blk-virtio.
     if let Some(devmgr) = env::capability("connect:devmgr")
         && let Err(e) = disk(devmgr)
     {
@@ -256,24 +273,119 @@ fn driver(restarts: u32) -> i32 {
     loop {
         let mut handles = [0; 1];
         match sys::channel_recv(accept, &mut name, &mut handles, 0) {
-            Ok(got) if got.handles == 1 => serve(handles[0], restarts),
+            Ok(got) if got.handles == 1 => serve(handles[0], restarts, device, domain),
             Ok(_) => {}
             Err(_) => return 1,
         }
     }
 }
 
-fn serve(client: Handle, restarts: u32) {
+fn serve(client: Handle, restarts: u32, device: Handle, domain: Handle) {
     let mut buf = [0u8; 64];
     while let Ok(got) = sys::channel_recv(client, &mut buf, &mut [], 0) {
-        let reply = [b'p', b'o', b'n', b'g', b' ', b'0' + (restarts % 10) as u8];
-        if &buf[..got.bytes] != b"ping"
-            || sys::channel_reply(client, got.call_id, &reply, &[]).is_err()
-        {
+        let reply = match &buf[..got.bytes] {
+            b"ping" => [b'p', b'o', b'n', b'g', b' ', b'0' + (restarts % 10) as u8],
+            b"dma" => {
+                let ok = dma_outside(device, domain).is_ok();
+                [b'd', b'm', b'a', b' ', if ok { b'1' } else { b'0' }, b' ']
+            }
+            _ => break,
+        };
+        if sys::channel_reply(client, got.call_id, &reply, &[]).is_err() {
             break;
         }
     }
     let _ = sys::handle_close(client);
+}
+
+/// Test driver: has virtio-rng fill a buffer at a device address outside
+/// its domain. The IOMMU must refuse the write.
+fn dma_outside(device: Handle, domain: Handle) -> Result<(), Error> {
+    let t = Transport::new(device)?;
+    t.negotiate(0)?;
+    let mut q = Queue::new(domain, 16)?;
+    t.queue_enable(0, &mut q, vros_virtio::NO_VECTOR)?;
+    t.driver_ok();
+    let outside = Part {
+        addr: 0x7000_0000,
+        len: 64,
+        device_writes: true,
+    };
+    q.submit(&[outside]).ok_or(Error::LimitReached)?;
+    t.notify(&q);
+    println!(
+        "test-driver: asked virtio-rng to write to device address 0x70000000 (outside its domain)"
+    );
+    Ok(())
+}
+
+/// Asks the test driver to send its device outside its domain.
+fn stray_dma(devmgr: Handle) -> Result<(), &'static str> {
+    let ch = process::open_device(devmgr, "test").map_err(|_| "cannot open class test")?;
+    let mut buf = [0u8; 64];
+    let n = call(ch, b"dma", &mut buf).map_err(|_| "dma call failed")?;
+    if &buf[..n] != b"dma 1 " {
+        return Err("the test driver could not set up its device");
+    }
+    // The fault is reported asynchronously; give it a moment.
+    vros_rt::thread::sleep_until(clock_ns() + 200_000_000);
+    let _ = sys::handle_close(ch);
+    println!("m4check: the test driver's stray DMA is done; still running");
+    Ok(())
+}
+
+/// Names of the running processes under the supervisor, once every
+/// driver for a present device has started (up to 10 s).
+fn processes() -> Result<(), &'static str> {
+    const DRIVERS: [&[u8]; 4] = [b"blk-virtio", b"input-virtio", b"input-ps2", b"test-driver"];
+    let view = env::capability("inspect").ok_or("no inspect capability")?;
+    let end = clock_ns() + 10_000_000_000;
+    let mut records = [vros_rt::ProcessRecord::default(); 32];
+    let n = loop {
+        let n = sys::account_processes(view, &mut records).map_err(|_| "cannot list processes")?;
+        let running = |name: &[u8]| {
+            records[..n.min(32)]
+                .iter()
+                .any(|r| r.state == vros_rt::state::RUNNING && r.name_str().as_bytes() == name)
+        };
+        if DRIVERS.iter().all(|d| running(d)) {
+            break n.min(32);
+        }
+        if clock_ns() > end {
+            return Err("not every driver started within 10 s");
+        }
+        vros_rt::thread::sleep_until(clock_ns() + 20_000_000);
+    };
+    // Unique running names, sorted, on one line.
+    let mut names: [&str; 32] = [""; 32];
+    let mut count = 0;
+    for r in records[..n]
+        .iter()
+        .filter(|r| r.state == vros_rt::state::RUNNING)
+    {
+        let name = r.name_str();
+        if !names[..count].contains(&name) {
+            names[count] = name;
+            count += 1;
+        }
+    }
+    names[..count].sort_unstable();
+    let mut line = [0u8; 512];
+    let mut len = 0;
+    for name in &names[..count] {
+        let b = name.as_bytes();
+        if len + b.len() + 1 > line.len() {
+            break;
+        }
+        line[len..len + b.len()].copy_from_slice(b);
+        line[len + b.len()] = b' ';
+        len += b.len() + 1;
+    }
+    println!(
+        "m4check: running processes: {}",
+        core::str::from_utf8(&line[..len]).unwrap_or("?").trim_end()
+    );
+    Ok(())
 }
 
 /// Bytes per read request and requests in flight (the data area is 1 MiB).

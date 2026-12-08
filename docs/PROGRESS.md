@@ -167,6 +167,40 @@ on 4 KVM vCPUs against 13 s under TCG and 29 s on 1 KVM vCPU. It passes;
 the cause (likely spinning and yielding under contention) is not yet
 known.
 
+### Milestone 4: devices and drivers
+
+Exit criterion run on 2026-12-08 by `cargo xtask test --m4` (image
+`build/vros-m4.img`: `init` → `supervisor` with `tools/m4/manifest.toml`)
+locally on Linux under TCG (QEMU 8.2), 4 and 1 vCPUs, branch
+`m4-devices`; CI results (Linux KVM, Windows TCG) are recorded under
+"CI history" once the run is done.
+
+| Exit criterion (ROADMAP.md M4) | 4 vCPUs (TCG) | 1 vCPU (TCG) |
+|---|---|---|
+| Read 256 MiB through `blk-virtio`, checksum matches (BLAKE3 of the data disk, computed by the harness when it wrote it; each sector's number checked too) | PASS: 5.2 s (48 MiB/s) | PASS: 5.7 s (45 MiB/s) |
+| Kill `blk-virtio` in the middle of that read: `devmgr` restarts it within 500 ms, the client reconnects and resumes, checksum matches | PASS: back 19 ms after the kill (host clock), same hash | PASS: 13 ms, same hash |
+| A test driver that programs DMA outside its domain is blocked by the IOMMU, the fault is logged with its pid, the system keeps running | PASS: `kernel: iommu: blocked DMA write to 0x70000000 by 02:00.0 (reason 0x5); domain 3 of pid 16`, pid 16 = `test-driver`; every later check ran | PASS: same |
+| The process table holds exactly the manifest's entries and the drivers for present devices | PASS: supervisor, fs, devmgr, m4check, flaky, chatty, blk-virtio, input-virtio, input-ps2, test-driver; no `absent-driver` (its device is not present); `once` had exited by design | PASS: same (`flaky` between restarts) |
+
+The same run also checks: start order by dependencies; a service gets
+exactly its capabilities (and no other handles) and its account's memory
+limit; service output reaches the log; restart at once after a failure,
+then back-off 100, 200, 400 ms … up to 10 s; `on-failure` leaves a clean
+exit stopped; a 1 KiB log ring keeps 1024 bytes; `devmgr` kills a driver,
+resets its function (FLR, 100 ms) and restarts it, and the client
+reconnects (116-135 ms); keys typed through QMP arrive as HID usages from
+`input-virtio`, then, with it stopped, from `input-ps2`.
+
+Steps of `docs/plans/M4.md` (each with its evidence there): harness and
+QEMU devices; ACPI MCFG/DMAR and PCI objects; MMIO and port objects;
+interrupt objects (MSI-X, I/O APIC); VT-d with interrupt remapping and
+fault reporting; `supervisor` and the TOML manifest; `devmgr`;
+`blk-virtio` and the block protocol; `input-virtio` and `input-ps2`. The
+suite gained `devices::pci_config_access`, `bars_and_ports`,
+`interrupts`, `dma_through_iommu` and `function_reset` (40 user tests).
+`keel` unsafe lines: 146 of 150. The normal image (`cargo xtask run`) now
+boots `init` → `supervisor` → `fs`, `devmgr` and the three drivers.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
@@ -252,14 +286,18 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
 
 - **User executables** are static non-PIE at 0x400000; static PIE with ASLR
   (ARCHITECTURE.md §4.2) comes with M2/M3.
-- **Boot image** is the single `INIT` file; the boot archive with the
-  supervisor, drivers and manifest comes with M4.
 - **Mappings** are removed or re-protected only whole (`vm_unmap` and
   `vm_protect` on part of a mapping are refused); splitting comes when a
   user needs it.
-- **ACPI**: only the MADT is read (to find CPUs).
-- **Exited processes** stay in the process table (with their address space
-  and handles released); reaping comes with the supervisor (M4).
+- **ACPI**: only the MADT, MCFG and DMAR are read.
+- **Exited processes** leave the process table when the last handle to
+  them is closed (their parent reaped them); there is no other reaping.
+- **Devices** (M4): PCI segment 0 and one VT-d unit only; no "unprotected
+  DMA" mode for machines without an IOMMU (bus mastering is refused
+  there); a DMA buffer stays mapped in its domain until the domain goes
+  (a closed block connection's 1 MiB data area is freed when its driver
+  ends); one request queue per block device; keyboards only (no mouse);
+  drivers match by vendor and device ID, not by class.
 - **`account_move`** moves a process's threads, handle and process counts;
   memory objects stay charged to the account that created them.
 - **A fault** in a thread ends that thread only (there is no user-level

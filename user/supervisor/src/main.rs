@@ -70,6 +70,9 @@ struct Svc {
     /// Its log, oldest bytes dropped first.
     ring: VecDeque<u8>,
     shutdown_on_exit: bool,
+    /// A `shutdown_on_exit` service that could not start and will not be
+    /// retried: the system ends.
+    start_failed: bool,
 }
 
 /// Waitset keys: service index * 2, + 1 for its log channel.
@@ -115,6 +118,7 @@ fn main() -> i32 {
         };
         svcs.push(Svc {
             shutdown_on_exit: s.shutdown_on_exit,
+            start_failed: false,
             ring: VecDeque::new(),
             spec: s,
             account,
@@ -197,7 +201,10 @@ fn start(given: &Given, svcs: &mut [Svc], i: usize, waitset: Handle) {
         }
         Err(why) => {
             println!("supervisor: cannot start {}: {why}", svcs[i].spec.name);
-            schedule_restart(&mut svcs[i], false);
+            if schedule_restart(&mut svcs[i], false).is_none() && svcs[i].shutdown_on_exit {
+                // Nothing will end the system otherwise.
+                svcs[i].start_failed = true;
+            }
         }
     }
 }
@@ -249,6 +256,15 @@ fn spawn_with(
                 extra.push((cap.clone(), root));
             }
             "boot-archive" => extra.push((cap.clone(), given.archive_mo)),
+            "inspect" => {
+                let view = sys::handle_duplicate(
+                    given.account,
+                    vros_rt::rights::INSPECT | vros_rt::rights::TRANSFER,
+                )
+                .map_err(|e| format!("{e:?}"))?;
+                to_close.push(view);
+                extra.push((cap.clone(), view));
+            }
             "spawn" => spawn_account = Some(s.account),
             "accept" => {
                 let (ours, theirs) = sys::channel_create().map_err(|e| format!("{e:?}"))?;
@@ -386,6 +402,11 @@ fn drain_log(s: &mut Svc) -> bool {
 fn run(given: &Given, svcs: &mut [Svc], waitset: Handle) -> i32 {
     let mut results = [WaitResult::default(); 16];
     loop {
+        if let Some(s) = svcs.iter().find(|s| s.start_failed) {
+            println!("supervisor: {} could not start; shutting down", s.spec.name);
+            stop_all(svcs);
+            return 1;
+        }
         let next = svcs.iter().filter_map(|s| s.restart_at).min().unwrap_or(0);
         let n = match sys::waitset_wait(waitset, &mut results, next) {
             Ok(n) => n,

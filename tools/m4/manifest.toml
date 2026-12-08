@@ -25,7 +25,7 @@ name = "m4check"
 image = "bin/m4check"
 reason = "checks what the supervisor and devmgr give a service"
 args = ["check"]
-capabilities = ["connect:fs", "connect:devmgr"]
+capabilities = ["connect:fs", "connect:devmgr", "inspect"]
 depends = ["fs", "devmgr"]
 restart = "never"
 memory_mib = 8
@@ -83,3 +83,10 @@ name = "input-ps2"
 image = "bin/input-ps2"
 legacy = "i8042"
 provides = "input"
+
+# No such device in the test machine (QEMU's NVMe): never started.
+[[driver]]
+name = "absent-driver"
+image = "bin/m4check"
+pci = { vendor = 0x1b36, device = 0x0010 }
+provides = "none"

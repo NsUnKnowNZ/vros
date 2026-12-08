@@ -8,7 +8,7 @@ use crate::object::{Handle, HandleTable, Object};
 use crate::sched::{self, Start, Thread};
 use crate::wait::{Signals, signal};
 use alloc::collections::VecDeque;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use vros_abi::{
@@ -76,7 +76,10 @@ pub struct Process {
     pub signals: Signals,
 }
 
-static TABLE: SpinLock<Vec<Arc<Process>>> = SpinLock::new(Vec::new());
+/// The process table. A process stays listed while it runs or while
+/// anyone holds a handle to it; once it has exited and the last handle is
+/// closed (its parent has reaped it), it is gone.
+static TABLE: SpinLock<Vec<Weak<Process>>> = SpinLock::new(Vec::new());
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 
 /// How a process is being started.
@@ -472,7 +475,9 @@ pub fn create(
     });
     match made {
         Ok(t) => {
-            TABLE.lock().push(p.clone());
+            let mut table = TABLE.lock();
+            table.retain(|w| w.strong_count() > 0);
+            table.push(Arc::downgrade(&p));
             Ok((p, t))
         }
         Err(e) => {
@@ -555,7 +560,7 @@ pub fn load_init(
 /// Snapshot of the process table as ABI records, for processes whose
 /// account is `within` or below it.
 pub fn records(within: &Account) -> Vec<ProcessRecord> {
-    let table: Vec<Arc<Process>> = TABLE.lock().clone();
+    let table: Vec<Arc<Process>> = TABLE.lock().iter().filter_map(Weak::upgrade).collect();
     table
         .iter()
         .filter(|p| p.account().is_within(within))

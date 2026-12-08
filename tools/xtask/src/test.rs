@@ -667,6 +667,62 @@ fn m4_check(image: &build::Image, smp: u32) -> Result<bool> {
     Ok(ok)
 }
 
+/// Devices the harness attaches (qemu.rs), as (vendor, device), plus the
+/// i8042 every q35 has.
+const PRESENT_PCI: [(u16, u16); 3] = [(0x1AF4, 0x1042), (0x1AF4, 0x1052), (0x1AF4, 0x1044)];
+
+/// The running processes under the supervisor are exactly the M4
+/// manifest's services and the drivers for present devices. Services that
+/// end by design (`once`, and `crash` and `flaky` between restarts) may
+/// be missing.
+fn process_table_check(text: &[&str], checks: &mut Vec<Check>) {
+    let manifest = std::fs::read_to_string(root().join("tools").join("m4").join("manifest.toml"))
+        .ok()
+        .and_then(|t| vros_manifest::Manifest::parse(&t).ok());
+    let Some(manifest) = manifest else {
+        checks.push(Check {
+            name: "process table = manifest services + drivers for present devices",
+            ok: false,
+            detail: "cannot read tools/m4/manifest.toml".into(),
+        });
+        return;
+    };
+    let ending = ["once", "crash", "flaky"];
+    let services = manifest.service.iter().map(|s| s.name.as_str());
+    let drivers = manifest.driver.iter().filter(|d| {
+        d.enabled
+            && (d.legacy.as_deref() == Some("i8042")
+                || d.pci
+                    .is_some_and(|m| PRESENT_PCI.contains(&(m.vendor, m.device))))
+    });
+    let allowed: std::collections::BTreeSet<&str> = std::iter::once("supervisor")
+        .chain(services)
+        .chain(drivers.map(|d| d.name.as_str()))
+        .collect();
+    let line = text
+        .iter()
+        .find_map(|l| l.split("m4check: running processes: ").nth(1));
+    let running: std::collections::BTreeSet<&str> = line
+        .map(|l| l.split_whitespace().collect())
+        .unwrap_or_default();
+    let unexpected: Vec<&&str> = running.difference(&allowed).collect();
+    let missing: Vec<&&str> = allowed
+        .difference(&running)
+        .filter(|n| !ending.contains(n))
+        .collect();
+    checks.push(Check {
+        name: "process table = manifest services + drivers for present devices",
+        ok: line.is_some() && unexpected.is_empty() && missing.is_empty(),
+        detail: match line {
+            None => "no process line from m4check".into(),
+            Some(l) => format!(
+                "{} (unexpected {unexpected:?}, missing {missing:?}; init runs above them)",
+                l.trim()
+            ),
+        },
+    });
+}
+
 /// blk-virtio: the whole data disk read through it hashes as the harness
 /// wrote it.
 fn block_checks(session: &Session, checks: &mut Vec<Check>) -> Result<()> {
@@ -808,6 +864,37 @@ fn supervisor_checks(session: &Session, checks: &mut Vec<Check>) {
         } else {
             "no keys line from m4check".into()
         },
+    });
+    process_table_check(&text, checks);
+    // A driver's stray DMA: blocked, logged with the pid of the driver
+    // that owns the domain, and the system goes on.
+    // Kernel lines reach the console before the driver's own output
+    // (which goes through devmgr's and the supervisor's logs), so look at
+    // the whole log; the driver is the test-driver instance started last
+    // before m4check saw its request done.
+    let done = find("m4check: the test driver's stray DMA is done; still running");
+    let driver_pid = done.and_then(|d| {
+        text[..d]
+            .iter()
+            .rev()
+            .find_map(|l| l.split("devmgr: started test-driver (pid ").nth(1))
+            .and_then(|r| r.split(')').next())
+    });
+    let blocked = text
+        .iter()
+        .find(|l| l.contains("kernel: iommu: blocked DMA write to 0x70000000"));
+    checks.push(Check {
+        name: "DMA outside a driver's domain is blocked, logged with its pid, system keeps running",
+        ok: blocked
+            .is_some_and(|l| driver_pid.is_some_and(|p| l.ends_with(&format!("of pid {p}"))))
+            && done.is_some(),
+        detail: blocked.map_or("no blocked-DMA line after the request".into(), |l| {
+            format!(
+                "{} (test-driver pid {})",
+                l.trim(),
+                driver_pid.unwrap_or("?")
+            )
+        }),
     });
     checks.push(Check {
         name: "init starts the supervisor and ends with it",

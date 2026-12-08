@@ -212,6 +212,7 @@ dependencies = [
  "vros-block",
  "vros-input",
  "vros-rt",
+ "vros-virtio",
 ]
 
 [[package]]
@@ -619,6 +620,7 @@ dependencies = [
  "sha2",
  "vros-archive",
  "vros-blake3",
+ "vros-manifest",
 ]
 
 [[package]]

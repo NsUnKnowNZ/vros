@@ -108,7 +108,9 @@ pub struct Service {
     pub args: Vec<String>,
     /// What it is given: `pci-root`, `boot-archive`, `spawn` (its account,
     /// to start programs in), `accept` (a channel bringing client
-    /// connections), `connect:<service>` (a client connection).
+    /// connections), `inspect` (a view of the system's accounts: the
+    /// processes and statistics of everything the supervisor started),
+    /// `connect:<service>` (a client connection).
     #[serde(default)]
     pub capabilities: Vec<String>,
     /// Services started before this one.
@@ -184,7 +186,7 @@ pub enum ManifestError {
 }
 
 /// Capabilities a service may ask for (besides `connect:<service>`).
-pub const CAPABILITIES: [&str; 4] = ["pci-root", "boot-archive", "spawn", "accept"];
+pub const CAPABILITIES: [&str; 5] = ["pci-root", "boot-archive", "spawn", "accept", "inspect"];
 
 impl Manifest {
     /// Parses and checks a manifest.
