@@ -191,6 +191,19 @@ resets its function (FLR, 100 ms) and restarts it, and the client
 reconnects (116-135 ms); keys typed through QMP arrive as HID usages from
 `input-virtio`, then, with it stopped, from `input-ps2`.
 
+CI on Linux with KVM (run 48164005751, commit `3bc57e4`), every M4 check
+PASS on 1 and 4 vCPUs: 256 MiB read in 850 / 823 ms (301 / 311 MiB/s),
+same BLAKE3 as the harness; `blk-virtio` killed mid-read back in 13 / 16 ms
+(host clock), same hash; DMA from `test-driver` (pid 14 / 16) blocked and
+logged; process table exactly as above; `devmgr` kill and reconnect 111 /
+109 ms (the 100 ms function level reset included).
+
+Observation: the M2 IPC round trip on CI's KVM hosts has ranged from 2.5 to
+4.7 µs across the M4 runs (main itself measured 3.6 µs), with no kernel IPC
+change in between, so it follows the CI host. It stays under the 5 µs hard
+ceiling but is far from the 2 µs target (still the later PCID / direct-call
+task). CI now prints the host CPU model so runs can be compared.
+
 Steps of `docs/plans/M4.md` (each with its evidence there): harness and
 QEMU devices; ACPI MCFG/DMAR and PCI objects; MMIO and port objects;
 interrupt objects (MSI-X, I/O APIC); VT-d with interrupt remapping and

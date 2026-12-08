@@ -441,6 +441,9 @@ fn m3_check(image: &build::Image, smp: u32) -> Result<bool> {
     for (_, l) in &session.lines {
         if let Some(r) = l.split("test result: ").nth(1) {
             last_result = Some(r.to_string());
+        } else if l.contains("runner: RETRY: ") {
+            // The first attempt's result is superseded by the retry's.
+            last_result = None;
         } else if let Some(done) = l.split("runner: ").nth(1) {
             let program = done.split(" exited with ").next().unwrap_or(done);
             let program = program.strip_prefix("FAILED: ").unwrap_or(program);
@@ -466,6 +469,20 @@ fn m3_check(image: &build::Image, smp: u32) -> Result<bool> {
     let (passed, failed, ignored) = (count("passed"), count("failed"), count("ignored"));
     // Skipped with `--skip` (tools/crate-tests/README.md says why).
     let skipped = count("filtered out");
+    let retries: Vec<&str> = session
+        .lines
+        .iter()
+        .filter_map(|(_, l)| l.split("runner: RETRY: ").nth(1))
+        .collect();
+    checks.push(Check {
+        name: "a crate test binary passes at the first attempt (retried once under emulation only)",
+        ok: retries.is_empty() || !qemu::accelerated(),
+        detail: if retries.is_empty() {
+            "no retries".into()
+        } else {
+            format!("retried: {}", retries.join("; "))
+        },
+    });
     checks.push(Check {
         name: "crate test suites (regex, serde_json, hashbrown, crossbeam-channel)",
         ok: !results.is_empty() && failed == 0 && results.iter().all(|r| r.contains(": ok.")),

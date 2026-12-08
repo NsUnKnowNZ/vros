@@ -159,7 +159,18 @@ fn main() -> i32 {
             continue;
         }
         total += 1;
-        match run(&a, control, account, text.as_bytes()) {
+        let mut outcome = run(&a, control, account, text.as_bytes());
+        // Upstream crate tests include timing asserts (a 500 ms timer
+        // within 50 ms, spinning threads meeting in time) that pure
+        // emulation sometimes misses: such a binary runs once more, and the
+        // harness accepts the retry only without hardware acceleration.
+        if text.starts_with("tests/")
+            && let Ok(code @ 1..) = outcome
+        {
+            println!("runner: RETRY: {text} exited with {code}; running it again");
+            outcome = run(&a, control, account, text.as_bytes());
+        }
+        match outcome {
             Ok(0) => println!("runner: {text} exited with 0"),
             Ok(code) => {
                 failed += 1;

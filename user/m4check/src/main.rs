@@ -316,6 +316,18 @@ fn dma_outside(device: Handle, domain: Handle) -> Result<(), Error> {
     println!(
         "test-driver: asked virtio-rng to write to device address 0x70000000 (outside its domain)"
     );
+    // What the device did with it, for the log: QEMU marks the device as
+    // needing a reset (status bit 0x40) when it cannot map the buffer.
+    let end = clock_ns() + 1_000_000_000;
+    let mut used = None;
+    while clock_ns() < end && used.is_none() && t.status() & 0x40 == 0 {
+        used = q.take_used();
+        vros_rt::thread::sleep_until(clock_ns() + 10_000_000);
+    }
+    println!(
+        "test-driver: after 0x70000000: device status {:#x}, used entry {used:?}",
+        t.status()
+    );
     Ok(())
 }
 
@@ -591,8 +603,10 @@ fn expect_keys(ch: Handle, want: &[Event]) -> Result<(), &'static str> {
     let mut seen = 0;
     let mut buf = [0u8; 256];
     while seen < want.len() {
-        let got = sys::channel_recv(ch, &mut buf, &mut [], deadline)
-            .map_err(|_| "not all key events arrived within 10 s")?;
+        let got = sys::channel_recv(ch, &mut buf, &mut [], deadline).map_err(|_| {
+            println!("m4check: {seen} of {} key events arrived", want.len());
+            "not all key events arrived within 10 s"
+        })?;
         for chunk in buf[..got.bytes].as_chunks::<{ Event::SIZE }>().0 {
             let e = Event::decode(chunk);
             if want.get(seen) != Some(&e) {
@@ -615,8 +629,14 @@ fn keys(devmgr: Handle) -> Result<(), &'static str> {
     let ps2 = open_keyboard(devmgr, "input-ps2")?;
     println!("m4check: ready for keys on input-virtio");
     // a, b, c
-    expect_keys(virtio, &typed([0x04, 0x05, 0x06]))?;
     let mut buf = [0u8; 64];
+    if let Err(e) = expect_keys(virtio, &typed([0x04, 0x05, 0x06])) {
+        // Say where the keys went, for the log.
+        return Err(match sys::channel_recv(ps2, &mut buf, &mut [], 1) {
+            Ok(_) => "keys meant for input-virtio arrived at input-ps2",
+            Err(_) => e,
+        });
+    }
     if !matches!(
         sys::channel_recv(ps2, &mut buf, &mut [], 1),
         Err(Error::ShouldWait | Error::TimedOut)
