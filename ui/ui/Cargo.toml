@@ -1,0 +1,15 @@
+[package]
+name = "vros-ui"
+description = "UI foundation (ARCHITECTURE.md §9.3): the Platform trait, a software canvas, and surface composition."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libm = "0.2"
+vros-text = { path = "../text" }
+vros-tokens = { path = "../tokens" }
+
+[lints]
+workspace = true

@@ -1,0 +1,90 @@
+//! The `Platform` trait (ARCHITECTURE.md §9.3): what a UI component needs
+//! from the system, so the same component runs on VROS (`platform-vros`,
+//! talking to `display` and `input`) and in a window on the development
+//! machine (`platform-host`, dev-only).
+
+use crate::Rect;
+use crate::canvas::Canvas;
+
+/// The output a component draws for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Output {
+    /// Physical pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Logical-to-physical factor, 1.0 to 3.0 (DESIGN.md §6.6).
+    pub scale: f32,
+    /// Refresh rate in millihertz (60 Hz = 60000).
+    pub refresh_mhz: u32,
+}
+
+/// A surface the platform made, by number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SurfaceId(pub u32);
+
+/// Where and how a surface is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placement {
+    pub x: i32,
+    pub y: i32,
+    /// 0-255.
+    pub opacity: u8,
+    /// Higher is in front.
+    pub z: i32,
+}
+
+/// Something that happened.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Event {
+    /// Time to draw the next frame; `time_ns` is when it will be shown
+    /// (the next vblank), on the platform clock.
+    Frame { time_ns: u64 },
+    /// A key went down or up (HID usage page 7).
+    Key { usage: u16, pressed: bool },
+    /// The output changed (size or scale).
+    Output(Output),
+    /// The platform wants the component to end (window closed).
+    Close,
+}
+
+/// Why a platform call failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// The display or window went away.
+    Disconnected,
+    /// Out of memory or surfaces.
+    NoResources,
+    /// No such surface, or bad arguments.
+    Invalid,
+}
+
+/// What a UI component runs on.
+pub trait Platform {
+    /// The output being drawn for.
+    fn output(&self) -> Output;
+
+    /// The platform clock in nanoseconds (monotonic).
+    fn now_ns(&self) -> u64;
+
+    /// A new surface of `width × height` physical pixels, not yet shown.
+    fn create_surface(&mut self, width: u32, height: u32, opaque: bool)
+    -> Result<SurfaceId, Error>;
+
+    /// Draws into the surface's back buffer with `draw`, then shows it with
+    /// `damage` (the changed rectangles, in surface pixels).
+    fn draw(
+        &mut self,
+        surface: SurfaceId,
+        damage: &[Rect],
+        draw: &mut dyn FnMut(&mut Canvas<'_>),
+    ) -> Result<(), Error>;
+
+    /// Places (or moves, or fades) a surface. Takes effect on the next frame.
+    fn place(&mut self, surface: SurfaceId, placement: Placement) -> Result<(), Error>;
+
+    /// Asks for an `Event::Frame` before the next vblank.
+    fn request_frame(&mut self);
+
+    /// The next event, waiting until `deadline_ns` (platform clock) at most.
+    fn next_event(&mut self, deadline_ns: Option<u64>) -> Option<Event>;
+}

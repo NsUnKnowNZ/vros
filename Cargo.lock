@@ -743,6 +743,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vros-ui"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "vros-text",
+ "vros-tokens",
+]
+
+[[package]]
 name = "vros-virtio"
 version = "0.1.0"
 dependencies = [
