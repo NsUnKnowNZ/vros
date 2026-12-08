@@ -20,8 +20,8 @@ and Linux are recorded below once the first CI run completes.
 | 4. Framebuffer region with the process table matches the golden image exactly | PASS (`tests/golden/process-table.png`, checked by eye before committing) |
 | 5. QEMU exits through `isa-debug-exit` with the success status (33) | PASS |
 | Within 30 s | PASS: 3.6–5.5 s for the whole QEMU run |
-| Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `10345ed5…b1ba` both times |
-| Same image from the Windows and Linux CI jobs | FAIL: bootloader and kernel identical since run 4; `init` still differs (being traced) |
+| Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `db32b31c…f7b0` both times |
+| Same image from the Windows and Linux CI jobs | Bootloader and kernel identical since run 4; `init` fix (`.comment`) pending CI run 6 |
 
 ### CI history
 
@@ -53,6 +53,12 @@ and Linux are recorded below once the first CI run completes.
   kernel are now byte-identical across Windows and Linux; `init` still
   differs (`76dc80c4…` on Windows, `3ae8f29e…` on Linux), so the same-image
   job failed. CI now uploads the three files and prints where they differ.
+- **Run 5** (commit `7d7c79c`): both exit tests passed again. The only
+  difference left in `init` was its `.comment` section: lld records the
+  repository path it was built from, which differs between the Windows and
+  Linux toolchains (`/checkout/src/llvm-project/llvm` vs the GitHub URL).
+  The code was identical. `targets/user.ld` now discards `.comment` for user
+  programs, as the kernel's linker script already did.
 
 What runs, concretely:
 

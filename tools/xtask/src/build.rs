@@ -190,10 +190,14 @@ pub fn image(test: bool, target_dir: Option<&Path>) -> Result<Image> {
     )?
     .join("vros-kernel");
     let user_target = root().join("targets").join("x86_64-unknown-vros.json");
+    let user_script = format!(
+        "-Clink-arg=-T{}",
+        root().join("targets").join("user.ld").display()
+    );
     let init = cargo(
         "init",
         &user_target.to_string_lossy(),
-        &[],
+        &[&user_script],
         &[
             "-Zbuild-std=core",
             "-Zbuild-std-features=compiler-builtins-mem",
