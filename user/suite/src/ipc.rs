@@ -193,12 +193,16 @@ pub fn call_and_benchmark(_: &mut Ctx) -> Outcome {
     for _ in 0..100 {
         ok_or(call(&mut buf, b"ping1234"), "call failed")?;
     }
+    let irq_before = ok_or(sys::system_stats(startup::ACCOUNT), "system stats")?.interrupts;
     let start = clock_ns();
     for _ in 0..ROUND_TRIPS {
         ok_or(call(&mut buf, b"ping1234"), "call failed")?;
     }
     let ns = (clock_ns() - start) / ROUND_TRIPS;
-    println!("measure: user::ipc_round_trip_ns {ns}");
+    let irqs = ok_or(sys::system_stats(startup::ACCOUNT), "system stats")?.interrupts - irq_before;
+    println!(
+        "measure: user::ipc_round_trip_ns {ns} ({irqs} interrupts in {ROUND_TRIPS} round trips)"
+    );
     ok_or(call(&mut buf, b"quit"), "call failed")?;
     if wait_exit(p, 5000)? != 0 {
         return Err("server failed");

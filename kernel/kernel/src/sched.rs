@@ -182,6 +182,8 @@ struct Cpu {
     timers: Vec<TimerEntry>,
     /// Interrupts (timer and wake IPIs) taken, for the wake-up statistics.
     interrupts: u64,
+    /// When the timer interrupt is armed for (`u64::MAX`: not armed).
+    armed: u64,
 }
 
 impl Cpu {
@@ -198,6 +200,7 @@ impl Cpu {
             slice_end: 0,
             timers: Vec::new(),
             interrupts: 0,
+            armed: u64::MAX,
         }
     }
 }
@@ -502,10 +505,14 @@ fn program_timer(c: &mut Cpu, now: u64) {
     if let Some(latest) = c.timers.iter().map(|t| t.latest).min() {
         next = next.min(latest);
     }
-    if next == u64::MAX {
-        interrupts::disarm();
-    } else {
+    // Re-arm only to fire earlier. A timer left armed for an earlier time
+    // than needed costs one spurious interrupt, after which `on_timer`
+    // programs the right time; writing the deadline on every switch would
+    // cost a VM exit each under KVM (synchronous IPC switches twice per
+    // round trip).
+    if next < c.armed {
         interrupts::arm(next);
+        c.armed = next;
     }
 }
 
@@ -830,23 +837,23 @@ pub fn block_until(deadline: Option<u64>, slack: u64) -> bool {
         let now = clock::raw_tsc();
         program_timer(&mut c, now);
     }
+    // The wake-up entry lives on this CPU's list, wherever the thread
+    // resumes.
+    let timer_cpu = cpu::index();
     drop(me);
     schedule();
     let me = current();
     if deadline.is_some() {
-        cancel_timers(&me);
+        cancel_timers(&me, timer_cpu);
     }
     me.timed_out.load(Ordering::Relaxed)
 }
 
-fn cancel_timers(t: &Arc<Thread>) {
-    for c in CPUS.iter() {
-        let mut c = c.lock();
-        if c.online {
-            c.timers
-                .retain(|e| !matches!(&e.what, Expiry::Wake(w) if Arc::ptr_eq(w, t)));
-        }
-    }
+fn cancel_timers(t: &Arc<Thread>, cpu: usize) {
+    CPUS[cpu]
+        .lock()
+        .timers
+        .retain(|e| !matches!(&e.what, Expiry::Wake(w) if Arc::ptr_eq(w, t)));
 }
 
 /// Arms timer object `timer` on this CPU to fire at TSC `deadline`, up to
@@ -885,6 +892,8 @@ fn on_timer(from_user: bool) {
     {
         let mut c = this_cpu().lock();
         c.interrupts += 1;
+        // One-shot: nothing is armed once it has fired.
+        c.armed = u64::MAX;
         let mut i = 0;
         while i < c.timers.len() {
             if c.timers[i].deadline <= now {
