@@ -200,6 +200,13 @@ pub mod startup {
     pub const FIRST_PASSED: u32 = 4;
 }
 
+/// Bits of `init`'s start-up argument, set by the kernel from the boot
+/// configuration (test images only).
+pub mod init_arg {
+    /// Measure wake-ups and CPU use of the idle system for 60 s, then exit.
+    pub const IDLE_CHECK: u64 = 1 << 0;
+}
+
 /// Why a process was started (`ProvenanceRecord::cause`, ARCHITECTURE.md §7.2).
 pub mod cause {
     /// Created by the kernel (`init` only).

@@ -178,6 +178,8 @@ pub enum Kind {
     /// `build/vros-suite.img`: runs the kernel test suite, then the user
     /// test program `suite` in place of `init`.
     Suite,
+    /// `build/vros-idle.img`: `init` measures the idle system for 60 s.
+    Idle,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -230,6 +232,9 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     if kind == Kind::Suite {
         config.push_str("kernel_tests = true\n");
     }
+    if kind == Kind::Idle {
+        config.push_str("idle_check = true\n");
+    }
     let pieces = [
         ("bootloader", boot.len(), hex_sha256(&boot)),
         ("kernel", kernel.len(), hex_sha256(&kernel)),
@@ -260,6 +265,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::Normal => "vros.img",
         Kind::Test => "vros-test.img",
         Kind::Suite => "vros-suite.img",
+        Kind::Idle => "vros-idle.img",
     };
     let path = out_dir.join(name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

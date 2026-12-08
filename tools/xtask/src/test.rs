@@ -1,5 +1,11 @@
-//! `cargo xtask test`: Milestone 1 exit criterion (ROADMAP.md, M1).
+//! `cargo xtask test`: the exit criteria of Milestones 1 and 2 (ROADMAP.md).
 //!
+//! Milestone 2: the kernel and user test suites pass on 1 and 4 vCPUs, the
+//! IPC round trip stays within its ceiling and the idle system wakes at most
+//! 5 times a second (both enforced only with hardware acceleration), and a
+//! footprint report goes to `build/footprint.md` and the CI job summary.
+//!
+//! Milestone 1:
 //! Boots the test image headless and checks, within the timeout:
 //! 1. boot markers appear on serial in order;
 //! 2. `init` runs at CPL 3 and prints a process table containing `1  init  running`;
@@ -29,6 +35,10 @@ const LINE_HEIGHT: usize = 20;
 const GOLDEN_W: usize = 360;
 const GOLDEN_H: usize = 2 * LINE_HEIGHT;
 const QEMU_SUCCESS: i32 = 33;
+/// ARCHITECTURE.md §12 targets and ceilings checked by the harness.
+const IPC_TARGET_NS: f64 = 2_000.0;
+const IPC_CEILING_NS: f64 = 5_000.0;
+const IDLE_WAKEUPS_PER_S: f64 = 5.0;
 
 /// Removes ANSI escape sequences and carriage returns.
 fn clean(line: &str) -> String {
@@ -75,6 +85,8 @@ struct Session {
     qemu_errors: String,
     command: String,
     elapsed: f64,
+    /// The timeout this run had, in seconds.
+    limit: f64,
 }
 
 fn timeout() -> Duration {
@@ -88,9 +100,9 @@ fn timeout() -> Duration {
 
 /// Boots `image` with `smp` CPUs and collects serial output until the kernel
 /// waits for the harness (taking a screenshot first if `screenshot`), the
-/// machine exits, or the timeout passes.
-fn boot(image: &std::path::Path, smp: u32, screenshot: bool) -> Result<Session> {
-    let timeout = timeout();
+/// machine exits, or the timeout (plus `extra` for long runs) passes.
+fn boot(image: &std::path::Path, smp: u32, screenshot: bool, extra: Duration) -> Result<Session> {
+    let timeout = timeout() + extra;
     let port = free_port();
     let serial_port = free_port();
     let start = Instant::now();
@@ -223,28 +235,106 @@ fn boot(image: &std::path::Path, smp: u32, screenshot: bool) -> Result<Session> 
         qemu_errors: qemu_stderr(&err_rx),
         command,
         elapsed: start.elapsed().as_secs_f64(),
+        limit: timeout.as_secs_f64(),
     })
 }
 
-/// Runs every exit test: the M1 boot test on one CPU, then the kernel test
-/// suite on 1 and 4 CPUs. `bless` replaces the golden image.
+/// Runs every exit test: the M1 boot test on one CPU, the kernel and user
+/// test suites on 1 and 4 CPUs, and the idle measurement on 1 and 4 CPUs.
+/// Writes the footprint report. `bless` replaces the golden image.
 pub fn run(bless: bool) -> Result<()> {
     let m1 = m1(bless);
+    let mut footprint = Footprint::default();
     let suite = build::image(build::Kind::Suite, None).and_then(|image| {
         println!("suite image: {}", image.summary());
         let mut ok = true;
         for smp in [1, 4] {
-            ok &= suite(&image, smp)?;
+            ok &= suite(&image, smp, &mut footprint)?;
         }
         Ok(ok)
     });
-    match (m1, suite) {
-        (Ok(true), Ok(true)) => {
+    let idle = build::image(build::Kind::Idle, None).and_then(|image| {
+        println!("idle image: {}", image.summary());
+        let mut ok = true;
+        for smp in [1, 4] {
+            ok &= idle(&image, smp, &mut footprint)?;
+        }
+        Ok(ok)
+    });
+    footprint.write();
+    match (m1, suite, idle) {
+        (Ok(true), Ok(true), Ok(true)) => {
             println!("exit tests: PASSED (reports in build/)");
             Ok(())
         }
-        (Err(e), _) | (_, Err(e)) => Err(e),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => Err(e),
         _ => Err("exit tests FAILED (reports in build/)".into()),
+    }
+}
+
+/// Everything after `name ` on a `measure:` line.
+fn measure_text<'a>(session: &'a Session, name: &str) -> Option<&'a str> {
+    session.lines.iter().find_map(|(_, l)| {
+        l.split("measure: ")
+            .nth(1)?
+            .strip_prefix(name)?
+            .strip_prefix(' ')
+    })
+}
+
+/// The number after `name ` on a `measure:` line.
+fn measure(session: &Session, name: &str) -> Option<f64> {
+    measure_text(session, name)?.split(' ').next()?.parse().ok()
+}
+
+/// Prints a run's measured values: CI logs are the only place they can be
+/// read from outside the runner.
+fn print_measures(session: &Session, smp: u32) {
+    for (_, l) in &session.lines {
+        if let Some(m) = l.split("measure: ").nth(1) {
+            println!("  measure ({smp} CPU): {m}");
+        }
+    }
+}
+
+/// Footprint figures (ROADMAP.md: from M2 on, every run records RAM,
+/// wake-ups, boot time and `keel` size, for the CI summary).
+#[derive(Default)]
+struct Footprint {
+    /// `(label, value)` rows in order.
+    rows: Vec<(String, String)>,
+}
+
+impl Footprint {
+    fn add(&mut self, label: impl Into<String>, value: impl Into<String>) {
+        self.rows.push((label.into(), value.into()));
+    }
+
+    /// Writes `build/footprint.md`, prints it, and appends it to the GitHub
+    /// Actions job summary when there is one.
+    fn write(&mut self) {
+        let (_, keel_lines) = crate::lint::count(&root().join("kernel").join("keel"));
+        self.add(
+            "`keel` size (non-blank lines; ceiling 10,000)",
+            keel_lines.to_string(),
+        );
+        let mut text = format!(
+            "### VROS footprint ({}, {})\n\n| Measure | Value |\n|---|---|\n",
+            std::env::consts::OS,
+            accel_label()
+        );
+        for (label, value) in &self.rows {
+            text.push_str(&format!("| {label} | {value} |\n"));
+        }
+        let _ = std::fs::write(root().join("build").join("footprint.md"), &text);
+        println!("{text}");
+        if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+            let _ = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path)
+                .and_then(|mut f| f.write_all(text.as_bytes()));
+        }
     }
 }
 
@@ -296,7 +386,7 @@ fn exit_checks(session: &Session, checks: &mut Vec<Check>) {
         ok: code == Some(QEMU_SUCCESS),
         detail: code.map_or("did not exit".into(), |c| format!("exit status {c}")),
     });
-    let limit = timeout().as_secs_f64();
+    let limit = session.limit;
     checks.push(Check {
         name: "within the timeout",
         ok: session.failure.is_none() && session.elapsed <= limit + 10.0,
@@ -309,8 +399,8 @@ fn exit_checks(session: &Session, checks: &mut Vec<Check>) {
 
 /// The kernel (and later user) test suite: every `test:` line must say `ok`
 /// and the summary must report no failures.
-fn suite(image: &build::Image, smp: u32) -> Result<bool> {
-    let session = boot(&image.path, smp, false)?;
+fn suite(image: &build::Image, smp: u32, footprint: &mut Footprint) -> Result<bool> {
+    let session = boot(&image.path, smp, false, Duration::ZERO)?;
     let mut checks = Vec::new();
     let tests: Vec<&str> = session
         .lines
@@ -354,6 +444,35 @@ fn suite(image: &build::Image, smp: u32) -> Result<bool> {
         ok: online == Some(smp),
         detail: online.map_or("no smp line".into(), |n| format!("{n} of {smp} online")),
     });
+    // ARCHITECTURE.md §12: target 2 µs, hard ceiling 5 µs; timing limits are
+    // enforced only with hardware acceleration.
+    let ipc = measure(&session, "user::ipc_round_trip_ns");
+    let enforce = qemu::accelerated();
+    checks.push(Check {
+        name: "IPC round trip within the 5 us ceiling (target 2 us)",
+        ok: ipc.is_some_and(|ns| !enforce || ns <= IPC_CEILING_NS),
+        detail: ipc.map_or("not measured".into(), |ns| {
+            format!(
+                "{ns} ns; target {}; {}",
+                if ns <= IPC_TARGET_NS {
+                    "met"
+                } else {
+                    "not met"
+                },
+                if enforce {
+                    "ceiling enforced"
+                } else {
+                    "reported only under TCG"
+                }
+            )
+        }),
+    });
+    if let Some(text) = measure_text(&session, "user::ipc_round_trip_ns") {
+        footprint.add(
+            format!("IPC round trip, {smp} vCPU(s), ns (target 2,000)"),
+            text,
+        );
+    }
     exit_checks(&session, &mut checks);
     let passed = checks.iter().all(|c| c.ok);
     let mut report = session_report(
@@ -367,12 +486,62 @@ fn suite(image: &build::Image, smp: u32) -> Result<bool> {
     );
     report.push('\n');
     print_report(&format!("suite-smp{smp}-report.txt"), &report, passed);
-    // Measured values go to the console too: CI logs are the only place
-    // they can be read from outside the runner.
-    for (_, l) in &session.lines {
-        if let Some(m) = l.split("measure: ").nth(1) {
-            println!("  measure ({smp} CPU): {m}");
+    print_measures(&session, smp);
+    Ok(passed)
+}
+
+/// ROADMAP.md M2: with only `init` running, asleep, whole-system wake-ups at
+/// most 5/s over 60 s (enforced with hardware acceleration).
+fn idle(image: &build::Image, smp: u32, footprint: &mut Footprint) -> Result<bool> {
+    let session = boot(&image.path, smp, false, Duration::from_secs(75))?;
+    let mut checks = Vec::new();
+    let rate = measure(&session, "idle::wakeups_per_s");
+    let enforce = qemu::accelerated();
+    checks.push(Check {
+        name: "idle wake-ups at most 5/s over 60 s",
+        ok: rate.is_some_and(|r| !enforce || r <= IDLE_WAKEUPS_PER_S),
+        detail: rate.map_or("not measured".into(), |r| {
+            format!(
+                "{r:.2}/s ({})",
+                if enforce {
+                    "limit 5/s"
+                } else {
+                    "reported only under TCG"
+                }
+            )
+        }),
+    });
+    exit_checks(&session, &mut checks);
+    let passed = checks.iter().all(|c| c.ok);
+    let report = session_report(
+        &format!(
+            "VROS idle measurement, {smp} CPU(s) ({})\nimage sha256 {}",
+            accel_label(),
+            image.sha256
+        ),
+        &session,
+        &checks,
+    );
+    print_report(&format!("idle-smp{smp}-report.txt"), &report, passed);
+    print_measures(&session, smp);
+    for (name, label) in [
+        ("idle::wakeups_per_s", "Idle wake-ups per s"),
+        ("idle::cpu_use_pct", "Idle CPU use, %"),
+        ("footprint::memory_used_kib", "RAM in use after boot, KiB"),
+    ] {
+        if let Some(text) = measure_text(&session, name) {
+            footprint.add(format!("{label}, {smp} vCPU(s)"), text);
         }
+    }
+    let timeline = session
+        .lines
+        .iter()
+        .find_map(|(_, l)| l.split("boot timeline: ").nth(1).map(str::to_string));
+    if let Some(t) = timeline {
+        footprint.add(
+            format!("Boot timeline, {smp} vCPU(s) (kernel part includes the 10 ms timer check)"),
+            t,
+        );
     }
     Ok(passed)
 }
@@ -381,7 +550,7 @@ fn suite(image: &build::Image, smp: u32) -> Result<bool> {
 fn m1(bless: bool) -> Result<bool> {
     let image = build::image(build::Kind::Test, None)?;
     println!("test image: {}", image.summary());
-    let session = boot(&image.path, 1, true)?;
+    let session = boot(&image.path, 1, true, Duration::ZERO)?;
     let Session { lines, screen, .. } = &session;
     let text: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
     let find = |needle: &str| text.iter().position(|l| l.contains(needle));

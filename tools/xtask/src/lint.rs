@@ -22,7 +22,7 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 }
 
 /// (lines containing `unsafe` outside comments, total non-blank lines)
-fn count(crate_dir: &Path) -> (usize, usize) {
+pub fn count(crate_dir: &Path) -> (usize, usize) {
     let mut files = Vec::new();
     rust_files(&crate_dir.join("src"), &mut files);
     let (mut unsafe_lines, mut total) = (0, 0);

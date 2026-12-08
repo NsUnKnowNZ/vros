@@ -20,6 +20,9 @@ pub const MAX_REGIONS: usize = 512;
 pub const FLAG_TEST_EXIT: u32 = 1 << 0;
 /// `BootInfo::flags`: run the kernel test suite before starting `init`.
 pub const FLAG_KERNEL_TESTS: u32 = 1 << 1;
+/// `BootInfo::flags`: ask `init` to measure the idle system (test images
+/// only; passed on as `vros_abi::init_arg::IDLE_CHECK`).
+pub const FLAG_IDLE_CHECK: u32 = 1 << 2;
 
 /// Kinds of physical memory region.
 pub mod region {

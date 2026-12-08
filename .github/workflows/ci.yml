@@ -1,5 +1,6 @@
 # Runs the current milestone's exit test on Linux (with KVM) and Windows, the
 # lint gate, the reproducibility check, and compares the image built on each OS.
+# `cargo xtask test` also appends a footprint table to each job's summary.
 name: CI
 
 on:
@@ -42,6 +43,8 @@ jobs:
           path: |
             build/test-report.txt
             build/suite-smp*-report.txt
+            build/idle-smp*-report.txt
+            build/footprint.md
             build/screen.png
             build/process-table.actual.png
             build/vros-test.img.sha256
@@ -84,6 +87,8 @@ jobs:
           path: |
             build/test-report.txt
             build/suite-smp*-report.txt
+            build/idle-smp*-report.txt
+            build/footprint.md
             build/screen.png
             build/process-table.actual.png
             build/vros-test.img.sha256
