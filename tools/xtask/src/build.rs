@@ -223,7 +223,15 @@ pub fn image(test: bool, target_dir: Option<&Path>) -> Result<Image> {
     let disk = image::disk(&files)?;
 
     let out_dir = root().join("build");
-    std::fs::create_dir_all(&out_dir).map_err(|e| format!("cannot create build/: {e}"))?;
+    // The individual files too, so CI can compare them across build machines.
+    let pieces_dir = out_dir.join("pieces");
+    std::fs::create_dir_all(&pieces_dir)
+        .map_err(|e| format!("cannot create build/pieces/: {e}"))?;
+    for (name, bytes) in &files[..3] {
+        let file = pieces_dir.join(name.rsplit('/').next().unwrap_or(name));
+        std::fs::write(&file, bytes)
+            .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    }
     let name = if test { "vros-test.img" } else { "vros.img" };
     let path = out_dir.join(name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

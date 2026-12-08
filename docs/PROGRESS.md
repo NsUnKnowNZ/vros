@@ -21,7 +21,7 @@ and Linux are recorded below once the first CI run completes.
 | 5. QEMU exits through `isa-debug-exit` with the success status (33) | PASS |
 | Within 30 s | PASS: 3.6–5.5 s for the whole QEMU run |
 | Two clean builds produce a bit-identical image (`cargo xtask repro`, different target directories) | PASS: `10345ed5…b1ba` both times |
-| Same image from the Windows and Linux CI jobs | FAIL in CI runs 1–2 (all three boot files differed); fix pending CI confirmation |
+| Same image from the Windows and Linux CI jobs | FAIL: bootloader and kernel identical since run 4; `init` still differs (being traced) |
 
 ### CI history
 
@@ -47,6 +47,12 @@ and Linux are recorded below once the first CI run completes.
   on `qemu-system-x86_64 --version` for 14 minutes, which explains runs 1
   and 2 (QEMU never started the machine). Run cancelled; the Windows job now
   installs QEMU from MSYS2 (UCRT64) with a time-limited start-up check.
+- **Run 4** (commit `4eeca68`): **Windows passed every M1 check** (QEMU
+  11.1.3 from MSYS2, TCG: 1.001 s clock interval, 90 ticks in 1010 ms,
+  golden image exact, exit 33, 4.1 s). Linux passed again. Bootloader and
+  kernel are now byte-identical across Windows and Linux; `init` still
+  differs (`76dc80c4…` on Windows, `3ae8f29e…` on Linux), so the same-image
+  job failed. CI now uploads the three files and prints where they differ.
 
 What runs, concretely:
 

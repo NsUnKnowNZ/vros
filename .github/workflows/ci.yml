@@ -44,6 +44,7 @@ jobs:
             build/screen.png
             build/process-table.actual.png
             build/vros-test.img.sha256
+            build/pieces/
 
   windows:
     runs-on: windows-2025
@@ -84,6 +85,7 @@ jobs:
             build/screen.png
             build/process-table.actual.png
             build/vros-test.img.sha256
+            build/pieces/
 
   same-image:
     needs: [linux, windows]
@@ -93,6 +95,17 @@ jobs:
       - name: Windows and Linux built the same image
         run: |
           cat linux-results/vros-test.img.sha256 windows-results/vros-test.img.sha256
+          status=0
+          for f in BOOTX64.EFI KERNEL INIT; do
+            l=linux-results/pieces/$f; w=windows-results/pieces/$f
+            if cmp -s "$l" "$w"; then echo "$f: identical"; continue; fi
+            status=1
+            echo "::group::$f differs ($(cmp -l "$l" "$w" | wc -l) bytes; sizes $(stat -c%s "$l") / $(stat -c%s "$w"))"
+            diff <(readelf -SlW "$l" 2>&1) <(readelf -SlW "$w" 2>&1) | head -60 || true
+            diff <(objdump -d --no-show-raw-insn "$l" 2>&1 | sed 1,2d) <(objdump -d --no-show-raw-insn "$w" 2>&1 | sed 1,2d) | head -120 || true
+            diff <(strings -n 6 "$l") <(strings -n 6 "$w") | head -40 || true
+            echo "::endgroup::"
+          done
           a=$(cut -d' ' -f1 linux-results/vros-test.img.sha256)
           b=$(cut -d' ' -f1 windows-results/vros-test.img.sha256)
-          test "$a" = "$b"
+          test "$a" = "$b" && test $status = 0
