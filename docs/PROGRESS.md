@@ -226,6 +226,53 @@ suite gained `devices::pci_config_access`, `bars_and_ports`,
 `keel` unsafe lines: 146 of 150. The normal image (`cargo xtask run`) now
 boots `init` → `supervisor` → `fs`, `devmgr` and the three drivers.
 
+### Milestone 5: display and compositor
+
+Exit criterion run by `cargo xtask test --m5` (three boots: the shell alone
+at scale 1.0 and 1.5, then `build/vros-m5.img` with `tools/m5/manifest.toml`)
+on CI with KVM (run 48177391723, commit `8d714fa`, AMD EPYC 7763), 4 vCPUs,
+1920×1080, branch `m5-display`:
+
+| Exit criterion (ROADMAP.md M5, docs/plans/M5.md step 10) | Result |
+|---|---|
+| The shell's golden screenshots match at scale 1.0 and 1.5 | PASS: `tests/golden/shell-1.0.png` and `shell-1.5.png`, exact match (shell ready 8 ms after start) |
+| 60 s animation (`m5check`: three surfaces, one moved by the clock): p99 compositor frame time ≤ 4 ms, 0 missed presents (enforced on KVM) | PASS: 3600 frames, 0 missed; frame time p50 379 µs, p99 507 µs, max 4.5 ms; 26,775 px damaged per frame |
+| No image crate's dependency tree contains `platform-host`, `winit`, `softbuffer` (or another host-only crate) | PASS (`cargo xtask lint`, `cargo tree --target all`) |
+
+The same run also checks: `display` drives the virtio-gpu function at
+1920×1080 inside its CPU reservation (4 ms per 16.67 ms, granted by the
+manifest); five sample pixels of the static scene (background, opaque
+surface, 50% white over the background and over the opaque surface, a
+surface at 75% opacity) equal what `vros-ui`'s blending gives on the host;
+a commit into the second buffer is shown and signalled (15 ms, the next
+vblank included). Under TCG locally (QEMU 8.2, 4 vCPUs) the same checks
+pass with 3600 frames, 0-1 missed and p99 3.5-4.3 ms (reported only).
+`cargo xtask shell-host` shows the same shell in a window (checked under
+Xvfb); its test composes the frame headless and finds it equal to both
+golden screenshots, so the window and VROS draw the same pixels.
+
+Reserved class (suite, KVM): a reserved thread next to four Fair spinners
+wakes at worst 28 µs late on 1 vCPU and 694 µs on 4 (Fair, same load: 3.0
+and 1.7 ms); an overrunning reserved thread is held to its budget plus its
+Fair share (60% against the Fair spinner's 39%). Under TCG on the Windows
+CI host the wake-up was up to 70 ms late and the Fair share 29%; the
+guest's own bounds there are now "wakes at all" and "at least 20%", and the
+1 ms bound is the harness's, with KVM only.
+
+Steps of `docs/plans/M5.md`: `virtio-vga` in the harness (the M1-M4
+goldens still match); the Reserved class (`SchedControl`, `Reservation`,
+`reservation_create`, `thread_reserve`); `vros-tokens` with the §9.4
+checks (`cargo xtask theme-check`); IBM Plex fonts with `vros-text`
+(`rustybuzz`, `swash`); `vros-ui` (canvas, composition, `Platform`);
+`display` (virtio-gpu 2D, compositor, 60 Hz virtual vblank, frame-time
+record); `shell` on `platform-vros`; `platform-host` and `shell-host`. The
+normal image (`cargo xtask run`) now boots to the rail and the Command
+surface. `keel` unsafe lines: 146 of 150 (M5 added none).
+
+Seen once locally under TCG and not again (also not on CI): the M4 run's
+first block request got no completion within 10 s; the M4 checks passed
+on the next run.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
@@ -333,5 +380,10 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
 - **Idle and footprint measurements** use a test image whose `init` sleeps;
   the "desktop idle" condition of ARCHITECTURE.md §12 needs the desktop
   (Phase 2).
+- **Display** (M5): virtio-gpu 2D only, one output, no cursor, no
+  wallpaper; surfaces' memory is charged to `display`'s account, not the
+  client's; the shell has no input yet (keyboard focus and the Command
+  surface's search come with the input service); output changes (size,
+  scale) need a restart.
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).
