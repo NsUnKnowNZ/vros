@@ -4,6 +4,7 @@
 //! resolution = 1280x800   # framebuffer mode; default keeps the firmware's mode
 //! test_exit = true        # test images only: exit QEMU when init exits
 //! kernel_tests = true     # test images only: run the kernel test suite first
+//! idle_check = true       # test images only: init measures the idle system
 //! ```
 
 /// Parsed boot configuration.
@@ -15,6 +16,8 @@ pub struct Config {
     pub test_exit: bool,
     /// Run the kernel test suite before `init`.
     pub kernel_tests: bool,
+    /// Ask `init` to measure wake-ups of the idle system.
+    pub idle_check: bool,
 }
 
 impl Config {
@@ -34,6 +37,7 @@ impl Config {
                 }
                 ("test_exit", v) => cfg.test_exit = v == "true",
                 ("kernel_tests", v) => cfg.kernel_tests = v == "true",
+                ("idle_check", v) => cfg.idle_check = v == "true",
                 _ => {}
             }
         }

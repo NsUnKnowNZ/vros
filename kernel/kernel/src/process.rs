@@ -467,7 +467,13 @@ pub fn load_init(
         cause: cause::BOOT,
         reason: b"first user process",
     };
-    create(b"init", image, file.len() as u64, account, &origin, 0).map_err(|e| match e {
+    // Test images may ask init to measure the idle system.
+    let arg = if info.flags & vros_bootinfo::FLAG_IDLE_CHECK != 0 {
+        vros_abi::init_arg::IDLE_CHECK
+    } else {
+        0
+    };
+    create(b"init", image, file.len() as u64, account, &origin, arg).map_err(|e| match e {
         Error::InvalidArgument => {
             "init is not a valid ELF executable (or a segment overlaps, is W+X or out of range)"
         }
