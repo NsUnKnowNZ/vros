@@ -1,7 +1,10 @@
 //! Wrappers for the Milestone 2 system calls (ARCHITECTURE.md §6.2). Handles
 //! are plain `u32` values; deadlines are `clock_ns` values, 0 for none.
 
-use super::{Error, WaitResult, call, nr, topic};
+use super::{
+    AccountLimits, AccountStats, Denial, Error, ProcessRecord, ProvenanceRecord, SpawnArgs,
+    SystemStats, WaitResult, call, nr, topic,
+};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -308,4 +311,124 @@ impl Mapping {
 /// Removes a mapping by address (see [`Mapping::into_raw`]).
 pub fn vm_unmap(addr: usize, len: usize) -> Result<(), Error> {
     call(nr::VM_UNMAP, [addr, len, 0, 0, 0]).map(|_| ())
+}
+
+/// Reads one fixed-size record of `topic`.
+fn inspect_one<const N: usize>(handle: Handle, which: u32) -> Result<[u8; N], Error> {
+    let mut b = [0u8; N];
+    let len = object_inspect(handle, which, &mut b)?;
+    if len != N {
+        return Err(Error::InvalidArgument);
+    }
+    Ok(b)
+}
+
+/// An account's statistics and limits.
+pub fn account_stats(account: Handle) -> Result<AccountStats, Error> {
+    inspect_one(account, topic::ACCOUNT_STATS).map(|b| AccountStats::decode(&b))
+}
+
+/// Whole-system counters (needs `INSPECT` on the root account).
+pub fn system_stats(root: Handle) -> Result<SystemStats, Error> {
+    inspect_one(root, topic::SYSTEM).map(|b| SystemStats::decode(&b))
+}
+
+/// A process's provenance record.
+pub fn provenance(process: Handle) -> Result<ProvenanceRecord, Error> {
+    inspect_one(process, topic::PROVENANCE).map(|b| ProvenanceRecord::decode(&b))
+}
+
+/// A process's row of the process table (state, exit code, account).
+pub fn process_record(process: Handle) -> Result<ProcessRecord, Error> {
+    inspect_one(process, topic::PROCESS).map(|b| ProcessRecord::decode(&b))
+}
+
+/// Fills `out` with the processes in an account's subtree; returns how many
+/// there are (which may be more than fit).
+pub fn account_processes(account: Handle, out: &mut [ProcessRecord]) -> Result<usize, Error> {
+    const MAX: usize = 32;
+    let mut buf = [0u8; MAX * ProcessRecord::SIZE];
+    let len = object_inspect(account, topic::PROCESSES, &mut buf)?;
+    let total = len / ProcessRecord::SIZE;
+    for (record, bytes) in out
+        .iter_mut()
+        .zip(buf.as_chunks::<{ ProcessRecord::SIZE }>().0)
+        .take(total.min(MAX))
+    {
+        *record = ProcessRecord::decode(bytes);
+    }
+    Ok(total)
+}
+
+/// Starts a process; returns a handle to it with every right.
+pub fn process_spawn(args: &SpawnArgs) -> Result<Handle, Error> {
+    let mut b = [0u8; SpawnArgs::SIZE];
+    args.encode(&mut b);
+    call(nr::PROCESS_SPAWN, [b.as_ptr() as usize, b.len(), 0, 0, 0]).map(h)
+}
+
+/// Ends every thread of a process (needs `MANAGE`).
+pub fn process_kill(process: Handle, code: i64) -> Result<(), Error> {
+    call(nr::PROCESS_KILL, [process as usize, code as usize, 0, 0, 0]).map(|_| ())
+}
+
+/// Creates an account below `parent` (needs `MANAGE` on it).
+pub fn account_create(parent: Handle, name: &str) -> Result<Handle, Error> {
+    call(
+        nr::ACCOUNT_CREATE,
+        [parent as usize, name.as_ptr() as usize, name.len(), 0, 0],
+    )
+    .map(h)
+}
+
+/// Replaces an account's limits (needs `MANAGE`).
+pub fn account_set_limits(account: Handle, limits: &AccountLimits) -> Result<(), Error> {
+    let mut b = [0u8; AccountLimits::SIZE];
+    limits.encode(&mut b);
+    call(
+        nr::ACCOUNT_SET_LIMITS,
+        [account as usize, b.as_ptr() as usize, b.len(), 0, 0],
+    )
+    .map(|_| ())
+}
+
+/// Moves a process into an account (needs `MANAGE` on both).
+pub fn account_move(account: Handle, process: Handle) -> Result<(), Error> {
+    call(
+        nr::ACCOUNT_MOVE,
+        [account as usize, process as usize, 0, 0, 0],
+    )
+    .map(|_| ())
+}
+
+/// A process's recent denials (the kernel keeps the last 64).
+#[derive(Clone, Copy, Debug)]
+pub struct Denials {
+    items: [Denial; 64],
+    len: usize,
+}
+
+impl Denials {
+    /// The denials, oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = &Denial> {
+        self.items[..self.len].iter()
+    }
+}
+
+/// Reads a process's recent-denials ring (needs `INSPECT`).
+pub fn denials(process: Handle) -> Result<Denials, Error> {
+    let mut buf = [0u8; 64 * Denial::SIZE];
+    let len = object_inspect(process, topic::DENIALS, &mut buf)?;
+    let mut d = Denials {
+        items: [Denial::default(); 64],
+        len: (len / Denial::SIZE).min(64),
+    };
+    for (slot, bytes) in d
+        .items
+        .iter_mut()
+        .zip(buf.as_chunks::<{ Denial::SIZE }>().0)
+    {
+        *slot = Denial::decode(bytes);
+    }
+    Ok(d)
 }

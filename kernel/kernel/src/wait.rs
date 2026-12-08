@@ -36,6 +36,8 @@ pub struct Signals {
 pub enum WaitError {
     /// The deadline passed.
     TimedOut,
+    /// The waiting thread's process is being killed.
+    Stopped,
 }
 
 impl Signals {
@@ -96,6 +98,9 @@ impl Signals {
     /// `deadline` passes. Returns the bits seen.
     pub fn wait(&self, mask: u32, deadline: Option<u64>) -> Result<u32, WaitError> {
         loop {
+            if sched::stop_requested(&sched::current()) {
+                return Err(WaitError::Stopped);
+            }
             {
                 let mut waiters = self.waiters.lock();
                 let bits = self.get();
@@ -162,5 +167,13 @@ impl Signals {
 impl Default for Signals {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The system call error for a failed wait. A stopped thread never sees it:
+/// it ends on its way back to user mode.
+pub fn to_error(e: WaitError) -> vros_abi::Error {
+    match e {
+        WaitError::TimedOut | WaitError::Stopped => vros_abi::Error::TimedOut,
     }
 }

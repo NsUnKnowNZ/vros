@@ -30,9 +30,10 @@ history.
 
 Steps of `docs/plans/M2.md` verified so far, by `cargo xtask test` locally
 (Linux, QEMU 8.2, TCG). The suite image runs the kernel tests, then the user
-test program `suite` in place of `init`, once with 1 and once with 4 vCPUs
-M1's checks keep passing on the
-normal test image.
+test program `suite` in place of `init`, once with 1 and once with 4 vCPUs.
+M1's checks keep passing on the normal test image. CI runs the same on
+Linux (KVM) and Windows (TCG) and prints every `measure:` line in the job
+log.
 
 | Step | Evidence |
 |---|---|
@@ -42,10 +43,14 @@ normal test image.
 | 4. Threads and scheduler on one CPU (context switch, Fair class, tickless one-shot timer, idle `HLT`, events, wait sets, timers) | kernel `sched::*`, `wait::*`, `waitset::*` (5); user `threads::create_start_exit`, `time::timer_fires_on_time`, `wait::waitset_reports_ready`, `sched::fair_share_between_equal_threads`: two spinning threads on one CPU for 300 ms got 148 and 154 ms of CPU (ratio 1.04) |
 | 5. SMP (MADT via the safe `vros-acpi` reader, INIT-SIPI-SIPI trampoline in `keel`, per-CPU queues, wake placement on the least loaded CPU, idle CPUs steal queued threads, wake IPIs) | `kernel: smp: 4 of 4 CPUs online` on the 4-vCPU run (checked by `cargo xtask test`); kernel `smp::threads_run_in_parallel`: one kernel thread per CPU spins until all have arrived, which only succeeds if they run at once. All other tests pass on 1 and 4 vCPUs, three runs in a row |
 | 6. Memory objects and mappings (commit charged to the account at create/grow, demand-zero pages through the user page-fault hook, `vm_map` / `vm_unmap` / `vm_protect` on whole mappings, rights cap mapping permissions, W^X, TLB shootdown with IPI `0xF1` and deferred freeing) | user `memory::over_commit_refused` (60 GiB object refused with `OutOfMemory`, recorded as a denial), `memory::rights_limit_mappings`, `memory::mapped_writes_reach_object`, `memory::unmapped_access_ends_thread`: a thread on CPU 3 keeps reading a mapping that the main thread unmaps; its next read faults and the kernel ends only that thread (`page fault at rip … (address 0x100000000000, error 0x4); thread ended`). Passes on 1 and 4 vCPUs locally (TCG) |
+| 7. Accounts and processes (account tree with subtree-wide limits on CPU weight, CPU quota, affinity, commit, handles, threads and processes; `account_create` / `account_set_limits` / `account_move`; `process_spawn` from an executable memory object with a provenance record; `process_kill`; `object_inspect` topics `ACCOUNT_STATS`, `PROCESSES`, `PROCESS`, `PROVENANCE`, `SYSTEM`) | user `accounts::*` (6) and `process::*` (3), each on 1 and 4 vCPUs (TCG, local): a child spawned from the suite's own image records parent, account, cause `SPAWNED`, the spawner's reason and the same BLAKE3 image id as the suite; spawning needs `EXECUTE` on the image and `MANAGE` on the account; `process_kill` ends a process with three spinning threads and one sleeping thread in 1–5 ms and its account's counts return to zero; thread and process limits refuse the call that would pass them (`LimitReached`, in the denials ring); a moved process's counts and CPU time follow it. **Exit criteria:** `accounts::cpu_quota_20pct`: an account limited to 20 ms per 100 ms, running two spinning threads, used **19.9%** of a CPU over 10.0 s (on 1 and on 4 vCPUs); `accounts::commit_limit_64mib`: a child committing 1 MiB at a time is refused with `OutOfMemory` exactly at the allocation that would cross 64 MiB (at 63.24 MiB committed, the rest being its code and stack), the refusal charges nothing, a 4 KiB allocation that still fits succeeds, the account is back to 0 bytes once the child exits, and the suite can still allocate. `caps::every_denial_recorded` now runs last: all 16 calls refused on purpose are in the ring |
 
 Measured under TCG (not the KVM targets of the exit criterion): kernel
 event round trip 34–49 µs; 5 ms sleep worst case 6.5–7.2 ms; user timer
 lateness 0.6–2.6 ms over 5 ms deadlines; boot-time 10 ms sleep 12.8–13.8 ms.
+On CI with KVM (commit `305437d`): kernel event round trip 32 µs (1 vCPU)
+and 52 µs (4 vCPUs), 5 ms sleep worst case 6.1 ms, user timer lateness
+0.1 ms, fair share 150/150 ms, longest console write 0.73 ms.
 
 Changed along the way: M1 exit criterion 3 counted 100 Hz periodic ticks;
 the timer is one-shot now, so that check measures a 10 ms sleep instead
@@ -57,8 +62,17 @@ timer was re-armed for a deadline already past whenever the running thread's
 slice had ended but the switch was still pending, which raised an endless
 storm of timer interrupts and hung the 4-vCPU run; the timer is now armed
 for the slice end only while no switch is pending. The fair-share test also
-fails on both CI hosts (1.49 and 1.63 CPU ratio between the two spinners)
-while it passes locally (1.03); still being investigated.
+failed on both CI hosts (CPU ratio 1.4–1.6 between two equal spinners)
+while it passed locally. Traces showed the main thread starved for 85 ms
+after starting a spinner: a thread being queued was placed relative to the
+running thread's virtual runtime as of its last charge, which was 80 ms
+stale because the console had just scrolled with interrupts masked
+(copying the whole screen through the write-through framebuffer took about
+80 ms per line on KVM). Placement now counts the running thread's time up
+to now, the framebuffer is mapped write-combining, drawing goes to a copy
+in RAM that scrolling reads from, and the console scrolls by half a screen.
+The longest console write on KVM went from about 80 ms to 0.73 ms, and the
+fair-share test passes on both hosts (ratio 1.00 on KVM).
 
 ### CI history
 
@@ -151,6 +165,11 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   `vm_protect` on part of a mapping are refused); splitting comes when a
   user needs it.
 - **ACPI**: only the MADT is read (to find CPUs).
-- `process_list` is a temporary system call, replaced by `object_inspect` in M2.
+- **Exited processes** stay in the process table (with their address space
+  and handles released); reaping comes with the supervisor (M4).
+- **`account_move`** moves a process's threads, handle and process counts;
+  memory objects stay charged to the account that created them.
+- **A fault** in a thread ends that thread only (there is no user-level
+  exception handling yet); the process ends when its last thread does.
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).

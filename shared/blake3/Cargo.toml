@@ -1,0 +1,10 @@
+[package]
+name = "vros-blake3"
+description = "BLAKE3 hashing in safe Rust (port of the BLAKE3 reference implementation), for image ids in provenance records."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

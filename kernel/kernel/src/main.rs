@@ -84,7 +84,7 @@ fn main(boot_info: u64) -> ! {
     let reserve = (free / 16).max(16 << 20);
     root.set_limits(account::Limits {
         memory_commit: free.saturating_sub(reserve).max(1),
-        ..account::Limits::NONE
+        ..account::NO_LIMITS
     });
     interrupts::set_user_fault_hook(process::on_user_fault);
     if sched::init_cpu("kmain", root.clone()).is_err() {
@@ -112,7 +112,7 @@ fn main(boot_info: u64) -> ! {
     }
 
     syscalls::install();
-    let (init, thread) = match process::load_init(info, root) {
+    let (init, thread) = match process::load_init(info, &root) {
         Ok(loaded) => loaded,
         Err(e) => fail(format_args!("kernel: FATAL: cannot start init: {e}")),
     };

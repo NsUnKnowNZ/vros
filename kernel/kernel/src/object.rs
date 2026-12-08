@@ -63,7 +63,6 @@ pub enum Object {
     /// A thread.
     Thread(Arc<Thread>),
     /// An account.
-    #[expect(dead_code, reason = "account syscalls arrive in M2 step 7")]
     Account(Arc<Account>),
     /// An event.
     Event(Arc<Event>),

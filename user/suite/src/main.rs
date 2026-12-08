@@ -15,6 +15,8 @@ use vros_rt::{
 
 vros_rt::entry!(main);
 
+mod procs;
+
 type Outcome = Result<(), &'static str>;
 
 /// Denials the capability tests provoked on purpose, in order.
@@ -58,13 +60,32 @@ const TESTS: &[Test] = &[
     ("caps::closed_handle_refused", closed_handle),
     ("memory::over_commit_refused", over_commit),
     ("memory::rights_limit_mappings", mapping_rights),
-    ("caps::every_denial_recorded", denials_recorded),
     ("memory::mapped_writes_reach_object", mapped_writes),
     ("memory::unmapped_access_ends_thread", unmapped_access),
     ("threads::create_start_exit", threads_run),
     ("time::timer_fires_on_time", timer_on_time),
     ("wait::waitset_reports_ready", waitset_ready),
     ("sched::fair_share_between_equal_threads", fair_share),
+    ("accounts::create_and_limit", procs::accounts_and_limits),
+    (
+        "process::spawn_records_provenance",
+        procs::spawn_records_provenance,
+    ),
+    ("process::spawn_needs_rights", procs::spawn_needs_rights),
+    (
+        "process::kill_ends_every_thread",
+        procs::kill_ends_every_thread,
+    ),
+    ("accounts::thread_limit", procs::thread_limit),
+    ("accounts::process_limit", procs::process_limit),
+    (
+        "accounts::move_between_accounts",
+        procs::move_between_accounts,
+    ),
+    ("accounts::commit_limit_64mib", procs::commit_limit),
+    ("accounts::cpu_quota_20pct", procs::cpu_quota),
+    // Last: every call refused above must be in the denials ring.
+    ("caps::every_denial_recorded", denials_recorded),
 ];
 
 static STACKS: [ThreadStack<16384>; 8] = [const { ThreadStack::new() }; 8];
@@ -498,6 +519,10 @@ fn fair_share(_: &mut Ctx) -> Outcome {
 }
 
 fn main() -> i32 {
+    let arg = vros_rt::startup_arg();
+    if arg != 0 {
+        return procs::child_main(arg);
+    }
     let mut cx = Ctx {
         expected: [(0, 0, Error::UnknownCall); 32],
         count: 0,

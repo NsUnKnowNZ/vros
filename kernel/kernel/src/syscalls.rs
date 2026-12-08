@@ -5,6 +5,7 @@
 //! process's recent-denials ring (ARCHITECTURE.md §6.2: "every denied call
 //! is recorded"). Calls refused because a limit was hit are recorded too.
 
+use crate::account::{self, Account};
 use crate::kprintln;
 use crate::log::{self, Source};
 use crate::memory::MemoryObject;
@@ -14,15 +15,16 @@ use crate::sched::{self, Thread};
 use crate::waitset::WaitSet;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use vros_abi::{Denial, Error, ProcessRecord, WaitResult, nr, perm, rights, signal, topic};
+use vros_abi::{
+    AccountLimits, AccountStats, Denial, Error, ProcessRecord, ProvenanceRecord, REASON_MAX,
+    SPAWN_HANDLES_MAX, SpawnArgs, SystemStats, WaitResult, cause, nr, perm, rights, signal, topic,
+};
 use vros_keel::syscall::Call;
 use vros_keel::user::Perms;
 use vros_keel::{clock, cpu, qemu, serial};
 
 /// Longest text accepted by one `log_write`.
 const MAX_LOG_WRITE: usize = 4096;
-/// Most records returned by one `process_list`.
-const MAX_RECORDS: usize = 64;
 /// Most entries returned by one `waitset_wait`.
 const MAX_WAIT_RESULTS: usize = 64;
 /// Most bytes returned by one `object_inspect`.
@@ -112,6 +114,8 @@ macro_rules! typed_get {
 }
 
 typed_get! {
+    process => Process(Process),
+    account => Account(Account),
     memory => Memory(MemoryObject),
     thread => Thread(Thread),
     event => Event(Event),
@@ -142,8 +146,12 @@ fn dispatch(call: Call) -> Result<usize, Error> {
     let result = match call.nr as usize {
         nr::LOG_WRITE => log_write(&cx, a0, a1),
         nr::CLOCK_GET => Ok(clock::now_ns() as usize),
-        nr::PROCESS_LIST => process_list(&cx, a0, a1),
         nr::PROCESS_EXIT => process_exit(cx, a0 as i64),
+        nr::PROCESS_SPAWN => process_spawn(&cx, a0, a1),
+        nr::PROCESS_KILL => {
+            cx.process(a0, rights::MANAGE)?.kill(a1 as i64);
+            Ok(0)
+        }
         nr::HANDLE_CLOSE => handle_close(&cx, a0),
         nr::HANDLE_DUPLICATE => handle_duplicate(&cx, a0, a1),
         nr::HANDLE_INFO => cx
@@ -178,6 +186,12 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::VM_MAP => vm_map(&cx, a0, a1, a2, a3),
         nr::VM_UNMAP => vm_unmap(&cx, a0, a1),
         nr::VM_PROTECT => vm_protect(&cx, a0, a1, a2),
+        nr::ACCOUNT_CREATE => account_create(&cx, a0, a1, a2),
+        nr::ACCOUNT_SET_LIMITS => account_set_limits(&cx, a0, a1, a2),
+        nr::ACCOUNT_MOVE => {
+            let target = cx.account(a0, rights::MANAGE)?;
+            cx.process(a1, rights::MANAGE)?.move_to(&target).map(|()| 0)
+        }
         _ => Err(Error::UnknownCall),
     };
     if let Err(e @ (Error::LimitReached | Error::OutOfMemory)) = result {
@@ -204,36 +218,10 @@ fn log_write(cx: &Cx, ptr: u64, len: u64) -> Result<usize, Error> {
     Ok(len)
 }
 
-fn process_list(cx: &Cx, ptr: u64, capacity: u64) -> Result<usize, Error> {
-    let capacity = usize::try_from(capacity)
-        .map_err(|_| Error::InvalidArgument)?
-        .min(MAX_RECORDS);
-    let records = process::records();
-    let mut bytes = [0u8; MAX_RECORDS * ProcessRecord::SIZE];
-    let count = records.len().min(capacity);
-    for (record, chunk) in records
-        .iter()
-        .take(count)
-        .zip(bytes.as_chunks_mut::<{ ProcessRecord::SIZE }>().0)
-    {
-        record.encode(chunk);
-    }
-    cx.process
-        .vm()
-        .write(ptr, &bytes[..count * ProcessRecord::SIZE])?;
-    Ok(records.len())
-}
-
 fn process_exit(cx: Cx, code: i64) -> ! {
     let p = cx.process.clone();
     drop(cx);
-    p.set_exit_code(code);
-    let ms = clock::now_ns() / 1_000_000;
-    let record = p.record();
-    kprintln!(
-        "kernel: {} exited (code {code}) at {ms} ms",
-        record.name_str()
-    );
+    p.kill(code);
     if p.pid == 1 && qemu::is_test_image() {
         // The harness takes its screenshot, then sends a byte. If the byte never
         // arrives (e.g. a host where QEMU's stdin is not wired up), exit anyway.
@@ -250,6 +238,89 @@ fn process_exit(cx: Cx, code: i64) -> ! {
     }
     drop(p);
     sched::exit_current(code)
+}
+
+/// Copies a fixed-size record from user memory.
+fn read_record<const N: usize>(cx: &Cx, ptr: u64, len: u64) -> Result<[u8; N], Error> {
+    if len != N as u64 {
+        return Err(Error::InvalidArgument);
+    }
+    let mut bytes = [0u8; N];
+    cx.process.vm().read(ptr, &mut bytes)?;
+    Ok(bytes)
+}
+
+fn process_spawn(cx: &Cx, ptr: u64, len: u64) -> Result<usize, Error> {
+    let args = SpawnArgs::decode(&read_record::<{ SpawnArgs::SIZE }>(cx, ptr, len)?);
+    let count = args.handle_count as usize;
+    let reason_len = args.reason_len as usize;
+    if count > SPAWN_HANDLES_MAX || reason_len > REASON_MAX {
+        return Err(Error::InvalidArgument);
+    }
+    let image = cx.memory(u64::from(args.image), rights::READ | rights::EXECUTE)?;
+    let account = cx.account(u64::from(args.account), rights::MANAGE)?;
+    // Check every passed handle before anything is created.
+    let mut passed = Vec::with_capacity(count);
+    for &(value, wanted) in &args.handles[..count] {
+        let h = cx.get(u64::from(value), rights::TRANSFER)?;
+        if wanted & !h.rights != 0 {
+            return Err(cx.deny(value, wanted, Some(&h), Error::AccessDenied));
+        }
+        passed.push((h.object, wanted));
+    }
+    let name_len = args.name.iter().position(|&b| b == 0).unwrap_or(16);
+    let origin = process::Origin {
+        parent: cx.process.pid,
+        cause: cause::SPAWNED,
+        reason: &args.reason[..reason_len],
+    };
+    let (p, t) = process::create(
+        &args.name[..name_len],
+        image,
+        args.image_len,
+        &account,
+        &origin,
+        args.arg,
+    )?;
+    let started = passed
+        .into_iter()
+        .try_for_each(|(object, rights)| p.add_handle(object, rights).map(|_| ()))
+        .and_then(|()| p.start_thread(&t));
+    if let Err(e) = started {
+        p.abandon();
+        return Err(e);
+    }
+    cx.process
+        .add_handle(Object::Process(p), rights::ALL)
+        .map(|h| h as usize)
+}
+
+/// Longest account name.
+const ACCOUNT_NAME_MAX: usize = 32;
+
+fn account_create(cx: &Cx, parent: u64, name: u64, name_len: u64) -> Result<usize, Error> {
+    let parent = cx.account(parent, rights::MANAGE)?;
+    let len = usize::try_from(name_len)
+        .ok()
+        .filter(|&l| l <= ACCOUNT_NAME_MAX)
+        .ok_or(Error::InvalidArgument)?;
+    let mut bytes = [0u8; ACCOUNT_NAME_MAX];
+    cx.process.vm().read(name, &mut bytes[..len])?;
+    let name = core::str::from_utf8(&bytes[..len]).map_err(|_| Error::NotUtf8)?;
+    let account = Account::new_child(Some(parent), name);
+    cx.process
+        .add_handle(Object::Account(account), rights::ALL)
+        .map(|h| h as usize)
+}
+
+fn account_set_limits(cx: &Cx, h: u64, ptr: u64, len: u64) -> Result<usize, Error> {
+    let target = cx.account(h, rights::MANAGE)?;
+    let limits = AccountLimits::decode(&read_record::<{ AccountLimits::SIZE }>(cx, ptr, len)?);
+    if !account::valid(&limits) {
+        return Err(Error::InvalidArgument);
+    }
+    target.set_limits(limits);
+    Ok(0)
 }
 
 fn handle_close(cx: &Cx, h: u64) -> Result<usize, Error> {
@@ -352,7 +423,7 @@ fn thread_exit(cx: Cx, code: i64) -> ! {
 
 fn thread_set_affinity(cx: &Cx, h: u64, mask: u64) -> Result<usize, Error> {
     let t = cx.thread(h, rights::MANAGE)?;
-    let allowed = t.account.affinity() & sched::online_mask();
+    let allowed = t.account().affinity() & sched::online_mask();
     if mask & allowed == 0 {
         return Err(Error::InvalidArgument);
     }
@@ -369,34 +440,81 @@ fn timer_set(cx: &Cx, h: u64, deadline_ns: u64, slack_ns: u64) -> Result<usize, 
     Ok(0)
 }
 
-fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usize, Error> {
-    let handle = cx.lookup(h, rights::INSPECT)?;
-    let which = u32::try_from(which).map_err(|_| Error::InvalidArgument)?;
-    let fits = matches!(
-        (which, &handle.object),
-        (topic::DENIALS, Object::Process(_)) | (topic::THREAD_CPU, Object::Thread(_))
-    );
-    if !fits && matches!(which, topic::DENIALS | topic::THREAD_CPU) {
-        return Err(cx.wrong_type(h, rights::INSPECT, &handle));
+/// Encodes `records` back to back.
+fn encode_all<T, const N: usize>(records: &[T], encode: impl Fn(&T, &mut [u8; N])) -> Vec<u8> {
+    let mut out = alloc::vec![0u8; records.len() * N];
+    for (r, chunk) in records.iter().zip(out.as_chunks_mut::<N>().0) {
+        encode(r, chunk);
     }
-    let handle = cx.require(h, rights::INSPECT, handle)?;
+    out
+}
+
+fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usize, Error> {
+    let handle = cx.get(h, rights::INSPECT)?;
+    let which = u32::try_from(which).map_err(|_| Error::InvalidArgument)?;
+    if matches!(
+        which,
+        topic::THREAD_CPU | topic::ACCOUNT_STATS | topic::SYSTEM
+    ) {
+        sched::charge_running();
+    }
     let bytes: Vec<u8> = match (which, &handle.object) {
-        (topic::DENIALS, Object::Process(p)) => {
-            let mut out = Vec::new();
-            for d in p.denials() {
-                let mut chunk = [0; Denial::SIZE];
-                d.encode(&mut chunk);
-                out.extend_from_slice(&chunk);
-            }
-            out
+        (topic::DENIALS, Object::Process(p)) => encode_all(&p.denials(), Denial::encode),
+        (topic::PROVENANCE, Object::Process(p)) => {
+            encode_all(&[p.provenance], ProvenanceRecord::encode)
         }
+        (topic::PROCESS, Object::Process(p)) => encode_all(&[p.record()], ProcessRecord::encode),
         (topic::THREAD_CPU, Object::Thread(t)) => t.cpu_time_ns().to_le_bytes().to_vec(),
+        (topic::ACCOUNT_STATS, Object::Account(a)) => {
+            encode_all(&[a.stats()], AccountStats::encode)
+        }
+        (topic::PROCESSES, Object::Account(a)) => {
+            encode_all(&process::records(a), ProcessRecord::encode)
+        }
+        (topic::SYSTEM, Object::Account(a)) => {
+            if a.parent.is_some() {
+                return Err(cx.deny(
+                    h as u32,
+                    rights::INSPECT,
+                    Some(&handle),
+                    Error::AccessDenied,
+                ));
+            }
+            encode_all(&[system_stats(a)], SystemStats::encode)
+        }
+        (
+            topic::DENIALS
+            | topic::PROVENANCE
+            | topic::PROCESS
+            | topic::THREAD_CPU
+            | topic::ACCOUNT_STATS
+            | topic::PROCESSES
+            | topic::SYSTEM,
+            _,
+        ) => return Err(cx.wrong_type(h, rights::INSPECT, &handle)),
         _ => return Err(Error::InvalidArgument),
     };
     let cap = usize::try_from(cap).map_err(|_| Error::InvalidArgument)?;
     let len = bytes.len().min(cap).min(MAX_INSPECT);
     cx.process.vm().write(buf, &bytes[..len])?;
     Ok(bytes.len())
+}
+
+fn system_stats(root: &Account) -> SystemStats {
+    let frames = vros_keel::frames::stats();
+    let stats = root.stats();
+    SystemStats {
+        uptime_ns: clock::now_ns(),
+        cpus: sched::online_count() as u64,
+        memory_total: frames.total * 4096,
+        memory_free: frames.free * 4096,
+        commit_limit: stats.limits.memory_commit,
+        committed: stats.committed,
+        processes: stats.processes,
+        threads: stats.threads,
+        interrupts: sched::interrupt_count(),
+        wakeups: stats.wakeups,
+    }
 }
 
 /// Most bytes one `mo_read` / `mo_write` copies.

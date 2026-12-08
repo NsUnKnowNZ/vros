@@ -1,7 +1,8 @@
-//! Processes: an address space, a handle table, threads, an account, and the
-//! record of recently denied calls (ARCHITECTURE.md §5, §6.1, §7).
+//! Processes: an address space, a handle table, threads, an account, a
+//! provenance record, and the record of recently denied calls
+//! (ARCHITECTURE.md §5, §6.1, §7).
 
-use crate::account::Account;
+use crate::account::{Account, Count};
 use crate::memory::{MemoryObject, Vm};
 use crate::object::{Handle, HandleTable, Object};
 use crate::sched::{self, Start, Thread};
@@ -9,8 +10,10 @@ use crate::wait::{Signals, signal};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
-use vros_abi::{Denial, Error, ProcessRecord, rights, startup, state};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use vros_abi::{
+    Denial, Error, ProcessRecord, ProvenanceRecord, REASON_MAX, cause, rights, startup, state,
+};
 use vros_bootinfo::BootInfo;
 use vros_elf::{Elf, flags};
 use vros_keel::sync::SpinLock;
@@ -21,6 +24,18 @@ const USER_STACK_TOP: u64 = 0x0000_7FFF_FFFF_0000;
 const USER_STACK_PAGES: u64 = 16;
 /// Entries kept in each process's recent-denials ring.
 pub const DENIALS_KEPT: usize = 64;
+/// Largest executable `process_spawn` accepts.
+pub const MAX_IMAGE: u64 = 64 << 20;
+/// Rights a new process gets on its own account: it can see it, not change
+/// its limits (the spawner passes `MANAGE` explicitly if it wants to).
+const OWN_ACCOUNT_RIGHTS: u32 = rights::READ | rights::INSPECT | rights::WAIT | rights::DUPLICATE;
+/// Rights a new process gets on its executable.
+const IMAGE_RIGHTS: u32 = rights::READ
+    | rights::EXECUTE
+    | rights::MAP
+    | rights::INSPECT
+    | rights::DUPLICATE
+    | rights::TRANSFER;
 
 /// A process.
 pub struct Process {
@@ -30,15 +45,22 @@ pub struct Process {
     pub parent: u64,
     /// Name, zero padded.
     pub name: [u8; 16],
+    /// Kernel-stamped record of how the process came to be.
+    pub provenance: ProvenanceRecord,
+    image: Arc<MemoryObject>,
+    /// The account; its lock also serialises the per-account counts of this
+    /// process's handles and threads against `move_to`.
     account: SpinLock<Arc<Account>>,
     vm: SpinLock<Vm>,
     handles: SpinLock<HandleTable>,
+    threads: SpinLock<Vec<Arc<Thread>>>,
     denials: SpinLock<VecDeque<Denial>>,
     /// Denials ever recorded (the ring keeps the last [`DENIALS_KEPT`]).
     pub denial_count: AtomicU64,
     state: AtomicU32,
     exit_code: AtomicI64,
-    exit_requested: core::sync::atomic::AtomicBool,
+    exit_requested: AtomicBool,
+    killed: AtomicBool,
     live_threads: AtomicU64,
     /// `TERMINATED` once the last thread has exited.
     pub signals: Signals,
@@ -47,31 +69,17 @@ pub struct Process {
 static TABLE: SpinLock<Vec<Arc<Process>>> = SpinLock::new(Vec::new());
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 
-impl Process {
-    fn new(name: &str, parent: u64, account: Arc<Account>, vm: Vm) -> Arc<Self> {
-        let mut padded = [0; 16];
-        let n = name.len().min(16);
-        padded[..n].copy_from_slice(&name.as_bytes()[..n]);
-        account.processes.fetch_add(1, Ordering::Relaxed);
-        let p = Arc::new(Self {
-            pid: NEXT_PID.fetch_add(1, Ordering::Relaxed),
-            parent,
-            name: padded,
-            account: SpinLock::new(account),
-            vm: SpinLock::new(vm),
-            handles: SpinLock::new(HandleTable::new()),
-            denials: SpinLock::new(VecDeque::new()),
-            denial_count: AtomicU64::new(0),
-            state: AtomicU32::new(state::RUNNING),
-            exit_code: AtomicI64::new(0),
-            exit_requested: core::sync::atomic::AtomicBool::new(false),
-            live_threads: AtomicU64::new(0),
-            signals: Signals::new(),
-        });
-        TABLE.lock().push(p.clone());
-        p
-    }
+/// How a process is being started.
+pub struct Origin<'a> {
+    /// Parent pid (0: the kernel).
+    pub parent: u64,
+    /// One of the [`cause`] constants.
+    pub cause: u32,
+    /// The spawner's reason (a claim).
+    pub reason: &'a [u8],
+}
 
+impl Process {
     /// The account the process belongs to.
     pub fn account(&self) -> Arc<Account> {
         self.account.lock().clone()
@@ -93,6 +101,17 @@ impl Process {
         self.state.load(Ordering::Acquire) == state::EXITED
     }
 
+    /// Whether the process is being killed (its threads end at their next
+    /// return towards user mode).
+    pub fn killed(&self) -> bool {
+        self.killed.load(Ordering::SeqCst)
+    }
+
+    /// The exit code (final once the process has exited).
+    pub fn exit_code(&self) -> i64 {
+        self.exit_code.load(Ordering::Relaxed)
+    }
+
     /// Creates a thread in this process (not started).
     pub fn create_thread(
         self: &Arc<Self>,
@@ -101,7 +120,7 @@ impl Process {
         stack: u64,
         arg: u64,
     ) -> Result<Arc<Thread>, Error> {
-        if self.exited() {
+        if self.exited() || self.killed() {
             return Err(Error::InvalidArgument);
         }
         let t = sched::create(
@@ -111,26 +130,21 @@ impl Process {
             self.account(),
         )
         .map_err(|_| Error::OutOfMemory)?;
+        self.threads.lock().push(t.clone());
         Ok(t)
     }
 
     /// Starts a thread of this process, if the process is still running and
-    /// the account's thread limit allows.
+    /// the thread limits of its account and the account's ancestors allow.
     pub fn start_thread(&self, t: &Arc<Thread>) -> Result<(), Error> {
-        let account = self.account();
-        let limit = account.limits().threads;
-        if limit != 0 && account.threads.load(Ordering::Relaxed) >= limit {
-            return Err(Error::LimitReached);
-        }
+        let account = self.account.lock();
+        account.try_add(Count::Threads, 1)?;
         // Counted before the exit check, so a concurrent last-thread exit
         // either sees this thread or has already marked the process exited.
         self.live_threads.fetch_add(1, Ordering::AcqRel);
-        if self.exited() {
+        if self.exited() || self.killed() || !sched::start(t) {
             self.live_threads.fetch_sub(1, Ordering::AcqRel);
-            return Err(Error::InvalidArgument);
-        }
-        if !sched::start(t) {
-            self.live_threads.fetch_sub(1, Ordering::AcqRel);
+            account.remove(Count::Threads, 1);
             return Err(Error::InvalidArgument);
         }
         Ok(())
@@ -138,12 +152,16 @@ impl Process {
 
     /// Called by the scheduler when one of the process's threads exits.
     pub fn thread_exited(&self, t: &Arc<Thread>) {
+        self.threads.lock().retain(|x| !Arc::ptr_eq(x, t));
         if self.live_threads.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.finish(t.exit_code.load(Ordering::Relaxed));
+            // Without an exit request, the last thread's code is the
+            // process's.
+            self.request_exit(t.exit_code.load(Ordering::Relaxed));
+            self.finish();
         }
     }
 
-    fn finish(&self, code: i64) {
+    fn finish(&self) {
         if self
             .state
             .compare_exchange(
@@ -156,41 +174,118 @@ impl Process {
         {
             return;
         }
-        if !self.exit_requested.load(Ordering::Acquire) {
-            self.exit_code.store(code, Ordering::Relaxed);
-        }
-        let handles = self.handles.lock().drain();
+        let handles = {
+            let account = self.account.lock();
+            let handles = self.handles.lock().drain();
+            account.remove(Count::Handles, handles.len() as u64);
+            account.remove(Count::Processes, 1);
+            handles
+        };
         drop(handles);
+        let threads = core::mem::take(&mut *self.threads.lock());
+        drop(threads);
         self.vm.lock().clear();
-        self.account().processes.fetch_sub(1, Ordering::Relaxed);
+        crate::kprintln!(
+            "kernel: {} (pid {}) exited (code {}) at {} ms",
+            self.name_str(),
+            self.pid,
+            self.exit_code(),
+            vros_keel::clock::now_ns() / 1_000_000
+        );
         self.signals.set(signal::TERMINATED);
     }
 
-    /// Records the exit code the process asked for; the process ends when
-    /// its last thread does.
-    pub fn set_exit_code(&self, code: i64) {
-        self.exit_code.store(code, Ordering::Relaxed);
-        self.exit_requested.store(true, Ordering::Release);
+    /// Ends a process that never started a thread, releasing what it holds.
+    pub fn abandon(&self) {
+        self.kill(-1);
+        if self.live_threads.load(Ordering::Acquire) == 0 {
+            self.finish();
+        }
+    }
+
+    /// Records the exit code the process asked for (the first request wins).
+    fn request_exit(&self, code: i64) {
+        if !self.exit_requested.swap(true, Ordering::AcqRel) {
+            self.exit_code.store(code, Ordering::Relaxed);
+        }
+    }
+
+    /// Ends every thread of the process with exit `code` (unless an exit
+    /// code was already set). Threads in user mode are interrupted, sleeping
+    /// ones woken; each ends on its way back to user mode. Returns at once.
+    pub fn kill(&self, code: i64) {
+        self.request_exit(code);
+        self.killed.store(true, Ordering::SeqCst);
+        let threads = self.threads.lock().clone();
+        for t in threads.iter().filter(|t| t.is_started()) {
+            sched::kick(t);
+        }
+    }
+
+    /// Moves the process (its threads, handle and process counts) to
+    /// `target`, if the limits of `target` and its ancestors allow. Memory
+    /// objects stay charged to the account that created them.
+    pub fn move_to(&self, target: &Arc<Account>) -> Result<(), Error> {
+        let mut account = self.account.lock();
+        if Arc::ptr_eq(&account, target) {
+            return Ok(());
+        }
+        if self.exited() {
+            return Err(Error::InvalidArgument);
+        }
+        // CPU time used so far belongs to the old account.
+        sched::charge_running();
+        let threads = self.threads.lock().clone();
+        let live = threads
+            .iter()
+            .filter(|t| t.is_started() && !t.is_dead())
+            .count() as u64;
+        let handles = self.handles.lock().len() as u64;
+        target.try_add(Count::Processes, 1)?;
+        if let Err(e) = target.try_add(Count::Handles, handles) {
+            target.remove(Count::Processes, 1);
+            return Err(e);
+        }
+        if let Err(e) = target.try_add(Count::Threads, live) {
+            target.remove(Count::Processes, 1);
+            target.remove(Count::Handles, handles);
+            return Err(e);
+        }
+        account.remove(Count::Processes, 1);
+        account.remove(Count::Handles, handles);
+        // Thread counts move one by one, each under the thread's own account
+        // lock, which exiting threads also take.
+        let mut moved = 0;
+        for t in &threads {
+            if t.move_account(&account, target) {
+                moved += 1;
+            }
+        }
+        target.remove(Count::Threads, live.saturating_sub(moved));
+        *account = target.clone();
+        Ok(())
     }
 
     /// Adds a handle to `object` with `rights`.
     pub fn add_handle(&self, object: Object, rights: u32) -> Result<u32, Error> {
-        let account = self.account();
-        let limit = account.limits().handles;
+        let account = self.account.lock();
         let mut table = self.handles.lock();
-        if limit != 0 && account.handles.load(Ordering::Relaxed) >= limit {
-            return Err(Error::LimitReached);
+        account.try_add(Count::Handles, 1)?;
+        match table.insert(Handle { object, rights }) {
+            Ok(h) => Ok(h),
+            Err(e) => {
+                account.remove(Count::Handles, 1);
+                Err(e)
+            }
         }
-        let h = table.insert(Handle { object, rights })?;
-        account.handles.fetch_add(1, Ordering::Relaxed);
-        Ok(h)
     }
 
     /// Removes a handle, returning it (to be dropped outside any lock).
     pub fn take_handle(&self, value: u32) -> Option<Handle> {
+        let account = self.account.lock();
         let h = self.handles.lock().remove(value);
         if h.is_some() {
-            self.account().handles.fetch_sub(1, Ordering::Relaxed);
+            account.remove(Count::Handles, 1);
         }
         h
     }
@@ -200,12 +295,15 @@ impl Process {
         self.handles.lock().get(value).cloned()
     }
 
-    /// Gives a new process its start-up handles (`vros_abi::startup`): itself
-    /// and its account.
-    fn add_startup_handles(self: &Arc<Self>) -> Result<(), Error> {
+    /// Gives a new process its start-up handles (`vros_abi::startup`).
+    fn add_startup_handles(self: &Arc<Self>, account_rights: u32) -> Result<(), Error> {
         let me = self.add_handle(Object::Process(self.clone()), rights::ALL)?;
-        let account = self.add_handle(Object::Account(self.account()), rights::ALL)?;
-        debug_assert_eq!((me, account), (startup::PROCESS, startup::ACCOUNT));
+        let account = self.add_handle(Object::Account(self.account()), account_rights)?;
+        let image = self.add_handle(Object::Memory(self.image.clone()), IMAGE_RIGHTS)?;
+        debug_assert_eq!(
+            (me, account, image),
+            (startup::PROCESS, startup::ACCOUNT, startup::IMAGE)
+        );
         Ok(())
     }
 
@@ -229,6 +327,8 @@ impl Process {
         ProcessRecord {
             pid: self.pid,
             parent: self.parent,
+            account: self.account().id,
+            exit_code: self.exit_code(),
             state: self.state.load(Ordering::Acquire),
             cpl: 3,
             name: self.name,
@@ -236,53 +336,155 @@ impl Process {
     }
 }
 
-/// Loads the `init` image the bootloader provided into a new process under
-/// `account` and returns the process and its first thread (not started).
-pub fn load_init(
-    info: &BootInfo,
-    account: Arc<Account>,
-) -> Result<(Arc<Process>, Arc<Thread>), &'static str> {
-    let image = vros_keel::user::boot_file(info, info.init_phys, info.init_len)
-        .ok_or("init image is not in boot memory")?;
-    let elf = Elf::parse(image).map_err(|_| "init is not a valid ELF executable")?;
-    let mut vm = Vm::new().map_err(|_| "out of memory")?;
-    let fail = |_| "init segment cannot be loaded (overlap, W+X, bad address, or out of memory)";
+/// Builds a process from the first `len` bytes of `image` (an ELF
+/// executable), in `account`, and creates its first thread (not started)
+/// with `arg` in `rdi`. Returns the process and the thread.
+pub fn create(
+    name: &[u8],
+    image: Arc<MemoryObject>,
+    len: u64,
+    account: &Arc<Account>,
+    origin: &Origin<'_>,
+    arg: u64,
+) -> Result<(Arc<Process>, Arc<Thread>), Error> {
+    if len > MAX_IMAGE || len > image.size() {
+        return Err(Error::InvalidArgument);
+    }
+    // A failed heap allocation must be an error, not a kernel panic.
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len as usize)
+        .map_err(|_| Error::OutOfMemory)?;
+    bytes.resize(len as usize, 0);
+    image.read(0, &mut bytes)?;
+    let elf = Elf::parse(&bytes).map_err(|_| Error::InvalidArgument)?;
+    let mut vm = Vm::new()?;
     for seg in elf.segments() {
-        let seg = seg.map_err(|_| "init has a malformed segment")?;
+        let seg = seg.map_err(|_| Error::InvalidArgument)?;
         let start = seg.vaddr & !0xFFF;
-        let end = (seg.vaddr + seg.mem_size).next_multiple_of(4096);
+        let end = seg
+            .vaddr
+            .checked_add(seg.mem_size)
+            .and_then(|e| e.checked_next_multiple_of(4096))
+            .ok_or(Error::InvalidArgument)?;
         let perms = Perms {
             write: seg.flags & flags::W != 0,
             exec: seg.flags & flags::X != 0,
         };
-        let mo = MemoryObject::new(account.clone(), end - start).map_err(fail)?;
-        mo.write(seg.vaddr - start, seg.data).map_err(fail)?;
-        vm.map(mo, 0, end - start, perms, perms, Some(start))
-            .map_err(fail)?;
+        let mo = MemoryObject::new(account.clone(), end - start)?;
+        mo.write(seg.vaddr - start, seg.data)?;
+        vm.map(mo, 0, end - start, perms, perms, Some(start))?;
     }
     let stack_base = USER_STACK_TOP - USER_STACK_PAGES * 4096;
     let rw = Perms {
         write: true,
         exec: false,
     };
-    let stack = MemoryObject::new(account.clone(), USER_STACK_PAGES * 4096)
-        .map_err(|_| "no memory for init's stack")?;
-    vm.map(stack, 0, USER_STACK_PAGES * 4096, rw, rw, Some(stack_base))
-        .map_err(|_| "cannot map init's stack")?;
-    let p = Process::new("init", 0, account, vm);
-    // Process entry ABI: rsp ≡ 8 (mod 16) at the entry point, as if it had
-    // been called, so `_start` can be an ordinary `extern "C"` function.
-    let t = p
-        .create_thread("init", elf.entry, USER_STACK_TOP - 8, 0)
-        .map_err(|_| "out of memory")?;
-    p.add_startup_handles()
-        .map_err(|_| "cannot create init's handles")?;
-    Ok((p, t))
+    let stack = MemoryObject::new(account.clone(), USER_STACK_PAGES * 4096)?;
+    vm.map(stack, 0, USER_STACK_PAGES * 4096, rw, rw, Some(stack_base))?;
+
+    account.try_add(Count::Processes, 1)?;
+    let mut padded = [0; 16];
+    let n = name.len().min(16);
+    padded[..n].copy_from_slice(&name[..n]);
+    let pid = NEXT_PID.fetch_add(1, Ordering::Relaxed);
+    let mut reason = [0; REASON_MAX];
+    let reason_len = origin.reason.len().min(REASON_MAX);
+    reason[..reason_len].copy_from_slice(&origin.reason[..reason_len]);
+    let p = Arc::new(Process {
+        pid,
+        parent: origin.parent,
+        name: padded,
+        provenance: ProvenanceRecord {
+            pid,
+            parent: origin.parent,
+            account: account.id,
+            image: vros_blake3::hash(&bytes),
+            image_len: len,
+            started_ns: vros_keel::clock::now_ns(),
+            cause: origin.cause,
+            reason_len: reason_len as u32,
+            reason,
+        },
+        image,
+        account: SpinLock::new(account.clone()),
+        vm: SpinLock::new(vm),
+        handles: SpinLock::new(HandleTable::new()),
+        threads: SpinLock::new(Vec::new()),
+        denials: SpinLock::new(VecDeque::new()),
+        denial_count: AtomicU64::new(0),
+        state: AtomicU32::new(state::RUNNING),
+        exit_code: AtomicI64::new(0),
+        exit_requested: AtomicBool::new(false),
+        killed: AtomicBool::new(false),
+        live_threads: AtomicU64::new(0),
+        signals: Signals::new(),
+    });
+    let account_rights = if origin.cause == cause::BOOT {
+        rights::ALL
+    } else {
+        OWN_ACCOUNT_RIGHTS
+    };
+    let made = p.add_startup_handles(account_rights).and_then(|()| {
+        // Process entry ABI: rsp ≡ 8 (mod 16) at the entry point, as if it
+        // had been called, so `_start` can be an ordinary `extern "C"` fn.
+        p.create_thread(p.name_str(), elf.entry, USER_STACK_TOP - 8, arg)
+    });
+    match made {
+        Ok(t) => {
+            TABLE.lock().push(p.clone());
+            Ok((p, t))
+        }
+        Err(e) => {
+            p.abandon();
+            Err(e)
+        }
+    }
 }
 
-/// Snapshot of the process table as ABI records.
-pub fn records() -> Vec<ProcessRecord> {
-    TABLE.lock().iter().map(|p| p.record()).collect()
+impl Process {
+    fn name_str(&self) -> &str {
+        let len = self.name.iter().position(|&b| b == 0).unwrap_or(16);
+        core::str::from_utf8(&self.name[..len]).unwrap_or("?")
+    }
+}
+
+/// Loads the `init` image the bootloader provided into a new process under
+/// `account` and returns the process and its first thread (not started).
+pub fn load_init(
+    info: &BootInfo,
+    account: &Arc<Account>,
+) -> Result<(Arc<Process>, Arc<Thread>), &'static str> {
+    let file = vros_keel::user::boot_file(info, info.init_phys, info.init_len)
+        .ok_or("init image is not in boot memory")?;
+    let image = MemoryObject::new(account.clone(), file.len() as u64)
+        .map_err(|_| "no memory for init's image")?;
+    image
+        .write(0, file)
+        .map_err(|_| "cannot copy init's image")?;
+    let origin = Origin {
+        parent: 0,
+        cause: cause::BOOT,
+        reason: b"first user process",
+    };
+    create(b"init", image, file.len() as u64, account, &origin, 0).map_err(|e| match e {
+        Error::InvalidArgument => {
+            "init is not a valid ELF executable (or a segment overlaps, is W+X or out of range)"
+        }
+        Error::OutOfMemory => "out of memory loading init",
+        _ => "cannot start init",
+    })
+}
+
+/// Snapshot of the process table as ABI records, for processes whose
+/// account is `within` or below it.
+pub fn records(within: &Account) -> Vec<ProcessRecord> {
+    let table: Vec<Arc<Process>> = TABLE.lock().clone();
+    table
+        .iter()
+        .filter(|p| p.account().is_within(within))
+        .map(|p| p.record())
+        .collect()
 }
 
 /// Names of the exceptions user code can raise, for the kill message.
@@ -300,8 +502,9 @@ fn exception_name(vector: u8) -> &'static str {
 }
 
 /// Handles an exception raised by user code: brings in a demand-zero page
-/// if the access is allowed, otherwise ends the thread (`process_kill` of
-/// the whole process arrives with M2 step 7).
+/// if the access is allowed, otherwise ends the faulting thread with code
+/// `-1000 - vector` (its process keeps running if it has other threads;
+/// there is no user-level exception handling yet).
 pub fn on_user_fault(f: vros_keel::interrupts::UserFault) {
     let t = sched::current();
     let Some(p) = t.process.clone() else {
@@ -326,7 +529,6 @@ pub fn on_user_fault(f: vros_keel::interrupts::UserFault) {
         f.error
     );
     let code = -i64::from(f.vector) - 1000;
-    p.set_exit_code(code);
     drop((t, p));
     vros_keel::interrupts::enable();
     sched::exit_current(code)

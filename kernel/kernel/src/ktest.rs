@@ -245,6 +245,7 @@ fn wait_timeout() -> Result<(), &'static str> {
     match e.signals.wait(signal::SIGNALED, Some(deadline)) {
         Err(WaitError::TimedOut) if clock::raw_tsc() >= deadline => Ok(()),
         Err(WaitError::TimedOut) => Err("timed out before the deadline"),
+        Err(WaitError::Stopped) => Err("a kernel thread was stopped"),
         Ok(_) => Err("wait succeeded with no signal set"),
     }
 }

@@ -148,6 +148,7 @@ fn clippy() -> Result<()> {
                 "vros-bootinfo",
                 "vros-elf",
                 "vros-acpi",
+                "vros-blake3",
             ],
             "",
             &[],
@@ -174,11 +175,27 @@ fn clippy() -> Result<()> {
     Ok(())
 }
 
-/// Runs both checks.
+/// Host-side unit tests of the shared crates that have them.
+fn host_tests() -> Result<()> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(cargo)
+        .current_dir(root())
+        .args(["test", "--release", "--locked", "-p", "vros-blake3"])
+        .status()
+        .map_err(|e| format!("cannot run cargo test: {e}"))?;
+    if !status.success() {
+        return Err("host unit tests failed".into());
+    }
+    Ok(())
+}
+
+/// Runs the checks.
 pub fn run() -> Result<()> {
     unsafe_gate()?;
     println!("unsafe gate: OK");
     clippy()?;
     println!("clippy: OK");
+    host_tests()?;
+    println!("host tests: OK");
     Ok(())
 }

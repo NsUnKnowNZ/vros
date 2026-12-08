@@ -8,13 +8,16 @@
 //! registers zero and `rsp ≡ 8 (mod 16)`, as if `_start` had been called.
 //!
 //! Handles are `u32` values from a per-process table; every call that takes
-//! one checks the handle's object type and [`rights`]. `PROCESS_LIST` is
-//! temporary and is replaced by `object_inspect` during Milestone 2.
+//! one checks the handle's object type and [`rights`].
+//!
+//! Records passed through memory (statistics, limits, spawn arguments) are
+//! fixed-size little-endian byte layouts with `encode`/`decode`, so neither
+//! side reinterprets raw memory.
 #![no_std]
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// System call numbers.
 pub mod nr {
@@ -22,10 +25,8 @@ pub mod nr {
     pub const LOG_WRITE: usize = 0;
     /// `clock_get() -> ns`: monotonic nanoseconds since the kernel started.
     pub const CLOCK_GET: usize = 1;
-    /// `process_list(buf, cap) -> count`: fill `buf` with up to `cap` [`ProcessRecord`]s.
-    ///
-    /// [`ProcessRecord`]: super::ProcessRecord
-    pub const PROCESS_LIST: usize = 2;
+    // 2 was the temporary `process_list` of Milestone 1; `object_inspect`
+    // with `topic::PROCESSES` replaced it.
     /// `process_exit(code) -> !`: end the calling process.
     pub const PROCESS_EXIT: usize = 3;
 
@@ -55,10 +56,11 @@ pub mod nr {
     /// `futex_wake(addr, count) -> woken`.
     pub const FUTEX_WAKE: usize = 31;
 
-    /// `process_spawn(args) -> h`: start a process from an executable memory
-    /// object; `args` points to a [`SpawnArgs`](super::SpawnArgs) encoding.
+    /// `process_spawn(args, len) -> h`: start a process from an executable
+    /// memory object; `args` points to a [`SpawnArgs`](super::SpawnArgs)
+    /// encoding.
     pub const PROCESS_SPAWN: usize = 40;
-    /// `process_kill(h)`.
+    /// `process_kill(h, code)`: end every thread of the process.
     pub const PROCESS_KILL: usize = 41;
     /// `thread_create(entry, stack, arg) -> h` in the calling process.
     pub const THREAD_CREATE: usize = 42;
@@ -104,7 +106,7 @@ pub mod nr {
 
     /// `account_create(parent, name_ptr, name_len) -> h`.
     pub const ACCOUNT_CREATE: usize = 80;
-    /// `account_set_limits(h, limits)`: `limits` points to a
+    /// `account_set_limits(h, limits, len)`: `limits` points to an
     /// [`AccountLimits`](super::AccountLimits) encoding.
     pub const ACCOUNT_SET_LIMITS: usize = 81;
     /// `account_move(account, process)`.
@@ -182,6 +184,22 @@ pub mod startup {
     pub const PROCESS: u32 = 1;
     /// The account the process runs in.
     pub const ACCOUNT: u32 = 2;
+    /// The executable memory object the process was started from.
+    pub const IMAGE: u32 = 3;
+    /// First handle passed by the spawner (`SpawnArgs::handles`, in order).
+    pub const FIRST_PASSED: u32 = 4;
+}
+
+/// Why a process was started (`ProvenanceRecord::cause`, ARCHITECTURE.md §7.2).
+pub mod cause {
+    /// Created by the kernel (`init` only).
+    pub const BOOT: u32 = 1;
+    /// Started by the supervisor from the user's manifest (Milestone 4).
+    pub const SERVICE: u32 = 2;
+    /// A real input event led to it (Milestone 6).
+    pub const USER_INTENT: u32 = 3;
+    /// A process started it for its own reasons.
+    pub const SPAWNED: u32 = 4;
 }
 
 /// Mapping permissions for `vm_map` / `vm_protect`.
@@ -208,6 +226,8 @@ pub mod topic {
     pub const SYSTEM: u32 = 5;
     /// A thread's CPU time in ns (8 bytes).
     pub const THREAD_CPU: u32 = 6;
+    /// A process's own row: one [`ProcessRecord`](super::ProcessRecord).
+    pub const PROCESS: u32 = 7;
 }
 
 /// Errors a system call can return.
@@ -287,63 +307,6 @@ pub mod state {
     pub const RUNNING: u32 = 1;
     /// Exited; the record is kept until reaped.
     pub const EXITED: u32 = 2;
-}
-
-/// One row of the process table as returned by `process_list`.
-///
-/// Transferred as [`ProcessRecord::SIZE`] little-endian bytes so neither side
-/// needs to reinterpret raw memory.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ProcessRecord {
-    /// Process id, never reused within a boot.
-    pub pid: u64,
-    /// Parent process id (0 for processes created by the kernel).
-    pub parent: u64,
-    /// One of the [`state`] constants.
-    pub state: u32,
-    /// Privilege level the process runs at (3 for every user process).
-    pub cpl: u32,
-    /// Process name, UTF-8, zero padded.
-    pub name: [u8; 16],
-}
-
-impl ProcessRecord {
-    /// Encoded size in bytes.
-    pub const SIZE: usize = 40;
-
-    /// Encodes into `out`.
-    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
-        out[0..8].copy_from_slice(&self.pid.to_le_bytes());
-        out[8..16].copy_from_slice(&self.parent.to_le_bytes());
-        out[16..20].copy_from_slice(&self.state.to_le_bytes());
-        out[20..24].copy_from_slice(&self.cpl.to_le_bytes());
-        out[24..40].copy_from_slice(&self.name);
-    }
-
-    /// Decodes from `bytes`.
-    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
-        let u64_at = |i: usize| u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap_or([0; 8]));
-        let u32_at = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap_or([0; 4]));
-        let mut name = [0; 16];
-        name.copy_from_slice(&bytes[24..40]);
-        Self {
-            pid: u64_at(0),
-            parent: u64_at(8),
-            state: u32_at(16),
-            cpl: u32_at(20),
-            name,
-        }
-    }
-
-    /// The name as text, without padding.
-    pub fn name_str(&self) -> &str {
-        let len = self
-            .name
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(self.name.len());
-        core::str::from_utf8(&self.name[..len]).unwrap_or("?")
-    }
 }
 
 fn u64_at(bytes: &[u8], i: usize) -> u64 {
@@ -436,5 +399,440 @@ impl Denial {
             error: u32_at(bytes, 24),
             object_type: u32_at(bytes, 28),
         }
+    }
+}
+
+/// Writes fields into a byte buffer in order (little-endian).
+struct Put<'a> {
+    out: &'a mut [u8],
+    at: usize,
+}
+
+impl Put<'_> {
+    fn bytes(&mut self, b: &[u8]) -> &mut Self {
+        self.out[self.at..self.at + b.len()].copy_from_slice(b);
+        self.at += b.len();
+        self
+    }
+    fn u64(&mut self, v: u64) -> &mut Self {
+        self.bytes(&v.to_le_bytes())
+    }
+    fn u32(&mut self, v: u32) -> &mut Self {
+        self.bytes(&v.to_le_bytes())
+    }
+}
+
+/// Reads fields from a byte buffer in order (little-endian).
+struct Get<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Get<'_> {
+    fn array<const N: usize>(&mut self) -> [u8; N] {
+        let mut a = [0; N];
+        a.copy_from_slice(&self.bytes[self.at..self.at + N]);
+        self.at += N;
+        a
+    }
+    fn u64(&mut self) -> u64 {
+        u64::from_le_bytes(self.array())
+    }
+    fn u32(&mut self) -> u32 {
+        u32::from_le_bytes(self.array())
+    }
+}
+
+fn text(bytes: &[u8]) -> &str {
+    let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    core::str::from_utf8(&bytes[..len]).unwrap_or("?")
+}
+
+/// One row of the process table (`topic::PROCESSES`, `topic::PROCESS`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessRecord {
+    /// Process id, never reused within a boot.
+    pub pid: u64,
+    /// Parent process id (0 for processes created by the kernel).
+    pub parent: u64,
+    /// Id of the account the process runs in.
+    pub account: u64,
+    /// Exit code (meaningful once `state` is [`state::EXITED`]).
+    pub exit_code: i64,
+    /// One of the [`state`] constants.
+    pub state: u32,
+    /// Privilege level the process runs at (3 for every user process).
+    pub cpl: u32,
+    /// Process name, UTF-8, zero padded.
+    pub name: [u8; 16],
+}
+
+impl ProcessRecord {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 56;
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        Put { out, at: 0 }
+            .u64(self.pid)
+            .u64(self.parent)
+            .u64(self.account)
+            .u64(self.exit_code as u64)
+            .u32(self.state)
+            .u32(self.cpl)
+            .bytes(&self.name);
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        let mut g = Get { bytes, at: 0 };
+        Self {
+            pid: g.u64(),
+            parent: g.u64(),
+            account: g.u64(),
+            exit_code: g.u64() as i64,
+            state: g.u32(),
+            cpl: g.u32(),
+            name: g.array(),
+        }
+    }
+
+    /// The name as text, without padding.
+    pub fn name_str(&self) -> &str {
+        text(&self.name)
+    }
+}
+
+/// An account's limits (`account_set_limits`; also part of
+/// [`AccountStats`]). `0` means "no limit" for the budget and every size.
+/// Limits apply to the account's whole subtree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccountLimits {
+    /// Scheduling weight of the account's threads (1024 = default).
+    pub cpu_weight: u64,
+    /// CPU quota: at most this much CPU time per period, summed over all
+    /// CPUs, in ns (0 = no quota).
+    pub cpu_budget_ns: u64,
+    /// Quota period in ns (1 ms to 10 s).
+    pub cpu_period_ns: u64,
+    /// CPUs the account's threads may run on (bit `i` = CPU `i`).
+    pub affinity: u64,
+    /// Most memory that may be committed, in bytes.
+    pub memory_commit: u64,
+    /// Most handles held by the account's processes.
+    pub handles: u64,
+    /// Most live threads.
+    pub threads: u64,
+    /// Most processes that have not exited.
+    pub processes: u64,
+}
+
+impl AccountLimits {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 64;
+
+    fn put(&self, p: &mut Put<'_>) {
+        p.u64(self.cpu_weight)
+            .u64(self.cpu_budget_ns)
+            .u64(self.cpu_period_ns)
+            .u64(self.affinity)
+            .u64(self.memory_commit)
+            .u64(self.handles)
+            .u64(self.threads)
+            .u64(self.processes);
+    }
+
+    fn get(g: &mut Get<'_>) -> Self {
+        Self {
+            cpu_weight: g.u64(),
+            cpu_budget_ns: g.u64(),
+            cpu_period_ns: g.u64(),
+            affinity: g.u64(),
+            memory_commit: g.u64(),
+            handles: g.u64(),
+            threads: g.u64(),
+            processes: g.u64(),
+        }
+    }
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        self.put(&mut Put { out, at: 0 });
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        Self::get(&mut Get { bytes, at: 0 })
+    }
+}
+
+/// An account's statistics and limits (`topic::ACCOUNT_STATS`). Counts cover
+/// the account's whole subtree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccountStats {
+    /// Account id, never reused within a boot.
+    pub id: u64,
+    /// Parent account id (0 for the root).
+    pub parent: u64,
+    /// Name, UTF-8, zero padded.
+    pub name: [u8; 32],
+    /// CPU time used, ns.
+    pub cpu_ns: u64,
+    /// Times one of its threads was woken from sleep.
+    pub wakeups: u64,
+    /// Memory committed, bytes.
+    pub committed: u64,
+    /// Live threads.
+    pub threads: u64,
+    /// Processes that have not exited.
+    pub processes: u64,
+    /// Handles held.
+    pub handles: u64,
+    /// The account's own limits.
+    pub limits: AccountLimits,
+}
+
+impl AccountStats {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 160;
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        let mut p = Put { out, at: 0 };
+        p.u64(self.id)
+            .u64(self.parent)
+            .bytes(&self.name)
+            .u64(self.cpu_ns)
+            .u64(self.wakeups)
+            .u64(self.committed)
+            .u64(self.threads)
+            .u64(self.processes)
+            .u64(self.handles);
+        self.limits.put(&mut p);
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        let mut g = Get { bytes, at: 0 };
+        Self {
+            id: g.u64(),
+            parent: g.u64(),
+            name: g.array(),
+            cpu_ns: g.u64(),
+            wakeups: g.u64(),
+            committed: g.u64(),
+            threads: g.u64(),
+            processes: g.u64(),
+            handles: g.u64(),
+            limits: AccountLimits::get(&mut g),
+        }
+    }
+
+    /// The name as text, without padding.
+    pub fn name_str(&self) -> &str {
+        text(&self.name)
+    }
+}
+
+/// Most bytes of a spawn reason.
+pub const REASON_MAX: usize = 128;
+
+/// A process's provenance record (`topic::PROVENANCE`, ARCHITECTURE.md
+/// §7.2). Everything but `reason` is stamped by the kernel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProvenanceRecord {
+    /// Process id.
+    pub pid: u64,
+    /// Parent process id (0: the kernel).
+    pub parent: u64,
+    /// Account the process was started in.
+    pub account: u64,
+    /// BLAKE3 hash of the executable's bytes.
+    pub image: [u8; 32],
+    /// Length of the executable in bytes.
+    pub image_len: u64,
+    /// When it started, ns since the kernel started.
+    pub started_ns: u64,
+    /// One of the [`cause`] constants.
+    pub cause: u32,
+    /// Bytes of `reason` in use.
+    pub reason_len: u32,
+    /// Free text from the spawner: a claim, not checked by the kernel.
+    pub reason: [u8; REASON_MAX],
+}
+
+impl ProvenanceRecord {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 208;
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        Put { out, at: 0 }
+            .u64(self.pid)
+            .u64(self.parent)
+            .u64(self.account)
+            .bytes(&self.image)
+            .u64(self.image_len)
+            .u64(self.started_ns)
+            .u32(self.cause)
+            .u32(self.reason_len)
+            .bytes(&self.reason);
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        let mut g = Get { bytes, at: 0 };
+        Self {
+            pid: g.u64(),
+            parent: g.u64(),
+            account: g.u64(),
+            image: g.array(),
+            image_len: g.u64(),
+            started_ns: g.u64(),
+            cause: g.u32(),
+            reason_len: g.u32(),
+            reason: g.array(),
+        }
+    }
+
+    /// The reason as text.
+    pub fn reason_str(&self) -> &str {
+        let len = (self.reason_len as usize).min(REASON_MAX);
+        core::str::from_utf8(&self.reason[..len]).unwrap_or("?")
+    }
+}
+
+/// Whole-system counters (`topic::SYSTEM`, on the root account only).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SystemStats {
+    /// ns since the kernel started.
+    pub uptime_ns: u64,
+    /// CPUs online.
+    pub cpus: u64,
+    /// RAM managed by the kernel, bytes.
+    pub memory_total: u64,
+    /// RAM not allocated, bytes.
+    pub memory_free: u64,
+    /// System-wide commit limit, bytes.
+    pub commit_limit: u64,
+    /// Memory committed, bytes.
+    pub committed: u64,
+    /// Processes that have not exited.
+    pub processes: u64,
+    /// Live threads (user and kernel).
+    pub threads: u64,
+    /// Timer and wake-up interrupts taken by all CPUs.
+    pub interrupts: u64,
+    /// Thread wake-ups from sleep.
+    pub wakeups: u64,
+}
+
+impl SystemStats {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 80;
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        let mut p = Put { out, at: 0 };
+        for v in [
+            self.uptime_ns,
+            self.cpus,
+            self.memory_total,
+            self.memory_free,
+            self.commit_limit,
+            self.committed,
+            self.processes,
+            self.threads,
+            self.interrupts,
+            self.wakeups,
+        ] {
+            p.u64(v);
+        }
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        let mut g = Get { bytes, at: 0 };
+        Self {
+            uptime_ns: g.u64(),
+            cpus: g.u64(),
+            memory_total: g.u64(),
+            memory_free: g.u64(),
+            commit_limit: g.u64(),
+            committed: g.u64(),
+            processes: g.u64(),
+            threads: g.u64(),
+            interrupts: g.u64(),
+            wakeups: g.u64(),
+        }
+    }
+}
+
+/// Most handles one `process_spawn` passes.
+pub const SPAWN_HANDLES_MAX: usize = 8;
+
+/// Arguments of `process_spawn`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpawnArgs {
+    /// Executable memory object (needs `READ | EXECUTE`).
+    pub image: u32,
+    /// Account to start the process in (needs `MANAGE`).
+    pub account: u32,
+    /// Bytes of the memory object that form the executable.
+    pub image_len: u64,
+    /// Value of `rdi` when the first thread starts.
+    pub arg: u64,
+    /// Process name, UTF-8, zero padded.
+    pub name: [u8; 16],
+    /// Bytes of `reason` in use.
+    pub reason_len: u32,
+    /// Entries of `handles` in use.
+    pub handle_count: u32,
+    /// Why it is started, in the spawner's words (shown as a claim).
+    pub reason: [u8; REASON_MAX],
+    /// Handles to pass (each needs `TRANSFER`) and the rights the new
+    /// process gets on them (a subset of the handle's). The spawner keeps
+    /// its own handles.
+    pub handles: [(u32, u32); SPAWN_HANDLES_MAX],
+}
+
+impl SpawnArgs {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 240;
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        let mut p = Put { out, at: 0 };
+        p.u32(self.image)
+            .u32(self.account)
+            .u64(self.image_len)
+            .u64(self.arg)
+            .bytes(&self.name)
+            .u32(self.reason_len)
+            .u32(self.handle_count)
+            .bytes(&self.reason);
+        for (h, r) in self.handles {
+            p.u32(h).u32(r);
+        }
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        let mut g = Get { bytes, at: 0 };
+        let mut a = Self {
+            image: g.u32(),
+            account: g.u32(),
+            image_len: g.u64(),
+            arg: g.u64(),
+            name: g.array(),
+            reason_len: g.u32(),
+            handle_count: g.u32(),
+            reason: g.array(),
+            handles: [(0, 0); SPAWN_HANDLES_MAX],
+        };
+        for slot in &mut a.handles {
+            *slot = (g.u32(), g.u32());
+        }
+        a
     }
 }

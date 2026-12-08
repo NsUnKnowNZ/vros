@@ -6,7 +6,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
-use vros_rt::{ProcessRecord, println, state};
+use vros_rt::{ProcessRecord, println, startup, state};
 
 vros_rt::entry!(main);
 
@@ -29,10 +29,10 @@ fn main() -> i32 {
     );
 
     let mut records = [ProcessRecord::default(); 16];
-    let total = match vros_rt::process_list(&mut records) {
+    let total = match vros_rt::sys::account_processes(startup::ACCOUNT, &mut records) {
         Ok(n) => n,
         Err(e) => {
-            println!("init: process_list failed: {e:?}");
+            println!("init: listing processes failed: {e:?}");
             return 1;
         }
     };

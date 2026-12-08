@@ -5,7 +5,7 @@
 //! signals are still set: waits are level-triggered).
 
 use crate::object::Object;
-use crate::wait::{Signals, WaitError, signal};
+use crate::wait::{Signals, signal};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use vros_abi::{Error, WaitResult};
@@ -106,7 +106,7 @@ impl WaitSet {
         loop {
             self.signals
                 .wait(signal::SIGNALED, deadline)
-                .map_err(|WaitError::TimedOut| Error::TimedOut)?;
+                .map_err(crate::wait::to_error)?;
             let taken: Vec<WaitResult> = {
                 let mut ready = self.ready.lock();
                 let n = ready.len().min(max);

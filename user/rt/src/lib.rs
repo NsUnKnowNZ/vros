@@ -7,8 +7,9 @@
 
 pub use vros_abi::nr;
 pub use vros_abi::{
-    Denial, Error, ProcessRecord, WaitResult, object_type, perm, rights, signal, startup, state,
-    topic,
+    AccountLimits, AccountStats, Denial, Error, ProcessRecord, ProvenanceRecord, REASON_MAX,
+    SPAWN_HANDLES_MAX, SpawnArgs, SystemStats, WaitResult, cause, object_type, perm, rights,
+    signal, startup, state, topic,
 };
 
 pub mod sys;
@@ -56,21 +57,13 @@ pub fn clock_ns() -> u64 {
     syscall2(nr::CLOCK_GET, 0, 0) as u64
 }
 
-/// Fills `out` with process records; returns how many processes exist.
-pub fn process_list(out: &mut [ProcessRecord]) -> Result<usize, Error> {
-    const MAX: usize = 64;
-    let mut buf = [0u8; MAX * ProcessRecord::SIZE];
-    let cap = out.len().min(MAX);
-    let total = Error::decode(syscall2(nr::PROCESS_LIST, buf.as_mut_ptr() as usize, cap))?;
-    for (record, bytes) in out
-        .iter_mut()
-        .take(total.min(cap))
-        .zip(buf.as_chunks::<{ ProcessRecord::SIZE }>().0)
-    {
-        *record = ProcessRecord::decode(bytes);
-    }
-    Ok(total)
+/// The argument the spawner passed (`SpawnArgs::arg`; 0 for `init`).
+pub fn startup_arg() -> u64 {
+    STARTUP_ARG.load(core::sync::atomic::Ordering::Relaxed)
 }
+
+#[doc(hidden)]
+pub static STARTUP_ARG: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Ends the process.
 pub fn exit(code: i32) -> ! {
@@ -145,14 +138,15 @@ macro_rules! println {
     }};
 }
 
-/// Defines the process entry point `_start`, which runs `$main` and exits with
-/// its return value.
+/// Defines the process entry point `_start`, which records the spawn
+/// argument (in `rdi`), runs `$main` and exits with its return value.
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
         #[allow(unsafe_code)]
         #[unsafe(no_mangle)]
-        extern "C" fn _start() -> ! {
+        extern "C" fn _start(arg: u64) -> ! {
+            $crate::STARTUP_ARG.store(arg, core::sync::atomic::Ordering::Relaxed);
             let main: fn() -> i32 = $main;
             $crate::exit(main())
         }

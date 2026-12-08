@@ -7,7 +7,7 @@
 //! exits, or on the way back to user mode (timer or wake interrupt taken in
 //! user mode, or the end of a system call).
 
-use crate::account::Account;
+use crate::account::{Account, Count};
 use crate::process::Process;
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -61,8 +61,9 @@ pub struct Thread {
     start: SpinLock<Option<Start>>,
     /// Owning process (`None` for kernel threads).
     pub process: Option<Arc<Process>>,
-    /// Account billed for this thread's CPU time.
-    pub account: Arc<Account>,
+    /// Account billed for this thread's CPU time (changes when its process
+    /// moves to another account).
+    account: SpinLock<Arc<Account>>,
     /// CPU time used, in nanoseconds.
     pub cpu_ns: AtomicU64,
     started: AtomicBool,
@@ -85,6 +86,35 @@ impl Thread {
     /// the next time it is queued.
     pub fn set_affinity(&self, mask: u64) {
         self.sched.lock().affinity = mask;
+    }
+
+    /// The account billed for this thread.
+    pub fn account(&self) -> Arc<Account> {
+        self.account.lock().clone()
+    }
+
+    /// Bills the thread to `to` from now on (with that account's weight and
+    /// CPUs). If it is live, its thread count moves from `from` (which the
+    /// caller has checked is its account) to `to`, which must have reserved
+    /// it; returns whether it did.
+    pub fn move_account(&self, from: &Account, to: &Arc<Account>) -> bool {
+        {
+            let mut s = self.sched.lock();
+            s.weight = to.cpu_weight();
+            s.affinity = to.affinity();
+        }
+        let mut account = self.account.lock();
+        let live = self.is_started() && !self.is_dead();
+        if live {
+            from.remove(Count::Threads, 1);
+        }
+        *account = to.clone();
+        live
+    }
+
+    /// Whether the thread has been started.
+    pub fn is_started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
     }
 
     /// CPU time used so far, in nanoseconds (up to its last switch or
@@ -169,8 +199,9 @@ pub fn spawn_kernel(
     name: &str,
     f: impl FnOnce() + Send + 'static,
 ) -> Result<Arc<Thread>, task::OutOfMemory> {
-    let account = current().account.clone();
-    let t = create(name, Start::Kernel(Box::new(f)), None, account)?;
+    let account = current().account();
+    let t = create(name, Start::Kernel(Box::new(f)), None, account.clone())?;
+    account.add(Count::Threads, 1);
     start(&t);
     Ok(t)
 }
@@ -200,7 +231,7 @@ pub fn create(
         start: SpinLock::new(Some(start_with)),
         started: AtomicBool::new(false),
         process,
-        account,
+        account: SpinLock::new(account),
         cpu_ns: AtomicU64::new(0),
         timed_out: AtomicBool::new(false),
         exit_code: AtomicI64::new(0),
@@ -210,11 +241,11 @@ pub fn create(
 }
 
 /// Makes a new thread runnable. Returns `false` if it was already started.
+/// The caller has counted it in its account ([`Count::Threads`]).
 pub fn start(thread: &Arc<Thread>) -> bool {
     if thread.start.lock().is_none() || thread.started.swap(true, Ordering::AcqRel) {
         return false;
     }
-    thread.account.thread_started();
     wake(thread)
 }
 
@@ -230,6 +261,10 @@ extern "C" fn thread_entry(_: usize) -> ! {
             interrupts::enable();
             f();
             exit_current(0)
+        }
+        Some(Start::User { .. }) if stop_requested(&current()) => {
+            let code = current().process.as_ref().map_or(-1, |p| p.exit_code());
+            exit_current(code)
         }
         Some(Start::User { entry, stack, arg }) => vros_keel::user::enter(entry, stack, arg),
         None => exit_current(-1),
@@ -257,14 +292,14 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         start: SpinLock::new(None),
         started: AtomicBool::new(true),
         process: None,
-        account: account.clone(),
+        account: SpinLock::new(account.clone()),
         cpu_ns: AtomicU64::new(0),
         timed_out: AtomicBool::new(false),
         exit_code: AtomicI64::new(0),
         signals: crate::wait::Signals::new(),
         idle: false,
     });
-    account.thread_started();
+    account.add(Count::Threads, 1);
     let idle = Arc::new(Thread {
         id: NEXT_TID.fetch_add(1, Ordering::Relaxed),
         name: alloc::format!("idle{}", cpu::index()),
@@ -280,7 +315,7 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         start: SpinLock::new(None),
         started: AtomicBool::new(true),
         process: None,
-        account,
+        account: SpinLock::new(account),
         cpu_ns: AtomicU64::new(0),
         timed_out: AtomicBool::new(false),
         exit_code: AtomicI64::new(0),
@@ -331,7 +366,7 @@ fn reap() {
 }
 
 fn runnable_here(t: &Thread) -> bool {
-    !t.account.throttled(clock::raw_tsc())
+    !t.account().throttled(clock::raw_tsc())
 }
 
 /// Charges the running thread for the time since it last started running.
@@ -348,7 +383,20 @@ fn charge(t: &Thread, now: u64) {
         ns
     };
     t.cpu_ns.fetch_add(ns, Ordering::Relaxed);
-    t.account.charge_cpu(ns, now);
+    t.account().charge_cpu(ns, now);
+}
+
+/// Bills every running thread for its time up to now, so statistics read
+/// next include it (a thread alone on a tickless CPU is otherwise charged
+/// only when it next switches).
+pub fn charge_running() {
+    let now = clock::raw_tsc();
+    for c in CPUS.iter() {
+        let c = c.lock();
+        if let Some(cur) = c.current.as_ref().filter(|t| !t.idle) {
+            charge(cur, now);
+        }
+    }
 }
 
 /// Picks the next thread from `c`'s queue: among threads whose account is not
@@ -359,7 +407,7 @@ fn pick(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
         .queue
         .iter()
         .enumerate()
-        .filter(|(_, t)| !t.account.throttled(now))
+        .filter(|(_, t)| !t.account().throttled(now))
         .map(|(i, t)| {
             let s = t.sched.lock();
             (i, s.vruntime, s.vruntime + SLICE_NS * NICE0 / s.weight)
@@ -391,17 +439,17 @@ fn program_timer(c: &mut Cpu, now: u64) {
         .current
         .as_ref()
         .filter(|t| !t.idle && !c.need_resched)
-        .map(|t| t.account.clone());
+        .map(|t| t.account());
     if !c.queue.is_empty() && current_account.is_some() {
         next = next.min(c.slice_end);
     }
     if let Some(account) = &current_account
-        && let Some(at) = account.quota_exhausted_at(now)
+        && let Some(at) = account.quota_check_at(now)
     {
         next = next.min(at);
     }
     for t in &c.queue {
-        if let Some(at) = t.account.throttled_until(now) {
+        if let Some(at) = t.account().throttled_until(now) {
             next = next.min(at);
         }
     }
@@ -509,6 +557,33 @@ pub fn preempt_point() {
     if due {
         schedule();
     }
+    let me = current();
+    if stop_requested(&me) {
+        let code = me.process.as_ref().map_or(-1, |p| p.exit_code());
+        drop(me);
+        exit_current(code);
+    }
+}
+
+/// Whether `t`'s process is being killed, so `t` must not go back to user
+/// mode or to sleep.
+pub fn stop_requested(t: &Thread) -> bool {
+    t.process.as_ref().is_some_and(|p| p.killed())
+}
+
+/// Makes `t` notice a kill soon: wakes it if it sleeps, or interrupts the
+/// CPU it runs on so it passes through [`preempt_point`].
+pub fn kick(t: &Arc<Thread>) {
+    if wake(t) {
+        return;
+    }
+    if t.state.load(Ordering::Acquire) == RUNNING {
+        let cpu = t.sched.lock().last_cpu;
+        if cpu != cpu::index() {
+            let apic = CPUS[cpu].lock().apic_id;
+            interrupts::send_wake(apic);
+        }
+    }
 }
 
 /// Marks the current thread as going to sleep. Call before releasing the
@@ -535,7 +610,7 @@ pub fn wake(t: &Arc<Thread>) -> bool {
                     .compare_exchange(BLOCKED, RUNNABLE, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    t.account.count_wakeup();
+                    t.account().count_wakeup();
                     enqueue(t);
                     return true;
                 }
@@ -626,10 +701,9 @@ fn steal() -> Option<Arc<Thread>> {
         if !c.online || c.current.as_ref().is_none_or(|t| t.idle) {
             continue;
         }
-        let pos = c
-            .queue
-            .iter()
-            .position(|t| !t.account.throttled(now) && t.sched.lock().affinity & (1 << here) != 0);
+        let pos = c.queue.iter().position(|t| {
+            !t.account().throttled(now) && t.sched.lock().affinity & (1 << here) != 0
+        });
         if let Some(pos) = pos {
             return Some(c.queue.swap_remove(pos));
         }
@@ -642,8 +716,13 @@ pub fn exit_current(code: i64) -> ! {
     {
         let me = current();
         me.exit_code.store(code, Ordering::Relaxed);
-        me.state.store(DEAD, Ordering::Release);
-        me.account.thread_exited();
+        {
+            // Under the account lock, so `move_account` sees either a live
+            // thread still counted here or a dead one.
+            let account = me.account.lock();
+            me.state.store(DEAD, Ordering::Release);
+            account.remove(Count::Threads, 1);
+        }
         me.signals.set(crate::wait::signal::TERMINATED);
         if let Some(p) = &me.process {
             p.thread_exited(&me);
@@ -661,6 +740,13 @@ pub fn exit_current(code: i64) -> ! {
 pub fn block_until(deadline: Option<u64>, slack: u64) -> bool {
     let me = current();
     me.timed_out.store(false, Ordering::Relaxed);
+    // A thread whose process is being killed does not go to sleep (the
+    // killer sets the flag before waking threads, and the state was set to
+    // BLOCKING before this check, so one of the two sides sees the other).
+    if stop_requested(&me) {
+        me.state.store(RUNNING, Ordering::Release);
+        return false;
+    }
     if let Some(deadline) = deadline {
         let mut c = this_cpu().lock();
         c.timers.push(TimerEntry {
@@ -739,11 +825,11 @@ fn on_timer(from_user: bool) {
         {
             charge(&cur, now);
             let others = !c.queue.is_empty();
-            if (others && now >= c.slice_end) || cur.account.throttled(now) {
+            if (others && now >= c.slice_end) || cur.account().throttled(now) {
                 c.need_resched = true;
             }
         }
-        if c.queue.iter().any(|t| !t.account.throttled(now))
+        if c.queue.iter().any(|t| !t.account().throttled(now))
             && c.current.as_ref().is_none_or(|t| t.idle)
         {
             c.need_resched = true;

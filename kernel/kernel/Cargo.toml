@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 vros-keel = { path = "../keel" }
+vros-blake3 = { path = "../../shared/blake3" }
 vros-abi = { path = "../../shared/abi" }
 vros-bootinfo = { path = "../../shared/bootinfo" }
 vros-elf = { path = "../../shared/elf" }

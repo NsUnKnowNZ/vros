@@ -8,6 +8,7 @@ members = [
     "shared/bootinfo",
     "shared/elf",
     "shared/acpi",
+    "shared/blake3",
     "user/rt",
     "user/init",
     "user/suite",
