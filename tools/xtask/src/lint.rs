@@ -160,6 +160,8 @@ fn clippy() -> Result<()> {
                 "supervisor",
                 "devmgr",
                 "m4check",
+                "blk-virtio",
+                "vros-block",
                 "vros-rt",
                 "vros-virtio",
             ],

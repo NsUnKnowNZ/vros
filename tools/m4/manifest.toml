@@ -64,3 +64,10 @@ name = "test-input"
 image = "bin/m4check"
 pci = { vendor = 0x1af4, device = 0x1052 }
 provides = "test"
+
+[[driver]]
+name = "blk-virtio"
+image = "bin/blk-virtio"
+pci = { vendor = 0x1af4, device = 0x1042 }
+provides = "block"
+memory_mib = 32

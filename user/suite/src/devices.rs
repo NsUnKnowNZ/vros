@@ -325,8 +325,16 @@ pub fn interrupts(cx: &mut Ctx) -> Outcome {
     i8042_command(status, data, 0x20, None)?;
     let config = i8042_read(status, data)?;
     i8042_command(status, data, 0x60, Some(config | 1))?;
-    i8042_drain(status, data)?;
-    ok_or(sys::interrupt_ack(irq1), "ack failed")?;
+    // Bytes drained here may have raised IRQ 1 already; under TCG its
+    // handler can run a while later. Let such stragglers arrive and
+    // acknowledge them before the interrupt the test counts.
+    for _ in 0..10 {
+        i8042_drain(status, data)?;
+        ok_or(sys::interrupt_ack(irq1), "ack failed")?;
+        if sys::object_wait_one(irq1, signal::SIGNALED, ms_from_now(20)).is_err() {
+            break;
+        }
+    }
     i8042_command(status, data, 0xD2, Some(0xAB))?;
     let fired = sys::object_wait_one(irq1, signal::SIGNALED, ms_from_now(1000));
     let byte = i8042_read(status, data);

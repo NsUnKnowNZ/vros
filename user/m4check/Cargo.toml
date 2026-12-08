@@ -13,6 +13,8 @@ bench = false
 
 [dependencies]
 vros-rt = { path = "../rt" }
+vros-block = { path = "../block" }
+vros-blake3 = { path = "../../shared/blake3" }
 
 [lints]
 workspace = true

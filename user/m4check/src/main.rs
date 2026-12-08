@@ -18,6 +18,7 @@
 #![no_main]
 #![deny(unsafe_code)]
 
+use vros_block::{Client, Request};
 use vros_rt::fsproto::{Stat, op, reply_status};
 use vros_rt::process;
 use vros_rt::sys::{self, Handle};
@@ -134,7 +135,13 @@ fn check() -> i32 {
             }
         }
     }
-    // 5. Give the other services time to show their restart behaviour.
+    // 5. The data disk through blk-virtio.
+    if let Some(devmgr) = env::capability("connect:devmgr")
+        && let Err(e) = disk(devmgr)
+    {
+        fail("block", &e);
+    }
+    // 6. Give the other services time to show their restart behaviour.
     vros_rt::thread::sleep_until(clock_ns() + 1_600_000_000);
     if failed == 0 {
         println!("m4check: all checks passed");
@@ -259,4 +266,193 @@ fn serve(client: Handle, restarts: u32) {
         }
     }
     let _ = sys::handle_close(client);
+}
+
+/// Bytes per read request and requests in flight (the data area is 1 MiB).
+const CHUNK: u64 = 256 << 10;
+const IN_FLIGHT: usize = 4;
+
+fn connect_block(devmgr: Handle) -> Result<Client, &'static str> {
+    let ch = process::open_device(devmgr, "block").map_err(|_| "cannot open class block")?;
+    Client::connect(ch).map_err(|_| "block info call failed")
+}
+
+/// Checks refused requests, then reads the whole data disk and prints its
+/// BLAKE3 for the harness to compare.
+fn disk(devmgr: Handle) -> Result<(), &'static str> {
+    let mut c = connect_block(devmgr)?;
+    let info = c.info;
+    if !info.read_only || info.sector_size != 512 || info.max_transfer < CHUNK as u32 {
+        return Err("unexpected device info");
+    }
+    let refused = |c: &mut Client, r: Request, want: Error| -> Result<(), &'static str> {
+        c.submit(r).map_err(|_| "submit failed")?;
+        let done = c
+            .wait(clock_ns() + 5_000_000_000)
+            .map_err(|_| "no completion")?;
+        if done.id != r.id || done.status != want.code() {
+            return Err("a bad request was not refused as expected");
+        }
+        Ok(())
+    };
+    let read = |lba, sectors, offset| Request {
+        op: op_read(),
+        id: 7,
+        lba,
+        sectors,
+        offset,
+    };
+    refused(
+        &mut c,
+        Request {
+            op: vros_rt::blkproto::op::WRITE,
+            ..read(0, 1, 0)
+        },
+        Error::AccessDenied,
+    )?;
+    refused(&mut c, read(info.sectors, 1, 0), Error::InvalidArgument)?;
+    refused(&mut c, read(0, 1, info.data_bytes), Error::InvalidArgument)?;
+    refused(&mut c, read(0, 1024, 0), Error::InvalidArgument)?;
+    let start = clock_ns();
+    let hash = read_all(devmgr, c, info.sectors * 512, None)?;
+    let ms = ((clock_ns() - start) / 1_000_000).max(1);
+    let mut hex = [0u8; 64];
+    for (i, b) in hash.iter().enumerate() {
+        hex[2 * i] = b"0123456789abcdef"[usize::from(b >> 4)];
+        hex[2 * i + 1] = b"0123456789abcdef"[usize::from(b & 15)];
+    }
+    println!(
+        "m4check: read {} MiB through blk-virtio in {ms} ms ({} MiB/s), blake3 {}",
+        (info.sectors * 512) >> 20,
+        ((info.sectors * 512) >> 20) * 1000 / ms,
+        core::str::from_utf8(&hex).unwrap_or("?")
+    );
+    // Again, with blk-virtio killed halfway: devmgr restarts it, this
+    // client reconnects and resubmits what was lost.
+    let c = connect_block(devmgr)?;
+    let half = info.sectors * 512 / 2;
+    let again = read_all(devmgr, c, info.sectors * 512, Some(half))?;
+    println!(
+        "m4check: read again with blk-virtio killed at {} MiB: {}",
+        half >> 20,
+        if again == hash {
+            "same blake3"
+        } else {
+            "DIFFERENT blake3"
+        }
+    );
+    if again != hash {
+        return Err("the read across the driver restart differs");
+    }
+    Ok(())
+}
+
+fn op_read() -> u8 {
+    vros_rt::blkproto::op::READ
+}
+
+/// Reads `bytes` from the start of the device in order, hashing as it
+/// goes. With `kill_at`, asks devmgr to kill the driver once that many
+/// bytes are hashed, then reconnects and submits again what was lost.
+fn read_all(
+    devmgr: Handle,
+    mut c: Client,
+    bytes: u64,
+    kill_at: Option<u64>,
+) -> Result<[u8; 32], &'static str> {
+    let mut hasher = vros_blake3::Hasher::new();
+    // Chunk number held by each in-flight slot, and whether it is done.
+    let mut slot_chunk = [u64::MAX; IN_FLIGHT];
+    let mut done = [false; IN_FLIGHT];
+    let chunks = bytes.div_ceil(CHUNK);
+    let (mut next, mut hashed) = (0u64, 0u64);
+    let mut killed = kill_at.is_none();
+    let mut copy = [0u8; 16 << 10];
+    let submit = |c: &mut Client, slot: usize, chunk: u64| {
+        let len = (bytes - chunk * CHUNK).min(CHUNK);
+        c.submit(Request {
+            op: op_read(),
+            id: slot as u32,
+            lba: chunk * CHUNK / 512,
+            sectors: (len / 512) as u32,
+            offset: slot as u64 * CHUNK,
+        })
+    };
+    while hashed < chunks {
+        // Keep IN_FLIGHT requests going.
+        for slot in 0..IN_FLIGHT {
+            if slot_chunk[slot] == u64::MAX && next < chunks {
+                // Slots are used round-robin so chunks stay in order.
+                if next % IN_FLIGHT as u64 != slot as u64 {
+                    continue;
+                }
+                submit(&mut c, slot, next).map_err(|_| "submit failed")?;
+                slot_chunk[slot] = next;
+                done[slot] = false;
+                next += 1;
+            }
+        }
+        let oldest = (hashed % IN_FLIGHT as u64) as usize;
+        while !done[oldest] {
+            match c.wait(clock_ns() + 10_000_000_000) {
+                Ok(d) => {
+                    let slot = d.id as usize;
+                    if slot >= IN_FLIGHT || d.status != 0 {
+                        return Err("a read failed");
+                    }
+                    done[slot] = true;
+                }
+                Err(Error::PeerClosed) => {
+                    // The driver ended: what is not done was lost.
+                    c.close();
+                    c = reconnect(devmgr)?;
+                    for slot in 0..IN_FLIGHT {
+                        if slot_chunk[slot] != u64::MAX && !done[slot] {
+                            submit(&mut c, slot, slot_chunk[slot])
+                                .map_err(|_| "resubmit failed")?;
+                        }
+                    }
+                }
+                Err(_) => return Err("no completion within 10 s"),
+            }
+        }
+        let len = (bytes - hashed * CHUNK).min(CHUNK) as usize;
+        let base = oldest * CHUNK as usize;
+        for part in (0..len).step_by(copy.len()) {
+            let n = copy.len().min(len - part);
+            if !c.data().copy_out(base + part, &mut copy[..n]) {
+                return Err("data area too small");
+            }
+            // Every sector starts with its own number.
+            let first_lba = (hashed * CHUNK + part as u64) / 512;
+            for (k, sector) in copy[..n].chunks(512).enumerate() {
+                if sector[..8] != (first_lba + k as u64).to_le_bytes() {
+                    return Err("a sector holds another sector's data");
+                }
+            }
+            hasher.update(&copy[..n]);
+        }
+        slot_chunk[oldest] = u64::MAX;
+        hashed += 1;
+        if !killed && kill_at.is_some_and(|k| hashed * CHUNK >= k) {
+            killed = true;
+            let mut buf = [0u8; 64];
+            let n = call(devmgr, b"kill blk-virtio", &mut buf).map_err(|_| "kill call failed")?;
+            reply_status(&buf[..n]).map_err(|_| "devmgr refused to kill blk-virtio")?;
+        }
+    }
+    c.close();
+    Ok(hasher.finalize())
+}
+
+/// Opens a new connection after the driver ended (it may not be back yet:
+/// the request waits in its accept channel).
+fn reconnect(devmgr: Handle) -> Result<Client, &'static str> {
+    let start = clock_ns();
+    let c = connect_block(devmgr)?;
+    println!(
+        "m4check: blk-virtio ended; reconnected in {} ms",
+        (clock_ns() - start) / 1_000_000
+    );
+    Ok(c)
 }

@@ -107,3 +107,19 @@ fn pci_address_packs_fields() {
     assert_eq!(crate::pci::address(1, 2, 3, 4), 0x0001_021C);
     assert_eq!(crate::pci::address(0xFFFF, 0xFF, 31, 7), 0xFFFF_FFFF);
 }
+
+#[test]
+fn block_info_round_trips_and_ring_fits() {
+    use crate::blkproto::{CQ, CQ_ENTRY, ENTRIES, Info, RING_BYTES};
+    let info = Info {
+        sectors: 524_288,
+        sector_size: 512,
+        max_transfer: 256 << 10,
+        data_bytes: 1 << 20,
+        read_only: true,
+    };
+    let mut buf = [0u8; Info::SIZE];
+    info.encode(&mut buf);
+    assert_eq!(Info::decode(&buf), info);
+    assert!(CQ + ENTRIES as usize * CQ_ENTRY <= RING_BYTES);
+}

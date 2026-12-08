@@ -19,3 +19,10 @@ capabilities = ["pci-root", "boot-archive", "spawn", "accept"]
 restart = "always"
 memory_mib = 128
 processes = 8
+
+[[driver]]
+name = "blk-virtio"
+image = "bin/blk-virtio"
+pci = { vendor = 0x1af4, device = 0x1042 }
+provides = "block"
+memory_mib = 32

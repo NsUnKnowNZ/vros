@@ -316,6 +316,7 @@ pub mod pci {
     pub const CAP_PCIE: u8 = 0x10;
 }
 
+pub mod blkproto;
 pub mod block;
 pub mod devproto;
 pub mod fsproto;

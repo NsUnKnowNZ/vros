@@ -1,0 +1,20 @@
+[package]
+name = "blk-virtio"
+description = "virtio-blk driver (modern PCI, one request queue, MSI-X) serving the VROS block protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "blk-virtio"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-virtio = { path = "../virtio" }
+vros-block = { path = "../block" }
+
+[lints]
+workspace = true

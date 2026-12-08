@@ -601,10 +601,22 @@ pub fn run_m4() -> Result<()> {
     }
 }
 
+/// Extra time for the M4 run (256 MiB read and hashed, twice), in
+/// seconds; `VROS_M4_TIMEOUT` overrides it.
+fn m4_extra() -> Duration {
+    Duration::from_secs(
+        std::env::var("VROS_M4_TIMEOUT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(300),
+    )
+}
+
 fn m4_check(image: &build::Image, smp: u32) -> Result<bool> {
-    let session = boot(&image.path, smp, false, Duration::ZERO)?;
+    let session = boot(&image.path, smp, false, m4_extra())?;
     let mut checks = Vec::new();
     supervisor_checks(&session, &mut checks);
+    block_checks(&session, &mut checks)?;
     exit_checks(&session, &mut checks);
     let ok = checks.iter().all(|c| c.ok);
     let report = session_report(
@@ -618,6 +630,55 @@ fn m4_check(image: &build::Image, smp: u32) -> Result<bool> {
     );
     print_report(&format!("m4-smp{smp}-report.txt"), &report, ok);
     Ok(ok)
+}
+
+/// blk-virtio: the whole data disk read through it hashes as the harness
+/// wrote it.
+fn block_checks(session: &Session, checks: &mut Vec<Check>) -> Result<()> {
+    let (_, want) = crate::disk::data_disk()?;
+    let line = session.lines.iter().find_map(|(_, l)| {
+        l.split("m4check: read ")
+            .nth(1)
+            .filter(|r| r.contains("through blk-virtio"))
+    });
+    let got = line.and_then(|l| l.rsplit("blake3 ").next());
+    checks.push(Check {
+        name: "the 256 MiB data disk read through blk-virtio matches (BLAKE3)",
+        ok: got.is_some_and(|g| g.trim() == want),
+        detail: line.map_or("no read line from m4check".into(), |l| {
+            format!("{} (harness {want})", l.trim())
+        }),
+    });
+    // Killed halfway through a second read: restarted within 500 ms (host
+    // time between devmgr's kill and its restart lines), same hash.
+    let at = |needle: &str| {
+        session
+            .lines
+            .iter()
+            .find(|(_, l)| l.contains(needle))
+            .map(|(t, _)| *t)
+    };
+    let kill = at("devmgr: killing blk-virtio");
+    let restart_ms = kill.and_then(|k| {
+        session
+            .lines
+            .iter()
+            .find(|(t, l)| *t >= k && l.contains("devmgr: started blk-virtio (pid"))
+            .map(|(t, _)| t.duration_since(k).as_millis())
+    });
+    let same = session.lines.iter().any(|(_, l)| {
+        l.contains("m4check: read again with blk-virtio killed at") && l.ends_with("same blake3")
+    });
+    checks.push(Check {
+        name: "blk-virtio killed mid-read: back within 500 ms, client reconnects, same BLAKE3",
+        ok: same && restart_ms.is_some_and(|ms| ms <= 500),
+        detail: format!(
+            "restart {} (host time), hash {}",
+            restart_ms.map_or("not seen".into(), |ms| format!("{ms} ms")),
+            if same { "same" } else { "not confirmed" }
+        ),
+    });
+    Ok(())
 }
 
 /// The supervisor and the services of `tools/m4/manifest.toml`.

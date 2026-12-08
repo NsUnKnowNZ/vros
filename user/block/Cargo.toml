@@ -1,0 +1,13 @@
+[package]
+name = "vros-block"
+description = "Both sides of the VROS block protocol (vros_abi::blkproto): the client and the driver's view of the ring."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-rt = { path = "../rt" }
+
+[lints]
+workspace = true
