@@ -306,6 +306,16 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&user_program("blk-virtio", target_dir)?)?,
         ),
         (
+            "bin/input-ps2".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("input-ps2", target_dir)?)?,
+        ),
+        (
+            "bin/input-virtio".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("input-virtio", target_dir)?)?,
+        ),
+        (
             "bin/devmgr".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("devmgr", target_dir)?)?,

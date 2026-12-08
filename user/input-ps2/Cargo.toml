@@ -1,0 +1,20 @@
+[package]
+name = "input-ps2"
+description = "PS/2 keyboard driver (i8042, scan code set 1): key events as HID usages to its clients."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "input-ps2"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-input = { path = "../input" }
+
+
+[lints]
+workspace = true

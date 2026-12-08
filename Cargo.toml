@@ -25,6 +25,9 @@ members = [
     "user/devmgr",
     "user/block",
     "user/blk-virtio",
+    "user/input",
+    "user/input-virtio",
+    "user/input-ps2",
     "tools/xtask",
 ]
 # Plain `cargo build` at the root only builds the host tool; every other crate is

@@ -102,6 +102,18 @@ fn timeout() -> Duration {
 /// waits for the harness (taking a screenshot first if `screenshot`), the
 /// machine exits, or the timeout (plus `extra` for long runs) passes.
 fn boot(image: &std::path::Path, smp: u32, screenshot: bool, extra: Duration) -> Result<Session> {
+    boot_with(image, smp, screenshot, extra, &mut |_| Vec::new())
+}
+
+/// [`boot`], and for each serial line, runs the QMP commands `hook`
+/// returns for it (to type keys when the guest asks for them).
+fn boot_with(
+    image: &std::path::Path,
+    smp: u32,
+    screenshot: bool,
+    extra: Duration,
+    hook: &mut dyn FnMut(&str) -> Vec<String>,
+) -> Result<Session> {
     let timeout = timeout() + extra;
     let port = free_port();
     let serial_port = free_port();
@@ -183,6 +195,12 @@ fn boot(image: &std::path::Path, smp: u32, screenshot: bool, extra: Duration) ->
             Ok(entry) => {
                 let waiting = entry.1.contains(WAITING);
                 let fatal = entry.1.contains("FATAL") || entry.1.contains("PANIC");
+                let commands = hook(&entry.1);
+                if !commands.is_empty()
+                    && let Err(e) = crate::screen::qmp(port, &commands)
+                {
+                    failure = Some(format!("QMP failed: {e}"));
+                }
                 lines.push(entry);
                 if fatal {
                     failure = Some("the kernel reported a fatal error".to_string());
@@ -613,7 +631,24 @@ fn m4_extra() -> Duration {
 }
 
 fn m4_check(image: &build::Image, smp: u32) -> Result<bool> {
-    let session = boot(&image.path, smp, false, m4_extra())?;
+    // m4check asks for keys on each keyboard in turn.
+    let mut hook = |line: &str| -> Vec<String> {
+        let keys: &[&str] = if line.contains("m4check: ready for keys on input-virtio") {
+            &["a", "b", "c"]
+        } else if line.contains("m4check: ready for keys on input-ps2") {
+            &["x", "y", "z"]
+        } else {
+            &[]
+        };
+        keys.iter()
+            .map(|k| {
+                format!(
+                    "{{\"execute\":\"send-key\",\"arguments\":{{\"keys\":[{{\"type\":\"qcode\",\"data\":\"{k}\"}}]}}}}"
+                )
+            })
+            .collect()
+    };
+    let session = boot_with(&image.path, smp, false, m4_extra(), &mut hook)?;
     let mut checks = Vec::new();
     supervisor_checks(&session, &mut checks);
     block_checks(&session, &mut checks)?;
@@ -753,17 +788,26 @@ fn supervisor_checks(session: &Session, checks: &mut Vec<Check>) {
         detail: kept.unwrap_or("no log report for chatty").to_string(),
     });
     let restarted = text.iter().find_map(|l| {
-        l.split("m4check: test-input killed, reset, restarted and answered again in ")
+        l.split("m4check: test-driver killed, reset, restarted and answered again in ")
             .nth(1)
     });
     checks.push(Check {
         name: "devmgr starts a driver per matching device, resets and restarts it after a kill, clients reconnect",
-        ok: has("devmgr: started test-input (pid")
+        ok: has("devmgr: started test-driver (pid")
             && has("was killed after")
             && has("function reset; restarting in 0 ms")
-            && has("test-input: driving 1af4:1052 (VROS_RESTARTS=1)")
+            && has("test-driver: driving 1af4:1044 (VROS_RESTARTS=1)")
             && restarted.is_some(),
         detail: restarted.map_or("no restart line from m4check".into(), |r| format!("back in {r}")),
+    });
+    checks.push(Check {
+        name: "keys typed through QMP arrive from input-virtio, then from input-ps2 (HID usages)",
+        ok: has("m4check: keys arrived: a b c from input-virtio, x y z from input-ps2"),
+        detail: if has("m4check: keys arrived") {
+            "a b c via virtio-input, x y z via the i8042 after input-virtio was stopped".into()
+        } else {
+            "no keys line from m4check".into()
+        },
     });
     checks.push(Check {
         name: "init starts the supervisor and ends with it",

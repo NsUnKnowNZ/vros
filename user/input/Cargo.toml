@@ -1,0 +1,10 @@
+[package]
+name = "vros-input"
+description = "Input events (HID usages) and the key code tables the input drivers translate from."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

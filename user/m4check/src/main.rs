@@ -12,13 +12,14 @@
 //! - `chatty`: writes 4 KiB of log lines, then stays up (log ring limit).
 //!
 //! Started by `devmgr` (no role argument, a `device` capability), it is
-//! the test driver `test-input`: it checks what `devmgr` gave it, then
+//! the test driver `test-driver`: it checks what `devmgr` gave it, then
 //! answers `ping` from clients with `pong <restarts>`.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
 use vros_block::{Client, Request};
+use vros_input::Event;
 use vros_rt::fsproto::{Stat, op, reply_status};
 use vros_rt::process;
 use vros_rt::sys::{self, Handle};
@@ -141,7 +142,14 @@ fn check() -> i32 {
     {
         fail("block", &e);
     }
-    // 6. Give the other services time to show their restart behaviour.
+    // 6. Keys typed through QMP arrive from input-virtio, then, once it is
+    // stopped, from input-ps2.
+    if let Some(devmgr) = env::capability("connect:devmgr")
+        && let Err(e) = keys(devmgr)
+    {
+        fail("keys", &e);
+    }
+    // 7. Give the other services time to show their restart behaviour.
     vros_rt::thread::sleep_until(clock_ns() + 1_600_000_000);
     if failed == 0 {
         println!("m4check: all checks passed");
@@ -188,7 +196,7 @@ fn devices(devmgr: Handle) -> Result<(), &'static str> {
         return Err("first instance is not restart 0");
     }
     let start = clock_ns();
-    let n = call(devmgr, b"kill test-input", &mut buf).map_err(|_| "kill call failed")?;
+    let n = call(devmgr, b"kill test-driver", &mut buf).map_err(|_| "kill call failed")?;
     reply_status(&buf[..n]).map_err(|_| "devmgr refused to kill")?;
     if sys::object_wait_one(first, signal::PEER_CLOSED, clock_ns() + 2_000_000_000).is_err() {
         return Err("the killed driver's channel did not close");
@@ -198,7 +206,7 @@ fn devices(devmgr: Handle) -> Result<(), &'static str> {
         return Err("second instance is not restart 1");
     }
     println!(
-        "m4check: test-input killed, reset, restarted and answered again in {} ms",
+        "m4check: test-driver killed, reset, restarted and answered again in {} ms",
         (clock_ns() - start) / 1_000_000
     );
     let n = call(devmgr, b"bogus", &mut buf).map_err(|_| "bogus call failed")?;
@@ -218,7 +226,7 @@ fn driver(restarts: u32) -> i32 {
         env::capability("domain"),
         env::capability("accept"),
     ) else {
-        println!("test-input: FAILED: missing capabilities");
+        println!("test-driver: FAILED: missing capabilities");
         return 1;
     };
     let id = sys::pci_config_read(device, pci::VENDOR_ID, 4).unwrap_or(0);
@@ -227,7 +235,7 @@ fn driver(restarts: u32) -> i32 {
         sys::handle_info(domain).map(|(k, _)| k),
     );
     if types != (Ok(object_type::PCI_DEVICE), Ok(object_type::IOMMU_DOMAIN)) {
-        println!("test-input: FAILED: wrong handle types {types:?}");
+        println!("test-driver: FAILED: wrong handle types {types:?}");
         return 1;
     }
     // Attached to its domain, so it may master the bus and get buffers.
@@ -236,11 +244,11 @@ fn driver(restarts: u32) -> i32 {
     if sys::pci_config_write(device, pci::COMMAND, 2, command | master).is_err()
         || sys::dma_buffer_create(domain, 4096).is_err()
     {
-        println!("test-input: FAILED: no bus mastering or DMA buffer in its domain");
+        println!("test-driver: FAILED: no bus mastering or DMA buffer in its domain");
         return 1;
     }
     println!(
-        "test-input: driving {:04x}:{:04x} (VROS_RESTARTS={restarts})",
+        "test-driver: driving {:04x}:{:04x} (VROS_RESTARTS={restarts})",
         id & 0xFFFF,
         id >> 16
     );
@@ -455,4 +463,67 @@ fn reconnect(devmgr: Handle) -> Result<Client, &'static str> {
         (clock_ns() - start) / 1_000_000
     );
     Ok(c)
+}
+
+/// Opens a keyboard driver and waits until it has taken the connection on.
+fn open_keyboard(devmgr: Handle, name: &str) -> Result<Handle, &'static str> {
+    let ch = process::open_device(devmgr, name).map_err(|_| "cannot open a keyboard driver")?;
+    let mut buf = [0u8; 64];
+    call(ch, b"sync", &mut buf).map_err(|_| "the keyboard driver does not answer")?;
+    Ok(ch)
+}
+
+/// Waits up to 10 s for `want` events on `ch`.
+fn expect_keys(ch: Handle, want: &[Event]) -> Result<(), &'static str> {
+    let deadline = clock_ns() + 10_000_000_000;
+    let mut seen = 0;
+    let mut buf = [0u8; 256];
+    while seen < want.len() {
+        let got = sys::channel_recv(ch, &mut buf, &mut [], deadline)
+            .map_err(|_| "not all key events arrived within 10 s")?;
+        for chunk in buf[..got.bytes].as_chunks::<{ Event::SIZE }>().0 {
+            let e = Event::decode(chunk);
+            if want.get(seen) != Some(&e) {
+                println!("m4check: key event {seen}: got {e:?}");
+                return Err("unexpected key event");
+            }
+            seen += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Press and release of each usage, in order.
+fn typed(usages: [u16; 3]) -> [Event; 6] {
+    core::array::from_fn(|i| Event::key(usages[i / 2], i % 2 == 0))
+}
+
+fn keys(devmgr: Handle) -> Result<(), &'static str> {
+    let virtio = open_keyboard(devmgr, "input-virtio")?;
+    let ps2 = open_keyboard(devmgr, "input-ps2")?;
+    println!("m4check: ready for keys on input-virtio");
+    // a, b, c
+    expect_keys(virtio, &typed([0x04, 0x05, 0x06]))?;
+    let mut buf = [0u8; 64];
+    if !matches!(
+        sys::channel_recv(ps2, &mut buf, &mut [], 1),
+        Err(Error::ShouldWait | Error::TimedOut)
+    ) {
+        return Err("input-ps2 saw keys while input-virtio was active");
+    }
+    // Without its driver (reset by devmgr), QEMU sends keys to the i8042.
+    let n = call(devmgr, b"stop input-virtio", &mut buf).map_err(|_| "stop call failed")?;
+    reply_status(&buf[..n]).map_err(|_| "devmgr refused to stop input-virtio")?;
+    if sys::object_wait_one(virtio, signal::PEER_CLOSED, clock_ns() + 2_000_000_000).is_err() {
+        return Err("input-virtio's channel did not close");
+    }
+    vros_rt::thread::sleep_until(clock_ns() + 300_000_000);
+    println!("m4check: ready for keys on input-ps2");
+    // x, y, z
+    expect_keys(ps2, &typed([0x1B, 0x1C, 0x1D]))?;
+    println!("m4check: keys arrived: a b c from input-virtio, x y z from input-ps2");
+    for h in [virtio, ps2] {
+        let _ = sys::handle_close(h);
+    }
+    Ok(())
 }

@@ -172,6 +172,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "input-ps2"
+version = "0.1.0"
+dependencies = [
+ "vros-input",
+ "vros-rt",
+]
+
+[[package]]
+name = "input-virtio"
+version = "0.1.0"
+dependencies = [
+ "vros-input",
+ "vros-rt",
+ "vros-virtio",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -193,6 +210,7 @@ version = "0.1.0"
 dependencies = [
  "vros-blake3",
  "vros-block",
+ "vros-input",
  "vros-rt",
 ]
 
@@ -520,6 +538,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vros-elf"
+version = "0.1.0"
+
+[[package]]
+name = "vros-input"
 version = "0.1.0"
 
 [[package]]

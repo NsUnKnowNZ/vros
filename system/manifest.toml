@@ -26,3 +26,15 @@ image = "bin/blk-virtio"
 pci = { vendor = 0x1af4, device = 0x1042 }
 provides = "block"
 memory_mib = 32
+
+[[driver]]
+name = "input-virtio"
+image = "bin/input-virtio"
+pci = { vendor = 0x1af4, device = 0x1052 }
+provides = "input"
+
+[[driver]]
+name = "input-ps2"
+image = "bin/input-ps2"
+legacy = "i8042"
+provides = "input"

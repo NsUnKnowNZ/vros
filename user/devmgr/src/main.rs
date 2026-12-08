@@ -10,6 +10,10 @@
 //! - `accept`: a channel bringing client connections. `devmgr` keeps both
 //!   ends, so connections wait there while a driver restarts.
 //!
+//! The i8042 driver (`legacy = "i8042"`) gets `status` and `data` (its
+//! two ports), `irq` (IRQ 1) and `accept` instead; `devmgr` makes them
+//! once and keeps them across restarts.
+//!
 //! When a driver ends, `devmgr` drops its domain (bus mastering goes off),
 //! resets the function (function level reset where the function has one),
 //! and starts the driver again: at once the first time, then after 100 ms,
@@ -17,7 +21,8 @@
 //! ask for a driver by class (`vros_abi::devproto`).
 //!
 //! Started by the supervisor with `pci-root`, `boot-archive`, `spawn` and
-//! `accept`; `--test-controls` allows `kill` requests (test images).
+//! `accept`; `--test-controls` allows `kill` and `stop` requests (test
+//! images).
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -64,11 +69,16 @@ struct Instance {
     started_ns: u64,
 }
 
-/// One driver for one function.
+/// One driver for one function (or for the i8042).
 struct Drv {
     spec: Driver,
-    address: u32,
+    /// The PCI function, or `None` for the i8042.
+    address: Option<u32>,
     device: Handle,
+    /// i8042: its status port, data port and IRQ 1, kept across restarts.
+    legacy: Option<[Handle; 3]>,
+    /// Stopped on request (test images): not restarted.
+    stopped: bool,
     account: Handle,
     /// Both ends of its connection channel: (ours, the driver's).
     accept: (Handle, Handle),
@@ -109,6 +119,16 @@ fn main() -> i32 {
         return 1;
     };
     let mut drivers = Vec::new();
+    for spec in manifest
+        .driver
+        .iter()
+        .filter(|d| d.enabled && d.legacy.as_deref() == Some("i8042"))
+    {
+        match prepare_i8042(&given, spec) {
+            Ok(d) => drivers.push(d),
+            Err(e) => println!("devmgr: cannot prepare {} for the i8042: {e:?}", spec.name),
+        }
+    }
     for (address, vendor, device) in enumerate(given.root) {
         let Some(spec) = manifest.driver.iter().find(|d| {
             d.enabled
@@ -122,7 +142,7 @@ fn main() -> i32 {
             Err(e) => println!(
                 "devmgr: cannot prepare {} for {}: {e:?}",
                 spec.name,
-                bdf(address)
+                bdf(Some(address))
             ),
         }
     }
@@ -164,7 +184,10 @@ fn given() -> Result<Given, &'static str> {
     })
 }
 
-fn bdf(address: u32) -> String {
+fn bdf(address: Option<u32>) -> String {
+    let Some(address) = address else {
+        return String::from("the i8042");
+    };
     format!(
         "{:02x}:{:02x}.{}",
         (address >> 8) & 0xFF,
@@ -213,6 +236,22 @@ fn enumerate(root: Handle) -> Vec<(u32, u16, u16)> {
 
 fn prepare(given: &Given, spec: &Driver, address: u32) -> Result<Drv, Error> {
     let device = sys::pci_device_get(given.root, address)?;
+    let mut d = new_drv(given, spec, device)?;
+    d.address = Some(address);
+    Ok(d)
+}
+
+/// The i8042 (PS/2 controller): its two ports and IRQ 1, made once.
+fn prepare_i8042(given: &Given, spec: &Driver) -> Result<Drv, Error> {
+    let status = sys::ioport_range_create(given.root, 0x64, 1)?;
+    let data = sys::ioport_range_create(given.root, 0x60, 1)?;
+    let irq = sys::interrupt_bind(given.root, 1)?;
+    let mut d = new_drv(given, spec, 0)?;
+    d.legacy = Some([status, data, irq]);
+    Ok(d)
+}
+
+fn new_drv(given: &Given, spec: &Driver, device: Handle) -> Result<Drv, Error> {
     let account = sys::account_create(given.account, &spec.name)?;
     sys::account_set_limits(
         account,
@@ -229,8 +268,10 @@ fn prepare(given: &Given, spec: &Driver, address: u32) -> Result<Drv, Error> {
     )?;
     Ok(Drv {
         spec: spec.clone(),
-        address,
+        address: None,
         device,
+        legacy: None,
+        stopped: false,
         account,
         accept: sys::channel_create()?,
         domain: None,
@@ -284,7 +325,7 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
     };
     // A fresh domain for every instance: nothing the last one mapped stays
     // reachable by the device.
-    if d.domain.is_none() {
+    if d.domain.is_none() && d.legacy.is_none() {
         let domain =
             sys::iommu_domain_create(given.root).map_err(|e| format!("no domain: {e:?}"))?;
         if let Err(e) = sys::iommu_attach(domain, d.device) {
@@ -293,10 +334,20 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
         }
         d.domain = Some(domain);
     }
-    let domain = d.domain.unwrap_or_default();
+    let (names, handles): ([&[u8]; 3], [Handle; 3]) = match d.legacy {
+        Some(legacy) => (
+            [b"VROS_CAP_status", b"VROS_CAP_data", b"VROS_CAP_irq"],
+            legacy,
+        ),
+        None => (
+            [b"VROS_CAP_device", b"VROS_CAP_domain", b"VROS_CAP_accept"],
+            [d.device, d.domain.unwrap_or_default(), d.accept.1],
+        ),
+    };
+    let all = [handles[0], handles[1], handles[2], d.accept.1];
+    let extra = &all[..if d.legacy.is_some() { 4 } else { 3 }];
     let image = sys::mo_copy(given.archive_mo, file.offset as u64, file.data.len() as u64)
         .map_err(|e| format!("cannot load {}: {e:?}", d.spec.image))?;
-    let extra = [d.device, domain, d.accept.1];
     let mut s = Spawn {
         image,
         image_len: file.data.len() as u64,
@@ -308,20 +359,21 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
         stdio: [Stdio::Null, given.stdout, given.stdout],
         namespace: None,
         spawn_account: None,
-        extra: &extra,
+        extra,
     };
     let numbers: Vec<String> = (0..extra.len())
         .map(|n| format!("{}", s.extra_number(n)))
         .collect();
-    let env_pairs: [(&[u8], &[u8]); 4] = [
-        (b"VROS_CAP_device", numbers[0].as_bytes()),
-        (b"VROS_CAP_domain", numbers[1].as_bytes()),
-        (b"VROS_CAP_accept", numbers[2].as_bytes()),
-        (b"VROS_RESTARTS", &[]),
-    ];
     let restarts = format!("{}", d.restarts);
-    let mut env = env_pairs;
-    env[3].1 = restarts.as_bytes();
+    let mut env: Vec<(&[u8], &[u8])> = names
+        .iter()
+        .zip(&numbers)
+        .map(|(n, v)| (*n, v.as_bytes()))
+        .collect();
+    if d.legacy.is_some() {
+        env.push((b"VROS_CAP_accept", numbers[3].as_bytes()));
+    }
+    env.push((b"VROS_RESTARTS", restarts.as_bytes()));
     let args: [&[u8]; 1] = [d.spec.image.as_bytes()];
     s.env = &env;
     s.args = &args;
@@ -360,10 +412,13 @@ fn ended(d: &mut Drv, inst: Instance) {
     if let Some(domain) = d.domain.take() {
         let _ = sys::handle_close(domain);
     }
-    let reset = match sys::pci_reset(d.device) {
+    let reset = match d
+        .address
+        .map_or(Err(Error::NotFound), |_| sys::pci_reset(d.device))
+    {
         Ok(()) => "function reset",
         Err(Error::NotFound) => {
-            if !core::mem::replace(&mut d.no_reset, true) {
+            if d.address.is_some() && !core::mem::replace(&mut d.no_reset, true) {
                 println!(
                     "devmgr: {} has no function level reset; the driver resets the device itself",
                     bdf(d.address)
@@ -374,6 +429,13 @@ fn ended(d: &mut Drv, inst: Instance) {
         Err(_) => "reset failed",
     };
     let ran_ms = (vros_rt::clock_ns() - inst.started_ns) / 1_000_000;
+    if d.stopped {
+        println!(
+            "devmgr: {} (pid {}) {why} after {ran_ms} ms; {reset}; stopped as asked",
+            d.spec.name, inst.pid
+        );
+        return;
+    }
     if ran_ms >= STABLE_MS {
         d.backoff_ms = 0;
     }
@@ -491,7 +553,11 @@ fn serve(
         } else if let Some(name) = request.strip_prefix(devproto::KILL)
             && given.test_controls
         {
-            (kill(drivers, name), None)
+            (kill(drivers, name, false), None)
+        } else if let Some(name) = request.strip_prefix(devproto::STOP)
+            && given.test_controls
+        {
+            (kill(drivers, name, true), None)
         } else {
             (Err(Error::InvalidArgument), None)
         };
@@ -510,7 +576,7 @@ fn serve(
 fn open(drivers: &[Drv], class: &[u8], client: &str) -> Result<Handle, Error> {
     let d = drivers
         .iter()
-        .find(|d| d.spec.provides.as_bytes() == class)
+        .find(|d| d.spec.provides.as_bytes() == class || d.spec.name.as_bytes() == class)
         .ok_or(Error::NotFound)?;
     let (ours, theirs) = sys::channel_create()?;
     if let Err(e) = sys::channel_send(d.accept.0, client.as_bytes(), &[theirs]) {
@@ -521,15 +587,19 @@ fn open(drivers: &[Drv], class: &[u8], client: &str) -> Result<Handle, Error> {
     Ok(ours)
 }
 
-fn kill(drivers: &[Drv], name: &[u8]) -> Result<(), Error> {
+/// Ends a driver; `stop`: for good.
+fn kill(drivers: &mut [Drv], name: &[u8], stop: bool) -> Result<(), Error> {
     let d = drivers
-        .iter()
+        .iter_mut()
         .find(|d| d.spec.name.as_bytes() == name)
         .ok_or(Error::NotFound)?;
     let inst = d.instance.as_ref().ok_or(Error::NotFound)?;
     println!(
-        "devmgr: killing {} (pid {}) as asked",
-        d.spec.name, inst.pid
+        "devmgr: {} {} (pid {}) as asked",
+        if stop { "stopping" } else { "killing" },
+        d.spec.name,
+        inst.pid
     );
+    d.stopped |= stop;
     process::kill(inst.process)
 }

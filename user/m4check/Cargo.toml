@@ -14,6 +14,7 @@ bench = false
 [dependencies]
 vros-rt = { path = "../rt" }
 vros-block = { path = "../block" }
+vros-input = { path = "../input" }
 vros-blake3 = { path = "../../shared/blake3" }
 
 [lints]

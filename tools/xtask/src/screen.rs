@@ -104,6 +104,21 @@ impl Rgb {
 
 /// Takes a screenshot through QMP on `port`, saving the PPM to `path`.
 pub fn screendump(port: u16, path: &Path) -> Result<Rgb> {
+    let _ = std::fs::remove_file(path);
+    let file = path.to_string_lossy().replace('\\', "\\\\");
+    qmp(
+        port,
+        &[format!(
+            "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}"
+        )],
+    )?;
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read screendump: {e}"))?;
+    Rgb::parse_ppm(&bytes)
+}
+
+/// Runs QMP commands (JSON objects, one per entry) on `port`, in order,
+/// each after the previous one returned.
+pub fn qmp(port: u16, commands: &[String]) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let stream = loop {
         match TcpStream::connect(("127.0.0.1", port)) {
@@ -118,10 +133,12 @@ pub fn screendump(port: u16, path: &Path) -> Result<Rgb> {
     let mut writer = stream.try_clone().map_err(|e| e.to_string())?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    let expect_return = |reader: &mut BufReader<TcpStream>, line: &mut String| -> Result<()> {
+    let mut expect_return = || -> Result<()> {
         loop {
             line.clear();
-            reader.read_line(line).map_err(|e| format!("QMP: {e}"))?;
+            reader
+                .read_line(&mut line)
+                .map_err(|e| format!("QMP: {e}"))?;
             if line.contains("\"return\"") {
                 return Ok(());
             }
@@ -130,20 +147,15 @@ pub fn screendump(port: u16, path: &Path) -> Result<Rgb> {
             }
         }
     };
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("QMP greeting: {e}"))?;
-    writer
-        .write_all(b"{\"execute\":\"qmp_capabilities\"}\n")
-        .map_err(|e| e.to_string())?;
-    expect_return(&mut reader, &mut line)?;
-    let _ = std::fs::remove_file(path);
-    let file = path.to_string_lossy().replace('\\', "\\\\");
-    let cmd = format!("{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}\n");
-    writer
-        .write_all(cmd.as_bytes())
-        .map_err(|e| e.to_string())?;
-    expect_return(&mut reader, &mut line)?;
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read screendump: {e}"))?;
-    Rgb::parse_ppm(&bytes)
+    // Capabilities negotiation first; the greeting line is skipped while
+    // waiting for its return.
+    for command in std::iter::once("{\"execute\":\"qmp_capabilities\"}")
+        .chain(commands.iter().map(String::as_str))
+    {
+        writer
+            .write_all(format!("{command}\n").as_bytes())
+            .map_err(|e| e.to_string())?;
+        expect_return()?;
+    }
+    Ok(())
 }

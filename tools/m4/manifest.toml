@@ -57,12 +57,12 @@ args = ["chatty"]
 restart = "always"
 log_kib = 1
 
-# The virtio keyboard (behind a PCI Express root port, so it can do a
-# function level reset) with a test driver that answers pings.
+# virtio-rng (behind a PCI Express root port, so it can do a function
+# level reset) with a test driver that answers pings.
 [[driver]]
-name = "test-input"
+name = "test-driver"
 image = "bin/m4check"
-pci = { vendor = 0x1af4, device = 0x1052 }
+pci = { vendor = 0x1af4, device = 0x1044 }
 provides = "test"
 
 [[driver]]
@@ -71,3 +71,15 @@ image = "bin/blk-virtio"
 pci = { vendor = 0x1af4, device = 0x1042 }
 provides = "block"
 memory_mib = 32
+
+[[driver]]
+name = "input-virtio"
+image = "bin/input-virtio"
+pci = { vendor = 0x1af4, device = 0x1052 }
+provides = "input"
+
+[[driver]]
+name = "input-ps2"
+image = "bin/input-ps2"
+legacy = "i8042"
+provides = "input"
