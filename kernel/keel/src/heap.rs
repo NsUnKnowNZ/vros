@@ -77,11 +77,8 @@ unsafe impl GlobalAlloc for KernelHeap {
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         let Some(class) = class_of(layout) else {
-            let pages = (layout.size() as u64).div_ceil(FRAME_SIZE);
-            let phys = ptr as u64 - PHYS_OFFSET;
-            for i in 0..pages {
-                frames::free(phys + i * FRAME_SIZE);
-            }
+            // The whole buddy block from `alloc_contiguous` goes back at once.
+            let _ = frames::free(ptr as u64 - PHYS_OFFSET);
             return;
         };
         let mut free = self.free.lock();

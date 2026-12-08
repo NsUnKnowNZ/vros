@@ -168,8 +168,19 @@ fn cargo(
     Ok(target_dir.join(triple).join("release"))
 }
 
+/// Which disk image to build; they differ only in `BOOT.CFG`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// `build/vros.img`, for people.
+    Normal,
+    /// `build/vros-test.img`: exits QEMU when `init` exits (M1 exit test).
+    Test,
+    /// `build/vros-suite.img`: also runs the kernel test suite before `init`.
+    Suite,
+}
+
 /// Builds the bootloader, kernel and init, and assembles the disk image.
-pub fn image(test: bool, target_dir: Option<&Path>) -> Result<Image> {
+pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let target_dir = target_dir.map_or_else(|| root().join("target"), Path::to_path_buf);
     // /Brepro: hash-based PE timestamp instead of the build time; /DEBUG:NONE: no
     // PDB reference (its GUID depends on build paths).
@@ -210,8 +221,11 @@ pub fn image(test: bool, target_dir: Option<&Path>) -> Result<Image> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
     let mut config = String::from("resolution = 1280x800\n");
-    if test {
+    if kind != Kind::Normal {
         config.push_str("test_exit = true\n");
+    }
+    if kind == Kind::Suite {
+        config.push_str("kernel_tests = true\n");
     }
     let pieces = [
         ("bootloader", boot.len(), hex_sha256(&boot)),
@@ -236,7 +250,11 @@ pub fn image(test: bool, target_dir: Option<&Path>) -> Result<Image> {
         std::fs::write(&file, bytes)
             .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     }
-    let name = if test { "vros-test.img" } else { "vros.img" };
+    let name = match kind {
+        Kind::Normal => "vros.img",
+        Kind::Test => "vros-test.img",
+        Kind::Suite => "vros-suite.img",
+    };
     let path = out_dir.join(name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let sha256 = hex_sha256(&disk);
@@ -264,7 +282,7 @@ pub fn repro() -> Result<()> {
     for run in ["a", "b"] {
         let dir = base.join(run);
         let _ = std::fs::remove_dir_all(&dir);
-        let img = image(true, Some(&dir))?;
+        let img = image(Kind::Test, Some(&dir))?;
         println!("build {run}: {}", img.sha256);
         hashes.push(img.sha256);
     }

@@ -15,9 +15,12 @@ cites it.
    `PHYS_OFFSET + phys`, writable and non-executable. Device memory is never in
    the direct map; it is mapped separately with the right cache attributes
    (framebuffer write-through, local APIC uncached).
-3. **Frames have one owner.** A frame from `frames::alloc` belongs to its caller
-   until passed to `frames::free`. Free frames hold the free-list link in their
-   first 8 bytes.
+3. **Frames have one owner.** A block from `frames::alloc*` belongs to its
+   caller until passed to `frames::free`. Free-list links live in the frame
+   metadata array, not in the frames; `free` refuses an address that does not
+   head an allocated block, so a double free is caught rather than corrupting
+   the lists. The metadata array is carved from usable memory once, at
+   `frames::init`, and is never handed out.
 4. **Page-table pages are typed kernel memory.** They are never mapped into user
    space, and are only accessed through an exclusively borrowed
    `AddressSpace`. Every address space maps the kernel half identically (the

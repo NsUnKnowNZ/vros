@@ -132,7 +132,7 @@ pub enum Mode {
     /// server at `serial` that QEMU waits on before starting the machine (more
     /// dependable than stdio pipes on Windows, and nothing is lost before the
     /// harness connects).
-    Test { qmp: u16, serial: u16 },
+    Test { qmp: u16, serial: u16, smp: u32 },
 }
 
 /// Starts QEMU on `image`; also returns the command line, for reports.
@@ -144,13 +144,16 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         "q35",
         "-m",
         "2G",
-        "-smp",
-        "1",
         "-nodefaults",
         "-no-reboot",
         "-vga",
         "std",
     ]);
+    let smp = match mode {
+        Mode::Interactive => 1,
+        Mode::Test { smp, .. } => *smp,
+    };
+    cmd.arg("-smp").arg(smp.to_string());
     let cpu = std::env::var("VROS_QEMU_CPU").unwrap_or_else(|_| "max".into());
     cmd.args(["-cpu", &cpu]);
     for accel in accelerators() {
@@ -176,7 +179,7 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
             cmd.args(["-serial", "stdio"]);
             cmd.stdin(Stdio::inherit()).stdout(Stdio::inherit());
         }
-        Mode::Test { qmp, serial } => {
+        Mode::Test { qmp, serial, .. } => {
             cmd.arg("-serial")
                 .arg(format!("tcp:127.0.0.1:{serial},server=on,wait=on"));
             cmd.args([

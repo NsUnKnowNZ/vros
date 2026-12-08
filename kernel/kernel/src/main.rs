@@ -12,11 +12,12 @@
 extern crate alloc;
 
 mod console;
+mod ktest;
 mod log;
 mod process;
 mod syscalls;
 
-use vros_bootinfo::FLAG_TEST_EXIT;
+use vros_bootinfo::{FLAG_KERNEL_TESTS, FLAG_TEST_EXIT};
 use vros_keel::{cpu, interrupts};
 
 #[global_allocator]
@@ -43,9 +44,7 @@ fn main(boot_info: u64) -> ! {
 
     let report = match vros_keel::init(info) {
         Ok(report) => report,
-        Err(e) => fail(format_args!(
-            "kernel: FATAL: cannot build page tables: {e:?}"
-        )),
+        Err(e) => fail(format_args!("kernel: FATAL: early setup failed: {e:?}")),
     };
     let p = report.protections;
     kprintln!(
@@ -74,6 +73,10 @@ fn main(boot_info: u64) -> ! {
         timer.tsc_hz / 1_000_000,
         timer.lapic_hz / 1_000_000
     );
+
+    if info.flags & FLAG_KERNEL_TESTS != 0 {
+        ktest::run();
+    }
 
     syscalls::install();
     let (space, entry, stack_top) = match process::load_init(info) {

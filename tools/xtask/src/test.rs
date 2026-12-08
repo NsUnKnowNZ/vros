@@ -63,24 +63,43 @@ fn free_port() -> u16 {
         .map_or(4444, |a| a.port())
 }
 
-/// Runs the test; `bless` replaces the golden image with this run's screen.
-pub fn run(bless: bool) -> Result<()> {
-    let image = build::image(true, None)?;
-    println!("test image: {}", image.summary());
-    let timeout = Duration::from_secs(
+/// One headless boot of a test image.
+struct Session {
+    /// Timestamped serial lines.
+    lines: Vec<(Instant, String)>,
+    /// Framebuffer at the "waiting for the harness" point, if requested.
+    screen: Option<Rgb>,
+    status: Option<std::process::ExitStatus>,
+    /// Why the run ended early (fatal error, timeout, screenshot failure).
+    failure: Option<String>,
+    qemu_errors: String,
+    command: String,
+    elapsed: f64,
+}
+
+fn timeout() -> Duration {
+    Duration::from_secs(
         std::env::var("VROS_TEST_TIMEOUT")
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(30),
-    );
+    )
+}
+
+/// Boots `image` with `smp` CPUs and collects serial output until the kernel
+/// waits for the harness (taking a screenshot first if `screenshot`), the
+/// machine exits, or the timeout passes.
+fn boot(image: &std::path::Path, smp: u32, screenshot: bool) -> Result<Session> {
+    let timeout = timeout();
     let port = free_port();
     let serial_port = free_port();
     let start = Instant::now();
     let (mut child, command) = qemu::spawn(
-        &image.path,
+        image,
         &qemu::Mode::Test {
             qmp: port,
             serial: serial_port,
+            smp,
         },
     )?;
     let mut stderr = child.stderr.take().ok_or("no QEMU stderr")?;
@@ -157,10 +176,12 @@ pub fn run(bless: bool) -> Result<()> {
                     failure = Some("the kernel reported a fatal error".to_string());
                 }
                 if waiting {
-                    let shot = root().join("build").join("screen.ppm");
-                    match screendump(port, &shot) {
-                        Ok(rgb) => screen = Some(rgb),
-                        Err(e) => failure = Some(format!("screenshot failed: {e}")),
+                    if screenshot {
+                        let shot = root().join("build").join("screen.ppm");
+                        match screendump(port, &shot) {
+                            Ok(rgb) => screen = Some(rgb),
+                            Err(e) => failure = Some(format!("screenshot failed: {e}")),
+                        }
                     }
                     let _ = stdin.write_all(b"x");
                     let _ = stdin.flush();
@@ -194,8 +215,150 @@ pub fn run(bless: bool) -> Result<()> {
     while let Ok(entry) = rx.try_recv() {
         lines.push(entry);
     }
-    let qemu_errors = qemu_stderr(&err_rx);
+    Ok(Session {
+        lines,
+        screen,
+        status,
+        failure,
+        qemu_errors: qemu_stderr(&err_rx),
+        command,
+        elapsed: start.elapsed().as_secs_f64(),
+    })
+}
 
+/// Runs every exit test: the M1 boot test on one CPU, then the kernel test
+/// suite on 1 and 4 CPUs. `bless` replaces the golden image.
+pub fn run(bless: bool) -> Result<()> {
+    let m1 = m1(bless);
+    let suite = build::image(build::Kind::Suite, None).and_then(|image| {
+        println!("suite image: {}", image.summary());
+        let mut ok = true;
+        for smp in [1, 4] {
+            ok &= suite(&image, smp)?;
+        }
+        Ok(ok)
+    });
+    match (m1, suite) {
+        (Ok(true), Ok(true)) => {
+            println!("exit tests: PASSED (reports in build/)");
+            Ok(())
+        }
+        (Err(e), _) | (_, Err(e)) => Err(e),
+        _ => Err("exit tests FAILED (reports in build/)".into()),
+    }
+}
+
+fn print_report(name: &str, report: &str, passed: bool) {
+    let _ = std::fs::write(root().join("build").join(name), report);
+    if passed {
+        for line in report.lines().filter(|l| l.starts_with("[PASS]")) {
+            println!("{line}");
+        }
+    } else {
+        println!("{report}");
+    }
+}
+
+fn session_report(title: &str, session: &Session, checks: &[Check]) -> String {
+    let mut report = format!("{title}\nqemu: {}\n\n", session.command);
+    for c in checks {
+        report.push_str(&format!(
+            "[{}] {}: {}\n",
+            if c.ok { "PASS" } else { "FAIL" },
+            c.name,
+            c.detail
+        ));
+    }
+    report.push_str("\nserial log:\n");
+    for (_, line) in &session.lines {
+        report.push_str(line);
+        report.push('\n');
+    }
+    if !session.qemu_errors.trim().is_empty() {
+        report.push_str("\nQEMU stderr:\n");
+        report.push_str(&session.qemu_errors);
+    }
+    report
+}
+
+fn accel_label() -> &'static str {
+    if qemu::accelerated() {
+        "hardware acceleration"
+    } else {
+        "TCG (no hardware acceleration)"
+    }
+}
+
+fn exit_checks(session: &Session, checks: &mut Vec<Check>) {
+    let code = session.status.and_then(|s| s.code());
+    checks.push(Check {
+        name: "QEMU exits via isa-debug-exit (success)",
+        ok: code == Some(QEMU_SUCCESS),
+        detail: code.map_or("did not exit".into(), |c| format!("exit status {c}")),
+    });
+    let limit = timeout().as_secs_f64();
+    checks.push(Check {
+        name: "within the timeout",
+        ok: session.failure.is_none() && session.elapsed <= limit + 10.0,
+        detail: session
+            .failure
+            .clone()
+            .unwrap_or_else(|| format!("{:.1} s (limit {limit} s)", session.elapsed)),
+    });
+}
+
+/// The kernel (and later user) test suite: every `test:` line must say `ok`
+/// and the summary must report no failures.
+fn suite(image: &build::Image, smp: u32) -> Result<bool> {
+    let session = boot(&image.path, smp, false)?;
+    let mut checks = Vec::new();
+    let tests: Vec<&str> = session
+        .lines
+        .iter()
+        .filter_map(|(_, l)| l.strip_prefix("test: "))
+        .collect();
+    let failed: Vec<&str> = tests
+        .iter()
+        .copied()
+        .filter(|t| !t.ends_with("... ok"))
+        .collect();
+    let summary = session
+        .lines
+        .iter()
+        .find_map(|(_, l)| l.strip_prefix("tests: "));
+    checks.push(Check {
+        name: "kernel test suite",
+        ok: !tests.is_empty()
+            && failed.is_empty()
+            && summary.is_some_and(|s| s.ends_with(" 0 failed")),
+        detail: if failed.is_empty() {
+            summary.unwrap_or("no summary line").to_string()
+        } else {
+            format!("failed: {}", failed.join("; "))
+        },
+    });
+    exit_checks(&session, &mut checks);
+    let passed = checks.iter().all(|c| c.ok);
+    let mut report = session_report(
+        &format!(
+            "VROS test suite, {smp} CPU(s) ({})\nimage sha256 {}",
+            accel_label(),
+            image.sha256
+        ),
+        &session,
+        &checks,
+    );
+    report.push('\n');
+    print_report(&format!("suite-smp{smp}-report.txt"), &report, passed);
+    Ok(passed)
+}
+
+/// Milestone 1 exit criterion (ROADMAP.md, M1).
+fn m1(bless: bool) -> Result<bool> {
+    let image = build::image(build::Kind::Test, None)?;
+    println!("test image: {}", image.summary());
+    let session = boot(&image.path, 1, true)?;
+    let Session { lines, screen, .. } = &session;
     let text: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
     let find = |needle: &str| text.iter().position(|l| l.contains(needle));
     let mut checks = Vec::new();
@@ -320,57 +483,21 @@ pub fn run(bless: bool) -> Result<()> {
     }
 
     // 5. Exit status.
-    let code = status.and_then(|s| s.code());
-    checks.push(Check {
-        name: "QEMU exits via isa-debug-exit (success)",
-        ok: code == Some(QEMU_SUCCESS),
-        detail: code.map_or("did not exit".into(), |c| format!("exit status {c}")),
-    });
-    let elapsed = start.elapsed().as_secs_f64();
-    checks.push(Check {
-        name: "within the timeout",
-        ok: failure.is_none() && elapsed <= timeout.as_secs_f64() + 10.0,
-        detail: failure
-            .clone()
-            .unwrap_or_else(|| format!("{elapsed:.1} s (limit {} s)", timeout.as_secs())),
-    });
-
-    let accel = if qemu::accelerated() {
-        "hardware acceleration"
-    } else {
-        "TCG (no hardware acceleration)"
-    };
-    let mut report = format!(
-        "VROS Milestone 1 exit test ({accel})\nimage sha256 {}\nqemu: {command}\n\n",
-        image.sha256
-    );
-    for c in &checks {
-        report.push_str(&format!(
-            "[{}] {}: {}\n",
-            if c.ok { "PASS" } else { "FAIL" },
-            c.name,
-            c.detail
-        ));
-    }
-    report.push_str("\nserial log:\n");
-    for line in &text {
-        report.push_str(line);
-        report.push('\n');
-    }
-    if !qemu_errors.trim().is_empty() {
-        report.push_str("\nQEMU stderr:\n");
-        report.push_str(&qemu_errors);
-    }
-    let _ = std::fs::write(root().join("build").join("test-report.txt"), &report);
+    exit_checks(&session, &mut checks);
     let passed = checks.iter().all(|c| c.ok);
-    if passed {
-        for c in &checks {
-            println!("[PASS] {}: {}", c.name, c.detail);
-        }
-        println!("M1 exit test: PASSED (report: build/test-report.txt)");
-        Ok(())
-    } else {
-        println!("{report}");
-        Err("M1 exit test FAILED".into())
-    }
+    let report = session_report(
+        &format!(
+            "VROS Milestone 1 exit test ({})\nimage sha256 {}",
+            accel_label(),
+            image.sha256
+        ),
+        &session,
+        &checks,
+    );
+    print_report("test-report.txt", &report, passed);
+    println!(
+        "M1 exit test: {} (report: build/test-report.txt)",
+        if passed { "PASSED" } else { "FAILED" }
+    );
+    Ok(passed)
 }
