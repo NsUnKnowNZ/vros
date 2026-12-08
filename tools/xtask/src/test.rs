@@ -367,6 +367,13 @@ fn suite(image: &build::Image, smp: u32) -> Result<bool> {
     );
     report.push('\n');
     print_report(&format!("suite-smp{smp}-report.txt"), &report, passed);
+    // Measured values go to the console too: CI logs are the only place
+    // they can be read from outside the runner.
+    for (_, l) in &session.lines {
+        if let Some(m) = l.split("measure: ").nth(1) {
+            println!("  measure ({smp} CPU): {m}");
+        }
+    }
     Ok(passed)
 }
 
