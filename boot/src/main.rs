@@ -13,8 +13,10 @@
 extern crate alloc;
 
 mod config;
+mod generation;
 #[allow(unsafe_code)]
 mod handoff;
+mod menu;
 mod paging;
 
 use alloc::vec::Vec;
@@ -66,10 +68,31 @@ fn boot(boot_tsc: u64) -> Result<Never, &'static str> {
         Ok(text) => config::Config::parse(&text),
         Err(_) => config::Config::default(),
     };
-    let kernel_file = read_file(&mut fs, cstr16!("\\VROS\\KERNEL"))?;
-    let init_file = read_file(&mut fs, cstr16!("\\VROS\\INIT"))?;
-    // The boot archive is optional (images without std programs have none).
-    let archive_file = fs.read(Path::new(cstr16!("\\VROS\\ARCHIVE"))).ok();
+    // Which system (M15): a generation's base package from the store, or
+    // generation 0, the files on this partition.
+    let choice = generation::choose(if menu::space_held() {
+        menu::run(&generation::entries())
+    } else {
+        None
+    });
+    if let Some(why) = &choice.why {
+        println!("boot: {why}; starting the boot partition's system (generation 0)");
+    }
+    let (generation, fell_back_from) = (choice.generation, choice.fell_back_from);
+    let (kernel_file, init_file, archive_file, base) = match choice.base {
+        Some(b) => {
+            println!("boot: generation {generation}: {} from the store", b.name);
+            (b.kernel, b.init, Some(b.archive), b.name)
+        }
+        None => {
+            let kernel = read_file(&mut fs, cstr16!("\\VROS\\KERNEL"))?;
+            let init = read_file(&mut fs, cstr16!("\\VROS\\INIT"))?;
+            // The boot archive is optional (images without std programs
+            // have none).
+            let archive = fs.read(Path::new(cstr16!("\\VROS\\ARCHIVE"))).ok();
+            (kernel, init, archive, alloc::string::String::new())
+        }
+    };
     drop(fs);
 
     // Kernel image: one physically contiguous block covering all segments.
@@ -164,6 +187,14 @@ fn boot(boot_tsc: u64) -> Result<Never, &'static str> {
         archive_len,
         rsdp,
         framebuffer,
+        generation,
+        fell_back_from,
+        base: {
+            let mut b = [0u8; vros_bootinfo::BASE_LEN];
+            let n = base.len().min(b.len());
+            b[..n].copy_from_slice(&base.as_bytes()[..n]);
+            b
+        },
         region_count: 0,
         regions: [MemoryRegion::default(); MAX_REGIONS],
     };

@@ -648,9 +648,17 @@ can show any process's log with one keystroke (DESIGN.md).
    `\EFI\BOOT\BOOTX64.EFI` (`vros-boot`) from the EFI system partition.
 2. **`vros-boot`** (UEFI application):
    - records a TSC timestamp (boot-time measurement starts here);
-   - reads `\VROS\boot.toml`, the kernel ELF and the boot image (a read-only
-     archive holding `init`, `supervisor`, `devmgr`, drivers, services, and the
-     default manifest) via the UEFI Simple File System protocol;
+   - reads `\VROS\boot.toml`, then picks the system (M15, docs/plans/M15.md):
+     while Space is held it shows a menu of generations; otherwise it opens
+     the VRFS volume read only through the firmware's block I/O, takes the
+     current generation (the last good one after two failed starts, counted
+     in the firmware variable `VrosBootTries`) and loads that generation's
+     `vros-base` package from the store, checked by BLAKE3 against its lock;
+   - the package holds the kernel ELF and the boot image (a read-only
+     archive holding `init`, `supervisor`, `devmgr`, drivers, services, and
+     the default manifest); without a volume, a generation or a base that
+     checks out, the same files come from the EFI system partition
+     (generation 0, the rescue) via the UEFI Simple File System protocol;
    - picks a GOP framebuffer mode (the configured one, otherwise the mode the
      firmware is already using);
    - finds the ACPI RSDP;

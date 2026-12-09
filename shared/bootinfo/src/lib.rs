@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 /// Bumped whenever the layout of [`BootInfo`] changes.
-pub const BOOTINFO_VERSION: u32 = 2;
+pub const BOOTINFO_VERSION: u32 = 3;
 
 /// Base of the direct map of physical memory in the kernel half.
 pub const PHYS_OFFSET: u64 = 0xFFFF_8000_0000_0000;
@@ -121,13 +121,31 @@ pub struct BootInfo {
     pub rsdp: u64,
     /// The boot framebuffer.
     pub framebuffer: Framebuffer,
+    /// The system generation started (M15), whose packages the store
+    /// runs: 0 = none (the rescue system on the boot partition).
+    pub generation: u32,
+    /// The generation the bootloader fell back from after its second
+    /// failed start, 0 if none.
+    pub fell_back_from: u32,
+    /// `name version` of the base package started from the store
+    /// (`vros-base 0.2.0`), zero-padded; empty = the boot partition's.
+    pub base: [u8; BASE_LEN],
     /// Number of valid entries in `regions`.
     pub region_count: u64,
     /// Physical memory map, sorted by address.
     pub regions: [MemoryRegion; MAX_REGIONS],
 }
 
+/// Length of [`BootInfo::base`].
+pub const BASE_LEN: usize = 32;
+
 impl BootInfo {
+    /// [`BootInfo::base`] as text.
+    pub fn base_str(&self) -> &str {
+        let n = self.base.iter().position(|&b| b == 0).unwrap_or(BASE_LEN);
+        core::str::from_utf8(&self.base[..n]).unwrap_or("?")
+    }
+
     /// The valid part of the memory map.
     pub fn regions(&self) -> &[MemoryRegion] {
         let n = (self.region_count as usize).min(MAX_REGIONS);

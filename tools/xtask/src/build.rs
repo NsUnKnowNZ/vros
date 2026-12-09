@@ -776,38 +776,28 @@ pub enum Kind {
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
-pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
-    let target_dir = target_dir.map_or_else(|| root().join("target"), Path::to_path_buf);
-    // /Brepro: hash-based PE timestamp instead of the build time; /DEBUG:NONE: no
-    // PDB reference (its GUID depends on build paths).
-    let boot = cargo(
-        "vros-boot",
-        "x86_64-unknown-uefi",
-        &["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"],
-        &[],
-        &[],
-        &target_dir,
-    )?
-    .join("vros-boot.efi");
+/// The system's files for `kind`: kernel ELF, init, and the boot archive
+/// when the kind has one (also what `vros-base` packs, M15).
+pub fn system_files(kind: Kind, target_dir: &Path) -> Result<(Vec<u8>, Vec<u8>, Option<Vec<u8>>)> {
     let kernel = cargo(
         "vros-kernel",
         "x86_64-unknown-none",
         &["-Crelocation-model=static"],
         &[],
         &[],
-        &target_dir,
+        target_dir,
     )?
     .join("vros-kernel");
     // The suite image runs the user test program as its first process, the
     // std image the test runner, which runs programs from the boot archive.
     let init = match kind {
-        Kind::Suite => user_program("suite", &target_dir)?,
-        Kind::Std | Kind::Exit => user_program("runner", &target_dir)?,
-        _ => user_program("init", &target_dir)?,
+        Kind::Suite => user_program("suite", target_dir)?,
+        Kind::Std | Kind::Exit => user_program("runner", target_dir)?,
+        _ => user_program("init", target_dir)?,
     };
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let archive = match kind {
-        Kind::Std | Kind::Exit => Some(std_archive(&target_dir, kind)?),
+        Kind::Std | Kind::Exit => Some(std_archive(target_dir, kind)?),
         Kind::Normal
         | Kind::M4
         | Kind::M5
@@ -826,10 +816,29 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M14
         | Kind::M14NeverGood
         | Kind::Soak
-        | Kind::Metrics => Some(system_archive(&target_dir, kind)?),
+        | Kind::Metrics => Some(system_archive(target_dir, kind)?),
         _ => None,
     };
-    let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
+    Ok((read(&kernel)?, read(&init)?, archive))
+}
+
+pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
+    let target_dir = target_dir.map_or_else(|| root().join("target"), Path::to_path_buf);
+    // /Brepro: hash-based PE timestamp instead of the build time; /DEBUG:NONE: no
+    // PDB reference (its GUID depends on build paths).
+    let boot = cargo(
+        "vros-boot",
+        "x86_64-unknown-uefi",
+        &["-Clink-arg=/Brepro", "-Clink-arg=/DEBUG:NONE"],
+        &[],
+        &[],
+        &target_dir,
+    )?
+    .join("vros-boot.efi");
+    let (kernel, init, archive) = system_files(kind, &target_dir)?;
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
+    let boot = read(&boot)?;
+
     let mut config = String::from("resolution = 1280x800\n");
     if kind != Kind::Normal {
         config.push_str("test_exit = true\n");

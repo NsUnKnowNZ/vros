@@ -451,3 +451,13 @@ fn template_gets_commit_and_toolchain() {
             .to_toml()
     );
 }
+
+#[test]
+fn the_base_package_needs_no_app() {
+    let base = HELLO
+        .split("[[app]]")
+        .next()
+        .unwrap()
+        .replace("name = \"hello\"", "name = \"vros-base\"");
+    assert!(Meta::parse(&base).is_ok());
+}

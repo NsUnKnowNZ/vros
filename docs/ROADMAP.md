@@ -246,6 +246,22 @@ press, and a program's line cannot approve it; a generation that never
 starts well falls back on the next boot; packages from Windows and Linux CI
 are byte-identical.
 
+### M15: Whole-system generations (M)
+**Scope:** the kernel, init and boot archive as one package, `vros-base`, in
+the store (docs/plans/M15.md): the bootloader reads the store and starts the
+current generation's base, counts failed starts in a firmware variable and
+falls back to the last good generation, shows a boot menu while Space is
+held, and keeps the boot partition's system as generation 0.
+**Exit criterion** (`cargo xtask test --m15`): `vros-base` installed from a
+USB repository starts after a restart; upgrade and `vros rollback` take
+effect at the next start and hold; a base whose init cannot start, and one
+whose shell never starts well, each fall back after two starts; the menu
+starts generation 0 for one boot; a changed byte in the stored base starts
+the boot partition's system with the reason shown; 30 kills during base
+changes each leave the old or new generation, and the next boot starts it;
+boot to the first frame within 1 s on KVM; base packages byte-identical from
+Windows and Linux CI.
+
 ---
 
 ## Phase 2: Real hardware

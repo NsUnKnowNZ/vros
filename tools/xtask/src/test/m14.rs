@@ -90,20 +90,24 @@ fn repositories() -> Result<Vec<(String, Vec<u8>)>> {
     Ok(files)
 }
 
-fn has(what: &str) -> Box<dyn Fn(&str) -> bool> {
+pub(super) fn has(what: &str) -> Box<dyn Fn(&str) -> bool> {
     let what = what.to_string();
     Box::new(move |l: &str| l.contains(&what))
 }
 
 /// Steps that type `line` in the open, empty Command surface and wait
 /// for its answer, then close and reopen the surface.
-fn line_steps(line: &str) -> Vec<Step> {
+pub(super) fn line_steps(line: &str) -> Vec<Step> {
     super::m13::line_steps(line, open_command())
 }
 
 /// Boots, then for each step in turn waits for its line and does its
 /// actions; the session and how many steps were reached.
-fn drive(image: &build::Image, steps: Vec<Step>, extra: u64) -> Result<(Session, usize, usize)> {
+pub(super) fn drive(
+    image: &build::Image,
+    steps: Vec<Step>,
+    extra: u64,
+) -> Result<(Session, usize, usize)> {
     let mut at = 0;
     let n = steps.len();
     let session = boot_with(
@@ -122,12 +126,12 @@ fn drive(image: &build::Image, steps: Vec<Step>, extra: u64) -> Result<(Session,
     Ok((session, at, n))
 }
 
-fn plug_stick() -> String {
+pub(super) fn plug_stick() -> String {
     "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-storage\",\"bus\":\"xhci.0\",\"port\":\"2\",\"drive\":\"stick\",\"id\":\"stick\"}}".into()
 }
 
 /// The answer to `line` in a session.
-fn answer(s: &Session, line: &str) -> String {
+pub(super) fn answer(s: &Session, line: &str) -> String {
     let (ok, no) = (
         format!("shell: {line} answered:"),
         format!("shell: {line} refused:"),
@@ -146,6 +150,9 @@ const UPGRADE: &str = "vros upgrade --from /media/stick/repo2";
 pub fn run() -> Result<()> {
     let image = build::image(build::Kind::M14, None)?;
     println!("M14 image: {}", image.summary());
+    // The bootloader counts failed starts in a firmware variable: keep
+    // the firmware's variables across the boots of this test.
+    qemu::keep_firmware_vars(std::env::var("VROS_M14_ONLY").as_deref() != Ok("kills"));
     let build_dir = root().join("build");
     let disk = build_dir.join("m14-volume.img");
     let stick = build_dir.join("m14-stick.img");
@@ -165,6 +172,7 @@ pub fn run() -> Result<()> {
     let result = scenario(&image, &disk);
     qemu::set_disks(Vec::new());
     qemu::set_usb(None);
+    qemu::fresh_firmware_vars();
     if result? {
         println!("M14 checks: PASSED (reports in build/)");
         Ok(())
@@ -315,7 +323,7 @@ fn scenario(image: &build::Image, disk: &Path) -> Result<bool> {
 
 /// What the volume says is current: the generation and its lock, after
 /// checking every package it pins is in the store with those bytes.
-fn volume_state(disk: &Path) -> Result<(u32, vros_pkg::Lock)> {
+pub(super) fn volume_state(disk: &Path) -> Result<(u32, vros_pkg::Lock)> {
     let text = |names: &[&str]| -> Result<String> {
         String::from_utf8(volume::read_file(disk, names)?).map_err(|_| "not UTF-8".to_string())
     };
@@ -336,7 +344,7 @@ fn volume_state(disk: &Path) -> Result<(u32, vros_pkg::Lock)> {
 
 /// One boot that types `typed` (each in the Command surface) and quits;
 /// its checks, plus whether every step was reached.
-fn one_boot(
+pub(super) fn one_boot(
     title: &str,
     image: &build::Image,
     typed: &[&str],
@@ -416,9 +424,9 @@ fn later_boots(image: &build::Image) -> Result<(String, bool)> {
         let title = format!("M14 boot {n}: the shell never reports a good start ({k} of 2)");
         let want = format!("generation 2: start {k} (not yet known to start well)");
         add(one_boot(&title, &failing, &[], &|s| {
-            let line = lines(s, "store: generation 2: start").join(" / ");
+            let line = lines(s, "boot: generation 2: start").join(" / ");
             vec![Check {
-                name: "the store counts a start of generation 2 that is not yet good",
+                name: "the bootloader counts a start of generation 2 that is not yet good",
                 ok: line.contains(&want),
                 detail: line,
             }]
@@ -429,11 +437,17 @@ fn later_boots(image: &build::Image) -> Result<(String, bool)> {
         image,
         &["vros generations"],
         &|s| {
-            let fell = lines(s, "store: generation 2 did not start twice").join(" / ");
+            let fell = [
+                lines(s, "boot: generation 2 did not start twice"),
+                lines(s, "store: generation 2 did not start twice"),
+            ]
+            .concat()
+            .join(" / ");
             let gens = answer(s, "vros generations");
             vec![Check {
-                name: "after two starts that never became good, the store falls back to generation 1",
-                ok: fell.contains("back to generation 1")
+                name: "after two starts that never became good, the bootloader starts generation 1 and the store makes it current",
+                ok: fell.contains("starting generation 1")
+                    && fell.contains("back to generation 1")
                     && gens.contains("1  current  hello@1.0.0"),
                 detail: format!("{fell} / {gens}"),
             }]

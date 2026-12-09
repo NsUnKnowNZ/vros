@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! cargo xtask package <dir>...            build packages/<name> into build/packages/<name>-<version>.vpkg
+//! cargo xtask package-base                 build the base system (system/base.toml) into build/packages/vros-base-<version>.vpkg
 //! cargo xtask sign-index <dir> [--key F]  index.toml + index.sig for every *.vpkg in <dir>
 //! cargo xtask serve <dir> [--port N]      plain HTTP for a repository on the local network
 //! ```
@@ -116,6 +117,76 @@ pub fn build_in(dir: &Path, out: &Path, edit: &dyn Fn(&str) -> String) -> Result
         hash: package.hash,
         size: file.len(),
     })
+}
+
+/// The base system's `package.toml` template (M15).
+pub const BASE_TEMPLATE: &str = "system/base.toml";
+
+/// Builds `vros-base` (docs/plans/M15.md) for `kind`'s system into `out`,
+/// with `edit` applied to the template first: `package.toml` plus
+/// `base/KERNEL`, `base/INIT` and `base/ARCHIVE`, what the bootloader
+/// starts from the store. `init` replaces init (the M15 test's base
+/// whose init cannot start).
+pub fn build_base(
+    kind: crate::build::Kind,
+    out: &Path,
+    edit: &dyn Fn(&str) -> String,
+    init: Option<&[u8]>,
+) -> Result<Built> {
+    let path = root().join(BASE_TEMPLATE);
+    let template = edit(&String::from_utf8_lossy(&read(&path)?));
+    let meta = vros_pkg::Meta::from_template(&template, &commit()?, &toolchain()?)
+        .map_err(|p| problems(&path, &p))?;
+    if meta.package.name != "vros-base" || !meta.app.is_empty() {
+        return Err(format!(
+            "{}: the base package is named vros-base and lists no apps",
+            path.display()
+        ));
+    }
+    let (kernel, built_init, archive) = crate::build::system_files(kind, &root().join("target"))?;
+    let init = init.map_or(built_init, <[u8]>::to_vec);
+    let archive = archive.ok_or("this image kind has no boot archive")?;
+    let text = meta.to_toml();
+    let file = vros_archive::build(&[
+        (vros_pkg::PACKAGE_TOML, 0, text.as_bytes()),
+        ("base/ARCHIVE", 0, &archive),
+        ("base/INIT", 0, &init),
+        ("base/KERNEL", 0, &kernel),
+    ])?;
+    let package = vros_pkg::Package::parse(&file).map_err(|p| problems(&path, &p))?;
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let version = meta.package.version.clone();
+    let to = out.join(format!("vros-base-{version}.vpkg"));
+    write(&to, &file)?;
+    Ok(Built {
+        name: meta.package.name.clone(),
+        version,
+        path: to,
+        hash: package.hash,
+        size: file.len(),
+    })
+}
+
+/// `cargo xtask package-base`.
+pub fn package_base_cmd(args: &[String]) -> Result<()> {
+    if !args.is_empty() {
+        return Err("usage: cargo xtask package-base".into());
+    }
+    let b = build_base(
+        crate::build::Kind::Normal,
+        &out_dir(),
+        &|t| t.to_string(),
+        None,
+    )?;
+    println!(
+        "package: {} {} {} bytes blake3 {} -> {}",
+        b.name,
+        b.version,
+        b.size,
+        b.hash,
+        b.path.display()
+    );
+    Ok(())
 }
 
 fn problems(dir: &Path, p: &[vros_pkg::Problem]) -> String {

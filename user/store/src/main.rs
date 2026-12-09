@@ -19,7 +19,9 @@ use source::Source;
 use std::collections::{BTreeSet, HashSet};
 use std::os::vros::rt::storeproto as proto;
 use std::os::vros::rt::sys::{self, Handle};
-use std::os::vros::rt::{Error, MESSAGE_BYTES_MAX, WaitResult, object_type, signal};
+use std::os::vros::rt::{
+    BootRecord, Error, MESSAGE_BYTES_MAX, WaitResult, object_type, signal, startup, topic,
+};
 use vros_pkg::{Index, IndexEntry, Lock, Package, Plan, SystemConfig};
 
 /// Where trusted repository keys are (boot archive): lines of 64 hex
@@ -169,6 +171,15 @@ fn read_keys() -> Vec<[u8; 32]> {
         .collect()
 }
 
+/// What the bootloader started (the kernel passes it on).
+fn running() -> BootRecord {
+    let mut b = [0u8; BootRecord::SIZE];
+    match sys::object_inspect(startup::PROCESS, topic::BOOT, &mut b) {
+        Ok(n) if n == b.len() => BootRecord::decode(&b),
+        _ => BootRecord::EMPTY,
+    }
+}
+
 impl Store {
     fn at_start(&mut self) {
         if !state::volume_ready() {
@@ -177,10 +188,18 @@ impl Store {
         }
         self.counted = true;
         state::refresh_lock_copy();
-        match state::count_start() {
-            Ok(Some(line)) => println!("store: {line}"),
-            Ok(None) => {}
-            Err(e) => println!("store: {e}"),
+        let boot = running();
+        match (boot.generation, boot.base_str()) {
+            (0, _) => println!("store: running the boot partition's system (generation 0)"),
+            (n, "") => println!("store: running generation {n} (the boot partition's base)"),
+            (n, base) => println!("store: running generation {n} ({base})"),
+        }
+        if boot.fell_back_from != 0 {
+            match state::after_fall_back(boot.fell_back_from, boot.generation) {
+                Ok(Some(line)) => println!("store: {line}"),
+                Ok(None) => {}
+                Err(e) => println!("store: {e}"),
+            }
         }
         match state::current() {
             Ok(Some(n)) => println!("store: generation {n} is current"),
@@ -604,14 +623,37 @@ fn describe(plan: &Plan, current: &Lock) -> String {
     lines.join("\n")
 }
 
+/// The base package (M15): the bootloader starts it from the store.
+const BASE: &str = vros_pkg::BASE;
+
+/// `; restart to start it (vros-base A -> B)` when going from `from` to
+/// `to` changes the base system, which takes effect at the next start.
+fn restart_note(from: Option<&Lock>, to: &Lock) -> String {
+    let version = |l: Option<&Lock>| {
+        l.and_then(|l| l.get(BASE))
+            .map_or_else(|| "boot partition".to_string(), |p| p.version.clone())
+    };
+    let (a, b) = (version(from), version(Some(to)));
+    let same = from.and_then(|l| l.get(BASE)).map(|p| &p.blake3) == to.get(BASE).map(|p| &p.blake3);
+    if same {
+        String::new()
+    } else {
+        format!("; restart to start it ({BASE} {a} -> {b})")
+    }
+}
+
 /// Makes the plan generation `n`.
 fn commit(p: &Pending, n: u32) -> Result<String, (Error, String)> {
+    let before = state::current_lock().ok();
     state::make_generation(n, &p.config, &p.plan.lock).map_err(failed)?;
     println!(
         "store: generation {n} is current: {}",
         p.summary.replace('\n', "; ")
     );
-    Ok(format!("generation {n} is current"))
+    Ok(format!(
+        "generation {n} is current{}",
+        restart_note(before.as_ref(), &p.plan.lock)
+    ))
 }
 
 fn generations() -> Reply {
@@ -672,9 +714,13 @@ fn rollback(words: &[&str]) -> Reply {
     if to == cur {
         return Ok(format!("generation {cur} is already current"));
     }
+    let note = match (state::lock_of(cur), state::lock_of(to)) {
+        (Ok(a), Ok(b)) => restart_note(Some(&a), &b),
+        _ => String::new(),
+    };
     state::switch(to).map_err(failed)?;
     println!("store: rolled back from generation {cur} to {to}");
-    Ok(format!("generation {to} is current (was {cur})"))
+    Ok(format!("generation {to} is current (was {cur}){note}"))
 }
 
 fn gc() -> Reply {
@@ -690,8 +736,13 @@ fn gc() -> Reply {
         .take(keep)
         .collect();
     kept.extend(cur);
-    // The fallback stays too.
+    // The fallback stays too, and the generation running now (its base
+    // may differ from the current one's until the restart).
     kept.extend(good);
+    let running = running().generation;
+    if running != 0 {
+        kept.insert(running);
+    }
     let mut out = Vec::new();
     for &g in &gens {
         if !kept.contains(&g) {

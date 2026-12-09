@@ -55,7 +55,7 @@ jobs:
       - name: Rebuild the test image for comparison
         run: cargo xtask build --test
       - name: Build the M14 test packages for comparison
-        run: cargo xtask package packages/hello packages/notes
+        run: cargo xtask package packages/hello packages/notes && cargo xtask package-base
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -105,7 +105,7 @@ jobs:
           VROS_ACCEL: tcg
           VROS_TEST_TIMEOUT: "90"
       - name: Build the M14 test packages for comparison
-        run: cargo xtask package packages/hello packages/notes
+        run: cargo xtask package packages/hello packages/notes && cargo xtask package-base
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -137,6 +137,7 @@ jobs:
           - { name: "M9 M11 M12", tests: "m9 m11 m12" }
           - { name: "M10", tests: "m10" }
           - { name: "M14", tests: "m14" }
+          - { name: "M15", tests: "m15" }
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -179,6 +180,7 @@ jobs:
           - { name: "M9 M11 M12", tests: "m9 m11 m12" }
           - { name: "M10", tests: "m10" }
           - { name: "M14", tests: "m14" }
+          - { name: "M15", tests: "m15" }
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
@@ -206,6 +208,7 @@ jobs:
           # TCG boots take ~4x longer: 10 of the 30 M14 kills fit the job
           # (Linux KVM runs all 30).
           VROS_M14_KILLS: "10"
+          VROS_M15_KILLS: "10"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

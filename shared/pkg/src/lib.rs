@@ -265,7 +265,7 @@ impl Meta {
                 format!("version \"{}\": not major.minor.patch", info.version),
             ));
         }
-        if meta.app.is_empty() {
+        if meta.app.is_empty() && info.name != BASE {
             out.push(problem(F, "no [[app]]: a package brings at least one app"));
         }
         let mut names = Vec::new();
@@ -565,9 +565,14 @@ impl Index {
     }
 }
 
+/// The base system package (M15): kernel, init and boot archive, which
+/// the bootloader starts from the store. The one package without apps.
+pub const BASE: &str = "vros-base";
+
 /// Length of an Ed25519 signature (`index.sig`).
 pub const SIGNATURE_LEN: usize = 64;
 
+#[cfg(feature = "signatures")]
 /// Whether `sig` is `key`'s signature of `index` (the bytes of
 /// `index.toml`).
 pub fn verify_index(index: &[u8], sig: &[u8], key: &[u8; 32]) -> bool {
@@ -581,6 +586,7 @@ pub fn verify_index(index: &[u8], sig: &[u8], key: &[u8; 32]) -> bool {
         .is_ok()
 }
 
+#[cfg(feature = "signatures")]
 /// Signs `index` with the secret key `seed` (on the development machine;
 /// `cargo xtask sign-index`).
 pub fn sign_index(index: &[u8], seed: &[u8; 32]) -> [u8; SIGNATURE_LEN] {
@@ -590,6 +596,7 @@ pub fn sign_index(index: &[u8], seed: &[u8; 32]) -> [u8; SIGNATURE_LEN] {
         .to_bytes()
 }
 
+#[cfg(feature = "signatures")]
 /// The public key of the secret key `seed`.
 pub fn public_key(seed: &[u8; 32]) -> [u8; 32] {
     ed25519_dalek::SigningKey::from_bytes(seed)

@@ -760,6 +760,18 @@ impl Apps {
             }
         }
         out.push_str("\n(current? = not yet known to start well)");
+        // What the bootloader started (M15): the kernel passes it on.
+        let mut b = [0u8; vros_rt::BootRecord::SIZE];
+        if let Ok(n) = sys::object_inspect(vros_rt::startup::PROCESS, vros_rt::topic::BOOT, &mut b)
+            && n == b.len()
+        {
+            let r = vros_rt::BootRecord::decode(&b);
+            out.push_str(&match (r.generation, r.base_str()) {
+                (0, _) => String::from("\n(running now: the boot partition's system)"),
+                (n, "") => format!("\n(running now: generation {n}, the boot partition's base)"),
+                (n, base) => format!("\n(running now: generation {n}, {base})"),
+            });
+        }
         Ok(out)
     }
 
