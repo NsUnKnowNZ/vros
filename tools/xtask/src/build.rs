@@ -320,6 +320,16 @@ memory_mib = 16
 "#,
         );
     }
+    if matches!(kind, Kind::M14 | Kind::M14NeverGood) {
+        // The kill test: the store commits and pauses at each step of a
+        // change, so kills land between any two of them.
+        manifest = String::from_utf8_lossy(&manifest)
+            .replace(
+                "image = \"bin/store\"\n",
+                "image = \"bin/store\"\nargs = [\"--step-pause-ms\", \"150\"]\n",
+            )
+            .into_bytes();
+    }
     if kind == Kind::M14NeverGood {
         manifest = String::from_utf8_lossy(&manifest)
             .replace(

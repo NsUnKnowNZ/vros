@@ -482,12 +482,13 @@ fn kills(image: &build::Image, disk: &Path) -> Result<(String, bool)> {
     for i in 1..=count {
         let installed = old_lock.get("notes").is_some();
         let next = highest(disk) + 1;
-        // Half the kills land in the first 200 ms (where the commit is),
-        // half anywhere in 2.5 s.
-        let delay = if i % 2 == 0 {
-            random(200)
-        } else {
+        // The M14 image's store commits and pauses 150 ms at each of the
+        // ~7 steps of a change (about 1 s from the Enter), so most kills
+        // land mid-change; some later.
+        let delay = if i % 3 == 0 {
             random(2500)
+        } else {
+            random(1300)
         };
         let kill = [format!("sleep:{delay}"), "{\"execute\":\"quit\"}".into()];
         let steps: Vec<Step> = if installed {

@@ -18,6 +18,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
+use std::sync::atomic::{AtomicU64, Ordering};
 use vros_pkg::{Lock, Locked, SystemConfig};
 
 pub const ETC: &str = "/volume/etc";
@@ -31,6 +32,19 @@ pub const CURRENT: &str = "/volume/system/current";
 pub const GOOD: &str = "/volume/system/good";
 pub const TRIES: &str = "/volume/system/tries";
 pub const SOURCE: &str = "/volume/system/source";
+
+/// `--step-pause-ms N` (the M14 kill test only): after each step of
+/// making or switching a generation, commit the volume and wait N ms, so
+/// kills land between any two steps with each one already on the disk.
+pub static STEP_PAUSE_MS: AtomicU64 = AtomicU64::new(0);
+
+fn step() {
+    let ms = STEP_PAUSE_MS.load(Ordering::Relaxed);
+    if ms > 0 {
+        sync();
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}
 
 /// Whether the volume is there (fs may find it after we start).
 pub fn volume_ready() -> bool {
@@ -175,11 +189,16 @@ pub fn make_generation(n: u32, config: &SystemConfig, lock: &Lock) -> Result<(),
     let tmp = format!("{GENERATIONS}/.{n}");
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).map_err(|e| format!("{tmp}: {e}"))?;
+    step();
     fs::write(format!("{tmp}/system.toml"), config.to_toml()).map_err(|e| format!("{tmp}: {e}"))?;
+    step();
     fs::write(format!("{tmp}/system.lock"), lock.to_toml()).map_err(|e| format!("{tmp}: {e}"))?;
+    step();
     fs::rename(&tmp, &dir).map_err(|e| format!("{dir}: {e}"))?;
+    step();
     fs::create_dir_all(ETC).map_err(|e| format!("{ETC}: {e}"))?;
     write_file(CONFIG, config.to_toml().as_bytes())?;
+    step();
     switch(n)
 }
 
@@ -187,6 +206,7 @@ pub fn make_generation(n: u32, config: &SystemConfig, lock: &Lock) -> Result<(),
 /// copy in `/volume/etc` and commits.
 pub fn switch(n: u32) -> Result<(), String> {
     write_file(CURRENT, format!("{n}\n").as_bytes())?;
+    step();
     let _ = fs::remove_file(TRIES);
     refresh_lock_copy();
     sync();

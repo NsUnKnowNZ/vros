@@ -58,6 +58,15 @@ fn main() {
         eprintln!("store: needs the exec-grant and accept capabilities");
         std::process::exit(2)
     };
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(ms) = args
+        .iter()
+        .position(|a| a == "--step-pause-ms")
+        .and_then(|i| args.get(i + 1)?.parse::<u64>().ok())
+    {
+        println!("store: --step-pause-ms {ms}: committing and pausing at each step (test)");
+        state::STEP_PAUSE_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
     let keys = read_keys();
     println!("store: {} trusted repository key(s)", keys.len());
     let mut store = Store {
