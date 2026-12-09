@@ -127,8 +127,9 @@ fn main(boot_info: u64) -> ! {
     pci::init(info);
     phase("pci");
     irq::init(info);
+    phase("irq");
     iommu::init(info);
-    phase("irq+iommu");
+    phase("iommu");
     if test_image {
         timer_check();
     }
@@ -138,7 +139,9 @@ fn main(boot_info: u64) -> ! {
     }
 
     let (rdseed, rdrand) = vros_keel::entropy::sources();
-    match random::init() {
+    let seeded = random::init();
+    phase("random");
+    match seeded {
         random::Source::Hardware => kprintln!(
             "kernel: random: seeded from {}",
             if rdseed {
@@ -153,7 +156,7 @@ fn main(boot_info: u64) -> ! {
             kprintln!("kernel: random: WARNING: no RDSEED/RDRAND, seeded from timing only")
         }
     }
-    phase("random");
+    phase("say");
     syscalls::install();
     let (init, thread) = match process::load_init(info, &root) {
         Ok(loaded) => loaded,
