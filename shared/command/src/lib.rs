@@ -1,0 +1,440 @@
+//! The command grammar (DESIGN.md §5, §6.3; M7, docs/plans/M7.md step 3).
+//! Every action in the shell's UI has a command line, and the `vros` CLI
+//! accepts the same lines: this crate parses them into [`Command`] and
+//! prints a [`Command`] back in its one canonical form (parsing what it
+//! prints gives the same command).
+//!
+//! ```text
+//! vros task new
+//! vros task switch N
+//! vros task stop N
+//! vros task limit N --cpu P%
+//! vros run APP [--task N]
+//! vros proc stop|pause|resume|why|log TARGET
+//! vros proc limit TARGET --cpu P%
+//! vros proc pin TARGET --cpus LIST
+//! vros proc class TARGET fair|background
+//! vros ps
+//! vros svc list
+//! vros svc on|off|log NAME
+//! ```
+//!
+//! Tasks are numbered from 1 as the rail shows them. A TARGET names an app
+//! a task started, `task2/hog` (`task2/hog#2` for its second `hog`), so a
+//! recorded line means the same thing on the next boot; `pid:413` names
+//! any process by pid. P% may have one decimal (`12.5%`); a CPU LIST is
+//! like `0-1,3`.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::fmt;
+
+#[cfg(test)]
+mod tests;
+
+/// What a command acts on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// An app task `task` (from 1) started: its `nth` (from 1) instance
+    /// named `name`.
+    App { task: u32, name: String, nth: u32 },
+    /// Any process, by pid.
+    Pid(u64),
+}
+
+/// A process verb without arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verb {
+    Stop,
+    Pause,
+    Resume,
+    Why,
+    Log,
+}
+
+impl Verb {
+    const ALL: [(Verb, &'static str); 5] = [
+        (Verb::Stop, "stop"),
+        (Verb::Pause, "pause"),
+        (Verb::Resume, "resume"),
+        (Verb::Why, "why"),
+        (Verb::Log, "log"),
+    ];
+
+    pub fn word(self) -> &'static str {
+        Self::ALL.iter().find(|(v, _)| *v == self).map_or("", |(_, w)| w)
+    }
+}
+
+/// A service verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SvcVerb {
+    On,
+    Off,
+    Log,
+}
+
+/// One command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    TaskNew,
+    TaskSwitch(u32),
+    TaskStop(u32),
+    /// CPU limit in thousandths of one CPU (100 = 10%).
+    TaskLimit { task: u32, cpu_permille: u32 },
+    Run { app: String, task: Option<u32> },
+    Proc(Verb, Target),
+    Limit { target: Target, cpu_permille: u32 },
+    Pin { target: Target, cpus: u64 },
+    Class { target: Target, background: bool },
+    Ps,
+    SvcList,
+    Svc(SvcVerb, String),
+}
+
+/// Why a line is not a command: what was expected, at which word (from 0,
+/// counting `vros`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseError {
+    pub word: usize,
+    pub message: String,
+}
+
+impl fmt::Display for ParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "word {}: {}", self.word + 1, self.message)
+    }
+}
+
+struct Words<'a> {
+    words: Vec<&'a str>,
+    at: usize,
+}
+
+impl<'a> Words<'a> {
+    fn err<T>(&self, message: &str) -> Result<T, ParseError> {
+        Err(ParseError {
+            word: self.at,
+            message: message.into(),
+        })
+    }
+
+    fn next(&mut self, what: &str) -> Result<&'a str, ParseError> {
+        match self.words.get(self.at) {
+            Some(w) => {
+                self.at += 1;
+                Ok(w)
+            }
+            None => self.err(&alloc::format!("expected {what}")),
+        }
+    }
+
+    fn end(&self) -> Result<(), ParseError> {
+        match self.words.get(self.at) {
+            None => Ok(()),
+            Some(w) => self.err(&alloc::format!("unexpected {w:?}")),
+        }
+    }
+
+    fn number(&mut self, what: &str) -> Result<u32, ParseError> {
+        let w = self.next(what)?;
+        match w.parse::<u32>() {
+            Ok(n) if n > 0 => Ok(n),
+            _ => {
+                self.at -= 1;
+                self.err(&alloc::format!("expected {what}, not {w:?}"))
+            }
+        }
+    }
+
+    fn option(&mut self, name: &str) -> Result<&'a str, ParseError> {
+        let w = self.next(name)?;
+        if w != name {
+            self.at -= 1;
+            return self.err(&alloc::format!("expected {name}"));
+        }
+        self.next(&alloc::format!("a value after {name}"))
+    }
+
+    fn percent(&mut self) -> Result<u32, ParseError> {
+        let w = self.option("--cpu")?;
+        let bad = |s: &mut Self| {
+            s.at -= 1;
+            s.err("expected a percentage such as 10% or 12.5%")
+        };
+        let Some(n) = w.strip_suffix('%') else {
+            return bad(self);
+        };
+        let (whole, tenth) = match n.split_once('.') {
+            Some((a, b)) if b.len() == 1 => (a, b),
+            Some(_) => return bad(self),
+            None => (n, "0"),
+        };
+        match (whole.parse::<u32>(), tenth.parse::<u32>()) {
+            (Ok(a), Ok(b)) if a <= 6400 && (a, b) != (0, 0) => Ok(a * 10 + b),
+            _ => bad(self),
+        }
+    }
+
+    fn target(&mut self) -> Result<Target, ParseError> {
+        let w = self.next("a target such as task2/hog or pid:413")?;
+        parse_target(w).or_else(|m| {
+            self.at -= 1;
+            self.err(m)
+        })
+    }
+}
+
+/// Parses a target word.
+pub fn parse_target(w: &str) -> Result<Target, &'static str> {
+    if let Some(pid) = w.strip_prefix("pid:") {
+        return pid
+            .parse()
+            .map(Target::Pid)
+            .map_err(|_| "expected a pid after pid:");
+    }
+    let bad = "expected a target such as task2/hog or pid:413";
+    let rest = w.strip_prefix("task").ok_or(bad)?;
+    let (task, app) = rest.split_once('/').ok_or(bad)?;
+    let task: u32 = task.parse().ok().filter(|&t| t > 0).ok_or(bad)?;
+    let (name, nth) = match app.split_once('#') {
+        Some((n, k)) => (n, k.parse().ok().filter(|&k| k > 0).ok_or(bad)?),
+        None => (app, 1),
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+        return Err(bad);
+    }
+    Ok(Target::App {
+        task,
+        name: name.into(),
+        nth,
+    })
+}
+
+/// Parses a CPU list such as `0-1,3` into a mask.
+pub fn parse_cpus(w: &str) -> Option<u64> {
+    let mut mask = 0u64;
+    for part in w.split(',') {
+        let (a, b) = match part.split_once('-') {
+            Some((a, b)) => (a.parse::<u32>().ok()?, b.parse::<u32>().ok()?),
+            None => {
+                let a = part.parse::<u32>().ok()?;
+                (a, a)
+            }
+        };
+        if a > b || b > 63 {
+            return None;
+        }
+        for i in a..=b {
+            mask |= 1 << i;
+        }
+    }
+    (mask != 0).then_some(mask)
+}
+
+/// A mask as a CPU list (`0-1,3`).
+pub fn print_cpus(mask: u64) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < 64 {
+        if mask & (1 << i) == 0 {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i + 1 < 64 && mask & (1 << (i + 1)) != 0 {
+            i += 1;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        out.push_str(&start.to_string());
+        if i > start {
+            out.push('-');
+            out.push_str(&i.to_string());
+        }
+        i += 1;
+    }
+    out
+}
+
+impl Command {
+    /// Parses a command line (it must start with `vros`).
+    pub fn parse(line: &str) -> Result<Command, ParseError> {
+        let mut w = Words {
+            words: line.split_whitespace().collect(),
+            at: 0,
+        };
+        if w.next("vros")? != "vros" {
+            w.at = 0;
+            return w.err("a command starts with vros");
+        }
+        let noun = w.next("task, run, proc, ps or svc")?;
+        let c = match noun {
+            "task" => match w.next("new, switch, stop or limit")? {
+                "new" => Command::TaskNew,
+                "switch" => Command::TaskSwitch(w.number("a task number")?),
+                "stop" => Command::TaskStop(w.number("a task number")?),
+                "limit" => {
+                    let task = w.number("a task number")?;
+                    Command::TaskLimit {
+                        task,
+                        cpu_permille: w.percent()?,
+                    }
+                }
+                _ => {
+                    w.at -= 1;
+                    return w.err("expected new, switch, stop or limit");
+                }
+            },
+            "run" => {
+                let app = w.next("an app name")?.to_string();
+                let task = if w.words.get(w.at).is_some() {
+                    let n = w.option("--task")?;
+                    match n.parse::<u32>() {
+                        Ok(t) if t > 0 => Some(t),
+                        _ => {
+                            w.at -= 1;
+                            return w.err("expected a task number");
+                        }
+                    }
+                } else {
+                    None
+                };
+                Command::Run { app, task }
+            }
+            "proc" => {
+                let verb = w.next("a verb")?;
+                if let Some(&(v, _)) = Verb::ALL.iter().find(|(_, s)| *s == verb) {
+                    Command::Proc(v, w.target()?)
+                } else {
+                    match verb {
+                        "limit" => {
+                            let target = w.target()?;
+                            Command::Limit {
+                                target,
+                                cpu_permille: w.percent()?,
+                            }
+                        }
+                        "pin" => {
+                            let target = w.target()?;
+                            let list = w.option("--cpus")?;
+                            match parse_cpus(list) {
+                                Some(cpus) => Command::Pin { target, cpus },
+                                None => {
+                                    w.at -= 1;
+                                    return w.err("expected a CPU list such as 0-1,3");
+                                }
+                            }
+                        }
+                        "class" => {
+                            let target = w.target()?;
+                            let background = match w.next("fair or background")? {
+                                "fair" => false,
+                                "background" => true,
+                                _ => {
+                                    w.at -= 1;
+                                    return w.err("expected fair or background");
+                                }
+                            };
+                            Command::Class { target, background }
+                        }
+                        _ => {
+                            w.at -= 1;
+                            return w.err(
+                                "expected stop, pause, resume, why, log, limit, pin or class",
+                            );
+                        }
+                    }
+                }
+            }
+            "ps" => Command::Ps,
+            "svc" => match w.next("list, on, off or log")? {
+                "list" => Command::SvcList,
+                v @ ("on" | "off" | "log") => {
+                    let name = w.next("a service name")?.to_string();
+                    let verb = match v {
+                        "on" => SvcVerb::On,
+                        "off" => SvcVerb::Off,
+                        _ => SvcVerb::Log,
+                    };
+                    Command::Svc(verb, name)
+                }
+                _ => {
+                    w.at -= 1;
+                    return w.err("expected list, on, off or log");
+                }
+            },
+            _ => {
+                w.at -= 1;
+                return w.err("expected task, run, proc, ps or svc");
+            }
+        };
+        w.end()?;
+        Ok(c)
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Target::Pid(p) => write!(f, "pid:{p}"),
+            Target::App { task, name, nth: 1 } => write!(f, "task{task}/{name}"),
+            Target::App { task, name, nth } => write!(f, "task{task}/{name}#{nth}"),
+        }
+    }
+}
+
+fn percent(permille: u32) -> String {
+    if permille % 10 == 0 {
+        alloc::format!("{}%", permille / 10)
+    } else {
+        alloc::format!("{}.{}%", permille / 10, permille % 10)
+    }
+}
+
+impl fmt::Display for Command {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Command::TaskNew => write!(f, "vros task new"),
+            Command::TaskSwitch(n) => write!(f, "vros task switch {n}"),
+            Command::TaskStop(n) => write!(f, "vros task stop {n}"),
+            Command::TaskLimit { task, cpu_permille } => {
+                write!(f, "vros task limit {task} --cpu {}", percent(*cpu_permille))
+            }
+            Command::Run { app, task: None } => write!(f, "vros run {app}"),
+            Command::Run {
+                app,
+                task: Some(t),
+            } => write!(f, "vros run {app} --task {t}"),
+            Command::Proc(v, t) => write!(f, "vros proc {} {t}", v.word()),
+            Command::Limit {
+                target,
+                cpu_permille,
+            } => write!(f, "vros proc limit {target} --cpu {}", percent(*cpu_permille)),
+            Command::Pin { target, cpus } => {
+                write!(f, "vros proc pin {target} --cpus {}", print_cpus(*cpus))
+            }
+            Command::Class { target, background } => write!(
+                f,
+                "vros proc class {target} {}",
+                if *background { "background" } else { "fair" }
+            ),
+            Command::Ps => write!(f, "vros ps"),
+            Command::SvcList => write!(f, "vros svc list"),
+            Command::Svc(v, name) => write!(
+                f,
+                "vros svc {} {name}",
+                match v {
+                    SvcVerb::On => "on",
+                    SvcVerb::Off => "off",
+                    SvcVerb::Log => "log",
+                }
+            ),
+        }
+    }
+}

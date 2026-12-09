@@ -1,0 +1,76 @@
+use super::*;
+use alloc::string::ToString;
+
+fn round_trip(line: &str) -> Command {
+    let c = Command::parse(line).unwrap_or_else(|e| panic!("{line}: {e}"));
+    assert_eq!(c.to_string(), line, "canonical form");
+    assert_eq!(Command::parse(&c.to_string()).unwrap(), c);
+    c
+}
+
+#[test]
+fn every_form_round_trips() {
+    for line in [
+        "vros task new",
+        "vros task switch 2",
+        "vros task stop 2",
+        "vros task limit 3 --cpu 25%",
+        "vros run hog",
+        "vros run hog --task 2",
+        "vros proc stop task2/hog",
+        "vros proc pause task2/hog#2",
+        "vros proc resume pid:413",
+        "vros proc why task1/term",
+        "vros proc log task2/hog",
+        "vros proc limit task2/hog --cpu 10%",
+        "vros proc limit pid:7 --cpu 12.5%",
+        "vros proc pin task2/hog --cpus 0-1,3",
+        "vros proc class task2/hog background",
+        "vros proc class task2/hog fair",
+        "vros ps",
+        "vros svc list",
+        "vros svc on net",
+        "vros svc off display",
+        "vros svc log fs",
+    ] {
+        round_trip(line);
+    }
+}
+
+#[test]
+fn values_are_parsed() {
+    assert_eq!(
+        round_trip("vros proc limit task2/hog --cpu 10%"),
+        Command::Limit {
+            target: Target::App {
+                task: 2,
+                name: "hog".into(),
+                nth: 1
+            },
+            cpu_permille: 100
+        }
+    );
+    assert_eq!(parse_cpus("0-1,3"), Some(0b1011));
+    assert_eq!(print_cpus(0b1011), "0-1,3");
+    assert_eq!(print_cpus(1 << 63 | 1), "0,63");
+    // Extra spaces are fine; the printed form is canonical.
+    assert_eq!(
+        Command::parse("  vros   task  stop   2 ").unwrap(),
+        Command::TaskStop(2)
+    );
+}
+
+#[test]
+fn errors_say_where() {
+    let e = |l: &str| Command::parse(l).unwrap_err();
+    assert_eq!(e("ls").word, 0);
+    assert_eq!(e("vros fly").word, 1);
+    assert_eq!(e("vros task stop 0").word, 3);
+    assert_eq!(e("vros proc limit task2/hog --cpu ten").word, 5);
+    assert_eq!(e("vros proc limit task2/hog --cpu 0%").word, 5);
+    assert_eq!(e("vros proc stop hog").word, 3);
+    assert_eq!(e("vros proc stop task2/hog extra").word, 4);
+    assert_eq!(e("vros proc pin task2/hog --cpus 9-2").word, 5);
+    assert!(e("vros proc limit task2/hog").message.contains("--cpu"));
+    assert_eq!(e("vros proc limit task2/hog --cpu 1.25%").word, 5);
+}

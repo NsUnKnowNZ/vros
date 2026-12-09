@@ -1,0 +1,10 @@
+[package]
+name = "vros-command"
+description = "The command grammar (DESIGN.md §5): parsing and printing `vros ...` lines, shared by the shell, the `vros` CLI and monitor."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

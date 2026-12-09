@@ -11,6 +11,7 @@ members = [
     "shared/blake3",
     "shared/chacha20",
     "shared/archive",
+    "shared/command",
     "user/rt",
     "user/init",
     "user/suite",
