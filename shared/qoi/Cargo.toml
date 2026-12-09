@@ -1,0 +1,13 @@
+[package]
+name = "vros-qoi"
+description = "QOI images (qoiformat.org): a streaming decoder, an encoder, and a cover scaler for wallpapers (docs/plans/M13.md)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libm = "0.2"
+
+[lints]
+workspace = true

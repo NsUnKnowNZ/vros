@@ -2372,6 +2372,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vros-qoi"
+version = "0.1.0"
+dependencies = [
+ "libm",
+]
+
+[[package]]
 name = "vros-rt"
 version = "0.1.0"
 dependencies = [
