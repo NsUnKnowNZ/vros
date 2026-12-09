@@ -14,6 +14,8 @@ pub struct WinId(pub u32);
 #[derive(Debug, Clone, PartialEq)]
 pub struct Window {
     pub id: WinId,
+    /// The app it shows (as `etc/apps.toml` names it; commands use it).
+    pub app: String,
     pub title: String,
     /// First column (0-based) and how many columns it spans.
     pub col: u32,
@@ -127,12 +129,13 @@ impl Model {
         }
     }
 
-    /// A new window titled `title` in task `task`, focused: it takes the
-    /// free columns, or else half of the focused window's.
-    pub fn open(&mut self, task: usize, title: &str) -> WinId {
+    /// A new window for `app` (also its first title) in task `task`,
+    /// focused: it takes the free columns, or else half of the focused
+    /// window's.
+    pub fn open(&mut self, task: usize, app: &str) -> WinId {
         let id = WinId(self.next_window);
         self.next_window += 1;
-        self.insert(task, id, title.into());
+        self.insert(task, id, app.into(), app.into());
         self.tasks[task].focus = Some(id);
         if task == self.current {
             self.touch(id);
@@ -140,7 +143,7 @@ impl Model {
         id
     }
 
-    fn insert(&mut self, task: usize, id: WinId, title: String) {
+    fn insert(&mut self, task: usize, id: WinId, app: String, title: String) {
         let columns = self.columns;
         let t = &mut self.tasks[task];
         let (col, span) = match free_run(&t.windows, columns) {
@@ -172,6 +175,7 @@ impl Model {
         };
         t.windows.push(Window {
             id,
+            app,
             title,
             col,
             span,
@@ -301,11 +305,38 @@ impl Model {
         }
         let id = self.focused()?;
         let (t, i) = self.find(id)?;
-        let title = self.tasks[t].windows[i].title.clone();
+        let w = self.tasks[t].windows[i].clone();
         self.close(id);
-        self.insert(n, id, title);
+        self.insert(n, id, w.app, w.title);
         self.tasks[n].focus = Some(id);
         Some(id)
+    }
+
+    /// The window that command target `task<task>/<app>#<nth>` names
+    /// (`task` and `nth` from 1): the `nth` window of that app in that
+    /// task, in the order they were opened.
+    pub fn resolve(&self, task: u32, app: &str, nth: u32) -> Option<WinId> {
+        let t = self.tasks.get((task as usize).checked_sub(1)?)?;
+        let mut ids: Vec<WinId> = t
+            .windows
+            .iter()
+            .filter(|w| w.app == app)
+            .map(|w| w.id)
+            .collect();
+        ids.sort_unstable();
+        ids.get((nth as usize).checked_sub(1)?).copied()
+    }
+
+    /// How a command names window `id`: (task from 1, app, nth from 1).
+    pub fn target_of(&self, id: WinId) -> Option<(u32, String, u32)> {
+        let (t, i) = self.find(id)?;
+        let app = &self.tasks[t].windows[i].app;
+        let nth = self.tasks[t]
+            .windows
+            .iter()
+            .filter(|w| &w.app == app && w.id <= id)
+            .count();
+        Some((t as u32 + 1, app.clone(), nth as u32))
     }
 
     pub fn set_title(&mut self, id: WinId, title: &str) {

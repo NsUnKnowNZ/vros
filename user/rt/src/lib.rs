@@ -16,7 +16,9 @@ pub use vros_abi::{
     RegionInfo, ReservationStats, SPAWN_HANDLES_MAX, SpawnArgs, SystemStats, WaitResult, cause,
     class, init_arg, object_type, perm, rights, signal, startup, state, topic,
 };
-pub use vros_abi::{appproto, blkproto, block, devproto, dispproto, fsproto, inputproto, nr, pci};
+pub use vros_abi::{
+    appproto, blkproto, block, controlproto, devproto, dispproto, fsproto, inputproto, nr, pci,
+};
 
 pub mod alloc;
 pub mod env;

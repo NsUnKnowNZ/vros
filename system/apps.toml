@@ -9,9 +9,12 @@
 #               app           the channel to the shell (keys, size, close)
 #               boot-archive  the boot archive, read-only (fonts)
 #               inspect       a read-only view of every account (ps, why)
+#               control       a connection to the shell's command executor
+#                             (the vros CLI)
+#               spawn         an account below its own to start programs in
 
 [[app]]
 name = "term"
 description = "Terminal: ps, why and other commands"
 image = "bin/term"
-capabilities = ["display", "app", "boot-archive", "inspect"]
+capabilities = ["display", "app", "boot-archive", "inspect", "control", "spawn"]

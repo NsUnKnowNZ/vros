@@ -41,6 +41,8 @@ members = [
     "ui/shell",
     "ui/term",
     "user/term",
+    "user/inspect",
+    "user/vros",
     "ui/platform-vros",
     "ui/platform-host",
     "tools/shell-host",

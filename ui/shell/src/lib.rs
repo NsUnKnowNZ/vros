@@ -6,6 +6,11 @@
 //! scale, on any [`Platform`]: `platform-vros` on VROS, `platform-host` in
 //! a window on the development machine. What only a system can do (start
 //! apps, hand them keys, place their content) goes through [`Host`].
+//!
+//! Every action that changes the system has a command line
+//! (`vros-command`); [`Shell::execute`] runs them, whether they come from
+//! a key, the Command surface or the `vros` CLI, and tells the host each
+//! one that ran so it can log its line (M7).
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -26,6 +31,7 @@ pub mod model;
 pub use command::{App, Group, Item};
 use geometry::Grid;
 use model::{Dir, Model, WinId};
+pub use vros_command::{Command, Target};
 
 #[cfg(test)]
 mod model_tests;
@@ -495,6 +501,22 @@ pub struct Arrange {
     pub hue: usize,
 }
 
+/// Why a command did not run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fail {
+    /// The task, app, process or service it names does not exist.
+    NotFound,
+    /// It names something the shell may not act on.
+    Denied,
+    /// This shell cannot do that (yet, or on this host).
+    Unsupported,
+    /// The system refused or failed.
+    Failed,
+}
+
+/// A command's answer: text to show, or why it did not run.
+pub type Answer = Result<String, (Fail, String)>;
+
 /// What the shell needs from the system for app windows.
 pub trait Host {
     /// Starts `app` as window `win` in task `task`, with the intent of the
@@ -506,6 +528,17 @@ pub trait Host {
     fn close(&mut self, win: WinId);
     /// Where window `win`'s content goes now.
     fn arrange(&mut self, win: WinId, a: Arrange);
+    /// Runs a command the shell does not carry out itself (stopping,
+    /// pausing and limiting apps and tasks, `why`, logs, `ps`, services),
+    /// with the tasks and windows as they are.
+    fn system(&mut self, cmd: &Command, model: &Model) -> Answer {
+        let _ = model;
+        Err((Fail::Unsupported, alloc::format!("{cmd}: not on this host")))
+    }
+    /// Command `line` (canonical form) ran, or failed with `failed`.
+    fn ran(&mut self, line: &str, failed: Option<&str>) {
+        let _ = (line, failed);
+    }
 }
 
 /// A host without apps (the development window, tests).
@@ -854,6 +887,77 @@ impl<'a> Shell<'a> {
             .collect()
     }
 
+    /// Runs `cmd` (from a key, the Command surface or a control client)
+    /// and tells the host its line. Task and app commands change the
+    /// model here; the rest go to [`Host::system`].
+    pub fn execute(&mut self, p: &mut dyn Platform, host: &mut dyn Host, cmd: &Command) -> Answer {
+        let answer = self.carry_out(p, host, cmd);
+        let line = alloc::format!("{cmd}");
+        host.ran(&line, answer.as_ref().err().map(|(_, why)| why.as_str()));
+        answer
+    }
+
+    fn task_index(&self, n: u32) -> Result<usize, (Fail, String)> {
+        match (n as usize).checked_sub(1) {
+            Some(i) if i < self.model.tasks.len() => Ok(i),
+            _ => Err((Fail::NotFound, alloc::format!("no task {n}"))),
+        }
+    }
+
+    fn carry_out(&mut self, p: &mut dyn Platform, host: &mut dyn Host, cmd: &Command) -> Answer {
+        match cmd {
+            Command::TaskNew => {
+                let n = self.model.new_task();
+                self.changed(p, host, false);
+                Ok(alloc::format!("task {}", n + 1))
+            }
+            Command::TaskSwitch(n) => {
+                let i = self.task_index(*n)?;
+                if self.model.switch(i) {
+                    self.changed(p, host, false);
+                }
+                Ok(String::new())
+            }
+            Command::Run { app, task } => {
+                let Some(app) = self.apps.iter().find(|a| &a.name == app).cloned() else {
+                    return Err((
+                        Fail::NotFound,
+                        alloc::format!("no app {app} in etc/apps.toml"),
+                    ));
+                };
+                let task = match task {
+                    Some(n) => self.task_index(*n)?,
+                    None => self.model.current,
+                };
+                let win = self.model.open(task, &app.name);
+                let target = self.model.target_of(win);
+                if !host.launch(&app, task, win) {
+                    self.model.close(win);
+                    return Err((Fail::Failed, alloc::format!("{} did not start", app.name)));
+                }
+                self.changed(p, host, false);
+                Ok(target.map_or(String::new(), |(t, a, n)| {
+                    let target = Target::App {
+                        task: t,
+                        name: a,
+                        nth: n,
+                    };
+                    alloc::format!("{target}")
+                }))
+            }
+            other => host.system(other, &self.model),
+        }
+    }
+
+    /// The model changed: windows, rail and (if open) the Command list.
+    fn changed(&mut self, p: &mut dyn Platform, host: &mut dyn Host, animate: bool) {
+        self.arrange(p, host, animate);
+        let _ = self.draw_rail(p);
+        if self.panel == Panel::Command {
+            let _ = self.draw_panel(p);
+        }
+    }
+
     /// The window's app says its title is `title`.
     pub fn set_title(&mut self, p: &mut dyn Platform, win: WinId, title: &str) {
         self.model.set_title(win, title);
@@ -1106,7 +1210,6 @@ impl<'a> Shell<'a> {
     /// A `Super` combination.
     fn command_key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, u: u16, shift: bool) {
         let mut changed = false;
-        let mut animate = true;
         match u {
             usage::SPACE => {
                 let next = if self.panel == Panel::Command {
@@ -1123,17 +1226,14 @@ impl<'a> Shell<'a> {
                 }
             }
             usage::N => {
-                self.model.new_task();
-                changed = true;
-                animate = false;
+                let _ = self.execute(p, host, &Command::TaskNew);
             }
             usage::ONE..=usage::NINE => {
                 let n = usize::from(u - usage::ONE);
                 if shift {
                     changed = self.model.move_to_task(n).is_some();
-                } else {
-                    changed = self.model.switch(n);
-                    animate = false;
+                } else if n < self.model.tasks.len() && n != self.model.current {
+                    let _ = self.execute(p, host, &Command::TaskSwitch(n as u32 + 1));
                 }
             }
             usage::H | usage::LEFT if shift => changed = self.model.move_window(Dir::Left),
@@ -1151,11 +1251,7 @@ impl<'a> Shell<'a> {
             _ => {}
         }
         if changed {
-            self.arrange(p, host, animate);
-            let _ = self.draw_rail(p);
-            if self.panel == Panel::Command {
-                let _ = self.draw_panel(p);
-            }
+            self.changed(p, host, true);
         }
     }
 
@@ -1197,23 +1293,15 @@ impl<'a> Shell<'a> {
             return;
         };
         self.set_panel(p, Panel::Closed);
-        match item {
-            Item::App(i) => {
-                let app = self.apps[i].clone();
-                let task = self.model.current;
-                let win = self.model.open(task, &app.name);
-                if !host.launch(&app, task, win) {
-                    self.model.close(win);
-                }
-                self.arrange(p, host, false);
-            }
-            Item::Task(n) => {
-                if self.model.switch(n) {
-                    self.arrange(p, host, false);
-                    let _ = self.draw_rail(p);
-                }
-            }
-        }
+        let cmd = match item {
+            Item::App(i) => Command::Run {
+                app: self.apps[i].name.clone(),
+                task: Some(self.model.current as u32 + 1),
+            },
+            Item::Task(n) if n != self.model.current => Command::TaskSwitch(n as u32 + 1),
+            Item::Task(_) => return,
+        };
+        let _ = self.execute(p, host, &cmd);
     }
 
     /// A key while the switcher is open (`Super` held).

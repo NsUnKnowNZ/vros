@@ -7,12 +7,22 @@
 //! - `connect:input`: keys and the pointer (without it the shell only
 //!   shows itself, as in the M5 images);
 //! - `spawn`: the account apps start in (one account per task below it);
-//! - `inspect`: passed on to apps that ask for it (`term`'s `ps`, `why`).
+//! - `inspect`: passed on to apps that ask for it (`term`'s `ps`, `why`),
+//!   and read for `vros why`.
 //!
 //! An app gets its own display connection, a channel to the shell
 //! (`vros_abi::appproto`), the capabilities `etc/apps.toml` lists for it,
 //! and the intent of the key press that started it, so its provenance is
-//! `UserIntent`. Its output goes to the shell's log.
+//! `UserIntent`. Each app runs in an account of its own below its task's
+//! (`task N` / `<app>`), so stopping, pausing and limiting act on it and
+//! everything it started. Its output goes to a log channel: the shell
+//! keeps the last 64 KiB per window and copies it to the shell's log.
+//!
+//! Commands (M7): every action that changes the system has a command line
+//! (`vros-command`). The shell runs them from keys, the Command surface
+//! and its `control` connections (`vros_abi::controlproto`; apps listed
+//! with `control` get one, and the `vros` CLI is given its own), and logs
+//! each as `shell: command: vros ...`, so a session can be replayed.
 //!
 //! Arguments: `--command-open` shows the Command surface from the start
 //! (the M5 goldens); `--exit-when-shown` (test images) ends 3 s after the
@@ -29,19 +39,24 @@
 
 extern crate alloc;
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use platform_vros::{VrosPlatform, client_id};
 use vros_archive::{Archive, Node};
+use vros_command::Verb;
 use vros_rt::appproto;
 use vros_rt::inputproto::{PAGE_KEYBOARD, Record, flag};
 use vros_rt::process::{self, Spawn, Stdio};
+use vros_rt::stdio::{self, Output};
 use vros_rt::sys::{self, Handle};
-use vros_rt::{clock_ns, env, perm, println, signal};
-use vros_shell::model::WinId;
-use vros_shell::{App, Arrange, Fonts, Host, Shell};
+use vros_rt::{
+    AccountLimits, Error, MESSAGE_BYTES_MAX, class, clock_ns, controlproto, env, perm, println,
+    signal,
+};
+use vros_shell::model::{Model, WinId};
+use vros_shell::{Answer, App, Arrange, Command, Fail, Fonts, Host, Shell, Target};
 use vros_ui::Rect;
 use vros_ui::platform::{Event, Key, Placement, Platform};
 use vros_ui::text::Font;
@@ -52,9 +67,20 @@ static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
 
 vros_rt::entry!(main);
 
-/// Waitset keys: the window-manager event, then one per app window.
+/// Waitset keys: the window-manager event, one per control connection,
+/// one per app window, and one per app window's log.
 const KEY_WM: u64 = 1;
+const KEY_CONTROL: u64 = 100;
 const KEY_APP: u64 = 1000;
+const KEY_LOG: u64 = 1 << 32;
+/// Most control connections at once.
+const CONTROLS_MAX: usize = 800;
+/// Bytes of output kept per window.
+const LOG_KEEP: usize = 64 * 1024;
+/// Bytes of it `vros proc log` answers with.
+const LOG_ANSWER: usize = 4096;
+/// The quota period CPU limits use.
+const LIMIT_PERIOD_NS: u64 = 100_000_000;
 /// How often the title strips' statistics are refreshed.
 const STATS_NS: u64 = 1_000_000_000;
 
@@ -109,6 +135,11 @@ struct AppWindow {
     channel: Handle,
     process: Handle,
     pid: u64,
+    /// Its own account (below its task's): what commands act on.
+    account: Handle,
+    /// Its output, and the last [`LOG_KEEP`] bytes of it.
+    log: Handle,
+    ring: VecDeque<u8>,
     /// Its display connection's client id.
     client: u64,
     /// Its newest surface.
@@ -123,6 +154,9 @@ struct AppWindow {
     cpu_ns: u64,
 }
 
+/// A control request: its call id, bytes and handle.
+type Request = (u64, Vec<u8>, Option<Handle>);
+
 /// Starts apps and places their content ([`Host`] for VROS).
 struct Apps {
     archive_mo: Handle,
@@ -132,13 +166,16 @@ struct Apps {
     spawn: Option<Handle>,
     /// One account per task, made when the task starts its first app.
     accounts: Vec<Option<Handle>>,
-    stdout: Stdio,
     scale_milli: u32,
     /// The last key press's intent.
     intent: Option<Handle>,
     windows: BTreeMap<WinId, AppWindow>,
     /// App channels to watch (the platform owns the waitset).
     to_watch: Vec<(Handle, u64)>,
+    /// Control connections (by waitset key - KEY_CONTROL).
+    controls: Vec<Option<Handle>>,
+    /// Receive buffer for logs and control requests.
+    scratch: Vec<u8>,
 }
 
 fn send(channel: Handle, kind: u32, body: &[u8]) {
@@ -159,18 +196,38 @@ impl Apps {
         self.accounts[task]
     }
 
+    /// Serves `h` as a control connection.
+    fn add_control(&mut self, h: Handle) -> bool {
+        let i = match self.controls.iter().position(Option::is_none) {
+            Some(i) => i,
+            None if self.controls.len() < CONTROLS_MAX => {
+                self.controls.push(None);
+                self.controls.len() - 1
+            }
+            None => return false,
+        };
+        self.controls[i] = Some(h);
+        self.to_watch.push((h, KEY_CONTROL + i as u64));
+        true
+    }
+
     fn start(&mut self, app: &App, task: usize, win: WinId) -> Result<AppWindow, &'static str> {
         let path = app.image.as_bytes();
         let Some(Node::File(f)) = self.archive.lookup(path) else {
             return Err("its program is not in the boot archive");
         };
-        let account = self.account(task).ok_or("no account to start it in")?;
+        let task_account = self.account(task).ok_or("no account to start it in")?;
+        let account =
+            sys::account_create(task_account, &app.name).map_err(|_| "cannot make its account")?;
         let image = sys::mo_copy(self.archive_mo, f.offset as u64, f.data.len() as u64)
             .map_err(|_| "cannot copy its program")?;
         let display =
             process::open_device(self.devmgr, "display").map_err(|_| "cannot open the display")?;
         let client = client_id(display).map_err(|_| "the display did not answer")?;
         let (ours, theirs) = sys::channel_create().map_err(|_| "no channel")?;
+        let (log, log_theirs) = sys::channel_create().map_err(|_| "no channel")?;
+        let mut control = None;
+        let mut programs = None;
         let mut caps: Vec<(&str, Handle)> = Vec::new();
         for c in &app.capabilities {
             let h = match c.as_str() {
@@ -178,6 +235,22 @@ impl Apps {
                 "app" => Some(theirs),
                 "boot-archive" => Some(self.archive_mo),
                 "inspect" => self.inspect,
+                "control" => {
+                    let (c_ours, c_theirs) = sys::channel_create().map_err(|_| "no channel")?;
+                    if self.add_control(c_ours) {
+                        control = Some(c_theirs);
+                    } else {
+                        let _ = sys::handle_close(c_ours);
+                        let _ = sys::handle_close(c_theirs);
+                    }
+                    control
+                }
+                // Where it may start programs: an account below its own,
+                // so its limits cover them.
+                "spawn" => {
+                    programs = sys::account_create(account, "programs").ok();
+                    continue;
+                }
                 _ => None,
             };
             match h {
@@ -191,32 +264,60 @@ impl Apps {
             image_len: f.data.len() as u64,
             account,
             name: app.name.as_bytes(),
-            reason: b"started from the Command surface",
+            reason: if self.intent.is_some() {
+                b"started from the Command surface"
+            } else {
+                b"started by a vros run command"
+            },
             args: &[app.name.as_bytes(), b"--task", task_arg.as_bytes()],
             env: &[],
-            stdio: [Stdio::Null, self.stdout, self.stdout],
+            stdio: [
+                Stdio::Null,
+                Stdio::Channel(log_theirs),
+                Stdio::Channel(log_theirs),
+            ],
             namespace: None,
-            spawn_account: None,
+            spawn_account: programs,
             extra: &[],
             intent: self.intent,
         };
         let started = process::spawn_with_caps(&s, &caps);
-        for h in [image, display, theirs] {
+        for h in [
+            Some(image),
+            Some(display),
+            Some(theirs),
+            Some(log_theirs),
+            control,
+            programs,
+        ]
+        .into_iter()
+        .flatten()
+        {
             let _ = sys::handle_close(h);
         }
         if let Some(i) = self.intent.take() {
             let _ = sys::handle_close(i);
         }
-        let process = started.map_err(|e| {
-            println!("shell: spawn {}: {e:?}", app.name);
-            "it did not start"
-        })?;
+        let process = match started {
+            Ok(p) => p,
+            Err(e) => {
+                println!("shell: spawn {}: {e:?}", app.name);
+                for h in [ours, log, account] {
+                    let _ = sys::handle_close(h);
+                }
+                return Err("it did not start");
+            }
+        };
         let record = sys::process_record(process).unwrap_or_default();
         self.to_watch.push((ours, KEY_APP + u64::from(win.0)));
+        self.to_watch.push((log, KEY_LOG + u64::from(win.0)));
         Ok(AppWindow {
             channel: ours,
             process,
             pid: record.pid,
+            account,
+            log,
+            ring: VecDeque::new(),
             client,
             surface: None,
             want: None,
@@ -321,11 +422,207 @@ impl Apps {
     }
 
     fn remove(&mut self, p: &mut VrosPlatform, win: WinId) {
+        self.read_log(win);
         if let Some(w) = self.windows.remove(&win) {
             p.unwatch(KEY_APP + u64::from(win.0));
-            let _ = sys::handle_close(w.channel);
-            let _ = sys::handle_close(w.process);
+            p.unwatch(KEY_LOG + u64::from(win.0));
+            for h in [w.channel, w.process, w.log, w.account] {
+                let _ = sys::handle_close(h);
+            }
         }
+    }
+
+    /// Takes what window `win`'s app wrote: into its ring and the shell's
+    /// own log.
+    fn read_log(&mut self, win: WinId) {
+        let Some(w) = self.windows.get_mut(&win) else {
+            return;
+        };
+        while let Ok(got) = sys::channel_recv(w.log, &mut self.scratch, &mut [], 1) {
+            let data = &self.scratch[..got.bytes];
+            w.ring.extend(data);
+            let extra = w.ring.len().saturating_sub(LOG_KEEP);
+            w.ring.drain(..extra);
+            let mut at = 0;
+            while at < data.len() {
+                match stdio::write(Output::Stdout, &data[at..]) {
+                    Ok(n) => at += n,
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    /// Requests waiting on control connection `i`, and whether the client
+    /// has gone.
+    fn control_requests(&mut self, i: usize) -> (Vec<Request>, bool) {
+        let mut out = Vec::new();
+        let Some(Some(conn)) = self.controls.get(i).copied() else {
+            return (out, true);
+        };
+        loop {
+            let mut handles = [0; 1];
+            match sys::channel_recv(conn, &mut self.scratch, &mut handles, 1) {
+                Ok(got) => {
+                    let h = (got.handles == 1).then_some(handles[0]);
+                    out.push((got.call_id, self.scratch[..got.bytes].to_vec(), h));
+                }
+                Err(Error::ShouldWait | Error::TimedOut) => return (out, false),
+                Err(_) => return (out, true),
+            }
+        }
+    }
+
+    fn drop_control(&mut self, p: &mut VrosPlatform, i: usize) {
+        if let Some(slot) = self.controls.get_mut(i)
+            && let Some(h) = slot.take()
+        {
+            p.unwatch(KEY_CONTROL + i as u64);
+            let _ = sys::handle_close(h);
+        }
+    }
+
+    /// The window a target names (only apps the shell started).
+    fn window_of(&self, target: &Target, model: &Model) -> Result<WinId, (Fail, String)> {
+        let found = match target {
+            Target::App { task, name, nth } => model.resolve(*task, name, *nth),
+            Target::Pid(pid) => self
+                .windows
+                .iter()
+                .find(|(_, w)| w.pid == *pid)
+                .map(|(&id, _)| id),
+        };
+        match (found, target) {
+            (Some(id), _) if self.windows.contains_key(&id) => Ok(id),
+            (_, Target::Pid(pid)) => Err((
+                Fail::Denied,
+                format!("pid {pid} is not an app the shell started"),
+            )),
+            _ => Err((Fail::NotFound, format!("no app {target}"))),
+        }
+    }
+
+    /// Task `n`'s account (made now if it has none yet).
+    fn task_account(&mut self, n: u32, model: &Model) -> Result<Handle, (Fail, String)> {
+        if n == 0 || n as usize > model.tasks.len() {
+            return Err((Fail::NotFound, format!("no task {n}")));
+        }
+        self.account(n as usize - 1).ok_or((
+            Fail::Failed,
+            String::from("the shell may not make accounts"),
+        ))
+    }
+
+    fn proc(&mut self, verb: Verb, target: &Target, model: &Model) -> Answer {
+        if verb == Verb::Why {
+            let pid = match (target, self.window_of(target, model)) {
+                (Target::Pid(pid), _) => *pid,
+                (_, Ok(win)) => self.windows[&win].pid,
+                (_, Err(e)) => return Err(e),
+            };
+            let view = self
+                .inspect
+                .ok_or((Fail::Unsupported, "no inspect capability".into()))?;
+            return vros_inspect::why(view, pid).map_err(|e| (Fail::NotFound, e));
+        }
+        let win = self.window_of(target, model)?;
+        if verb == Verb::Log {
+            self.read_log(win);
+        }
+        let w = &self.windows[&win];
+        let failed = |e: Error| (Fail::Failed, format!("{e:?}"));
+        match verb {
+            Verb::Stop => {
+                let n = sys::account_kill(w.account, -1).map_err(failed)?;
+                Ok(format!("{target}: {n} process(es) ended"))
+            }
+            Verb::Pause | Verb::Resume => {
+                sys::account_suspend(w.account, verb == Verb::Pause).map_err(failed)?;
+                Ok(String::new())
+            }
+            Verb::Log => {
+                let (a, b) = w.ring.as_slices();
+                let mut all = Vec::from(a);
+                all.extend_from_slice(b);
+                let mut from = all.len().saturating_sub(LOG_ANSWER);
+                if from > 0
+                    && let Some(nl) = all[from..].iter().position(|&c| c == b'\n')
+                {
+                    from += nl + 1;
+                }
+                Ok(String::from(
+                    String::from_utf8_lossy(&all[from..]).trim_end(),
+                ))
+            }
+            Verb::Why => unreachable!("answered above"),
+        }
+    }
+
+    /// Changes account `account`'s limits with `f`.
+    fn limit(account: Handle, f: impl FnOnce(&mut AccountLimits)) -> Answer {
+        let failed = |e: Error| (Fail::Failed, format!("{e:?}"));
+        let mut l = sys::account_stats(account).map_err(failed)?.limits;
+        f(&mut l);
+        sys::account_set_limits(account, &l).map_err(failed)?;
+        Ok(String::new())
+    }
+
+    /// `vros ps`: the apps the shell started, by task.
+    fn ps(&mut self, model: &Model) -> Answer {
+        let all = (1u64 << vros_rt::thread::cpus().min(64)).wrapping_sub(1);
+        let mut out =
+            String::from("TARGET               PID   CPU ms  LIMIT   CPUS   CLASS       STATE");
+        for (t, task) in model.tasks.iter().enumerate() {
+            let mut ids: Vec<WinId> = task.windows.iter().map(|w| w.id).collect();
+            ids.sort_unstable();
+            for id in ids {
+                let (Some(w), Some((tn, app, nth))) = (self.windows.get(&id), model.target_of(id))
+                else {
+                    continue;
+                };
+                let target = Target::App {
+                    task: tn,
+                    name: app,
+                    nth,
+                };
+                let Ok(st) = sys::account_stats(w.account) else {
+                    continue;
+                };
+                let l = st.limits;
+                let limit = if l.cpu_budget_ns == 0 {
+                    String::from("-")
+                } else {
+                    let permille = l.cpu_budget_ns * 1000 / l.cpu_period_ns.max(1);
+                    format!("{}.{}%", permille / 10, permille % 10)
+                };
+                let cpus = if l.affinity & all == all {
+                    String::from("all")
+                } else {
+                    vros_command::print_cpus(l.affinity & all)
+                };
+                out.push_str(&format!(
+                    "\n{:<20} {:>4} {:>8}  {:<7} {:<6} {:<11} {}",
+                    format!("{target}"),
+                    w.pid,
+                    st.cpu_ns / 1_000_000,
+                    limit,
+                    cpus,
+                    if l.class == class::BACKGROUND {
+                        "background"
+                    } else {
+                        "fair"
+                    },
+                    if st.suspended != 0 {
+                        "paused"
+                    } else {
+                        "running"
+                    }
+                ));
+            }
+            let _ = t;
+        }
+        out.push_str(&format!("\nat {} ms", clock_ns() / 1_000_000));
+        Ok(out)
     }
 
     /// Each window's title-strip statistics: CPU share since the last
@@ -406,6 +703,145 @@ impl Host for Apps {
             w.want = Some(a);
         }
     }
+
+    fn system(&mut self, cmd: &Command, model: &Model) -> Answer {
+        let failed = |e: Error| (Fail::Failed, format!("{e:?}"));
+        let cpu = |permille: u32| {
+            move |l: &mut AccountLimits| {
+                l.cpu_period_ns = LIMIT_PERIOD_NS;
+                l.cpu_budget_ns = u64::from(permille) * LIMIT_PERIOD_NS / 1000;
+            }
+        };
+        match cmd {
+            Command::TaskStop(n) => {
+                let account = self.task_account(*n, model)?;
+                let ended = sys::account_kill(account, -1).map_err(failed)?;
+                Ok(format!("task {n}: {ended} process(es) ended"))
+            }
+            Command::TaskLimit { task, cpu_permille } => {
+                let account = self.task_account(*task, model)?;
+                Self::limit(account, cpu(*cpu_permille))
+            }
+            Command::Proc(verb, target) => self.proc(*verb, target, model),
+            Command::Limit {
+                target,
+                cpu_permille,
+            } => {
+                let win = self.window_of(target, model)?;
+                Self::limit(self.windows[&win].account, cpu(*cpu_permille))
+            }
+            Command::Pin { target, cpus } => {
+                let all = (1u64 << vros_rt::thread::cpus().min(64)).wrapping_sub(1);
+                if cpus & all == 0 {
+                    return Err((
+                        Fail::NotFound,
+                        format!("no such CPU (this machine has {})", vros_rt::thread::cpus()),
+                    ));
+                }
+                let win = self.window_of(target, model)?;
+                Self::limit(self.windows[&win].account, |l| l.affinity = cpus & all)
+            }
+            Command::Class { target, background } => {
+                let win = self.window_of(target, model)?;
+                Self::limit(self.windows[&win].account, |l| {
+                    l.class = if *background {
+                        class::BACKGROUND
+                    } else {
+                        class::FAIR
+                    }
+                })
+            }
+            Command::Ps => self.ps(model),
+            Command::SvcList | Command::Svc(..) => Err((
+                Fail::Unsupported,
+                String::from("services are not reachable from this shell yet"),
+            )),
+            _ => Err((Fail::Unsupported, format!("{cmd}: not here"))),
+        }
+    }
+
+    fn ran(&mut self, line: &str, failed: Option<&str>) {
+        match failed {
+            None => println!("shell: command: {line}"),
+            Some(why) => println!("shell: command failed: {line}: {why}"),
+        }
+    }
+}
+
+/// Answers a control request.
+fn answer(conn: Handle, call_id: u64, status: Result<String, (Error, String)>) {
+    let (code, text) = match status {
+        Ok(text) => (0, text),
+        Err((e, text)) => (e as i32, text),
+    };
+    let mut m = Vec::from(code.to_le_bytes());
+    let mut n = text.len().min(MESSAGE_BYTES_MAX - 4);
+    while !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    m.extend_from_slice(&text.as_bytes()[..n]);
+    let _ = if call_id != 0 {
+        sys::channel_reply(conn, call_id, &m, &[])
+    } else {
+        sys::channel_send(conn, &m, &[])
+    };
+}
+
+fn error_of(f: Fail) -> Error {
+    match f {
+        Fail::NotFound => Error::NotFound,
+        Fail::Denied => Error::AccessDenied,
+        Fail::Unsupported => Error::UnknownCall,
+        Fail::Failed => Error::InvalidArgument,
+    }
+}
+
+/// Runs what control connection `i` asked for.
+fn serve_control(p: &mut VrosPlatform, shell: &mut Shell<'_>, apps: &mut Apps, i: usize) {
+    let (requests, gone) = apps.control_requests(i);
+    let conn = apps.controls.get(i).copied().flatten();
+    for (call_id, bytes, handle) in requests {
+        let Some(conn) = conn else { break };
+        if bytes == controlproto::CONNECT {
+            let r = match handle {
+                Some(h) if apps.add_control(h) => Ok(String::new()),
+                Some(h) => {
+                    let _ = sys::handle_close(h);
+                    Err((
+                        Error::LimitReached,
+                        String::from("too many control connections"),
+                    ))
+                }
+                None => Err((
+                    Error::InvalidArgument,
+                    String::from("connect needs a channel"),
+                )),
+            };
+            answer(conn, call_id, r);
+            continue;
+        }
+        if let Some(h) = handle {
+            let _ = sys::handle_close(h);
+        }
+        let line = String::from_utf8_lossy(&bytes);
+        let r = match Command::parse(&line) {
+            Err(e) => Err((Error::InvalidArgument, format!("{e}"))),
+            Ok(cmd) => {
+                // A command from a program is not a key press: its apps
+                // start with cause Spawned.
+                if let Some(old) = apps.intent.take() {
+                    let _ = sys::handle_close(old);
+                }
+                shell
+                    .execute(p, apps, &cmd)
+                    .map_err(|(f, why)| (error_of(f), why))
+            }
+        };
+        answer(conn, call_id, r);
+    }
+    if gone {
+        apps.drop_control(p, i);
+    }
 }
 
 fn run() -> Result<(), &'static str> {
@@ -429,10 +865,6 @@ fn run() -> Result<(), &'static str> {
         p.set_input(input).map_err(|_| "cannot read input")?;
         wm = Some(event);
     }
-    let stdout = match env::handles().stdout {
-        u32::MAX => Stdio::Console,
-        h => Stdio::Channel(h),
-    };
     let mut apps = Apps {
         archive_mo,
         archive,
@@ -440,11 +872,12 @@ fn run() -> Result<(), &'static str> {
         inspect: env::capability("inspect"),
         spawn: process::spawn_account().ok(),
         accounts: Vec::new(),
-        stdout,
         scale_milli: (p.output().scale * 1000.0 + 0.5) as u32,
         intent: None,
         windows: BTreeMap::new(),
         to_watch: Vec::new(),
+        controls: Vec::new(),
+        scratch: alloc::vec![0; MESSAGE_BYTES_MAX],
     };
     let start = clock_ns();
     let tokens = Tokens::base();
@@ -482,6 +915,10 @@ fn run() -> Result<(), &'static str> {
                     let _ = sys::object_signal(wm, signal::SIGNALED, 0);
                 }
                 apps.surfaces_changed(&p);
+            }
+            Some(Event::Wake(k)) if k >= KEY_LOG => apps.read_log(WinId((k - KEY_LOG) as u32)),
+            Some(Event::Wake(k)) if (KEY_CONTROL..KEY_APP).contains(&k) => {
+                serve_control(&mut p, &mut shell, &mut apps, (k - KEY_CONTROL) as usize);
             }
             Some(Event::Wake(k)) if k >= KEY_APP => {
                 let win = WinId((k - KEY_APP) as u32);

@@ -36,7 +36,7 @@ capabilities = ["boot-archive", "connect:devmgr", "connect:input", "spawn", "ins
 depends = ["devmgr", "input"]
 restart = "never"
 memory_mib = 256
-processes = 9
+processes = 32
 
 [[driver]]
 name = "input-virtio"

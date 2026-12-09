@@ -4,10 +4,15 @@
 //! - `display`: its own connection to the display service;
 //! - `app`: the channel to the shell (`vros_abi::appproto`: keys, size,
 //!   close; it sends its title);
-//! - `boot-archive`: read-only, for IBM Plex Mono;
-//! - `inspect`: a view of the system's accounts, for `ps` and `why`.
+//! - `boot-archive`: read-only, for IBM Plex Mono and `bin/vros`;
+//! - `inspect`: a view of the system's accounts, for `ps` and `why`;
+//! - `control` (M7): the shell's command executor; a `vros ...` line runs
+//!   `bin/vros` with a control connection of its own and shows what it
+//!   prints;
+//! - a spawn account (M7), where it starts `vros`.
 //!
-//! It shows a prompt and runs `help`, `echo`, `clear`, `ps` and `why <pid>`.
+//! It shows a prompt and runs `help`, `echo`, `clear`, `ps`, `why <pid>`
+//! and `vros ...`.
 //! Each command line and its output are also written to stdout, prefixed
 //! `term: `, so test harnesses can read them from the log.
 //!
@@ -27,8 +32,9 @@ use platform_vros::{VrosPlatform, key_of};
 use vros_archive::{Archive, Node};
 use vros_rt::appproto;
 use vros_rt::inputproto::Record;
+use vros_rt::process::{self, Spawn, Stdio};
 use vros_rt::sys::{self, Handle};
-use vros_rt::{cause, clock_ns, env, perm, println, signal, state};
+use vros_rt::{clock_ns, controlproto, env, fsproto, perm, println, signal, state};
 use vros_term::{Edit, Grid, Term, draw};
 use vros_ui::platform::{Event, Platform, SurfaceId};
 use vros_ui::text::{Font, Rasterizer};
@@ -41,6 +47,8 @@ static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
 vros_rt::entry!(main);
 
 const KEY_APP: u64 = 1;
+/// How long a `vros` line may take.
+const VROS_NS: u64 = 10_000_000_000;
 
 fn main() -> i32 {
     match run() {
@@ -52,14 +60,17 @@ fn main() -> i32 {
     }
 }
 
-fn mono_font(mo: Handle) -> Result<Font<'static>, &'static str> {
+fn archive(mo: Handle) -> Result<Archive<'static>, &'static str> {
     let mut header = [0u8; 16];
     sys::mo_read(mo, 0, &mut header).map_err(|_| "cannot read the boot archive")?;
     let len = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
     let bytes = sys::vm_map(mo, 0, len, perm::READ)
         .map_err(|_| "cannot map the boot archive")?
         .leak();
-    let archive = Archive::parse(bytes).ok_or("the boot archive is malformed")?;
+    Archive::parse(bytes).ok_or("the boot archive is malformed")
+}
+
+fn mono_font(archive: &Archive<'static>) -> Result<Font<'static>, &'static str> {
     match archive.lookup(b"fonts/IBMPlexMono-Regular.ttf") {
         Some(Node::File(f)) => Font::new(f.data).ok_or("the mono font is not a font"),
         _ => Err("IBM Plex Mono is missing from the boot archive"),
@@ -81,6 +92,10 @@ struct App<'a> {
     p: VrosPlatform,
     app: Handle,
     inspect: Option<Handle>,
+    /// The shell's command executor (for `vros` lines).
+    control: Option<Handle>,
+    archive_mo: Handle,
+    archive: Archive<'static>,
     tokens: Tokens,
     font: Font<'a>,
     raster: Rasterizer,
@@ -96,7 +111,9 @@ struct App<'a> {
 fn run() -> Result<(), &'static str> {
     let display = env::capability("display").ok_or("no display connection")?;
     let app = env::capability("app").ok_or("no channel to the shell")?;
-    let font = mono_font(env::capability("boot-archive").ok_or("no boot archive")?)?;
+    let archive_mo = env::capability("boot-archive").ok_or("no boot archive")?;
+    let archive = archive(archive_mo)?;
+    let font = mono_font(&archive)?;
     let task = env::args()
         .skip_while(|a| *a != b"--task")
         .nth(1)
@@ -112,6 +129,9 @@ fn run() -> Result<(), &'static str> {
         p,
         app,
         inspect: env::capability("inspect"),
+        control: env::capability("control"),
+        archive_mo,
+        archive,
         tokens: Tokens::base(),
         font,
         raster: Rasterizer::new(),
@@ -300,13 +320,20 @@ impl App<'_> {
                  echo TEXT   print TEXT\n\
                  clear       clear the window\n\
                  ps          processes: pid, name, cause, CPU time, memory\n\
-                 why PID     how a process came to run (its provenance)",
+                 why PID     how a process came to run (its provenance)\n\
+                 vros ...    a shell command (vros help lists them)",
             ),
             Some("echo") => {
                 let rest: Vec<&str> = words.collect();
                 self.out(&rest.join(" "));
             }
             Some("clear") => self.term.clear(),
+            Some("vros") => {
+                let text = self.vros(line);
+                if !text.is_empty() {
+                    self.out(&text);
+                }
+            }
             Some("ps") => {
                 let text = self.ps();
                 self.out(&text);
@@ -329,13 +356,12 @@ impl App<'_> {
         let Some(view) = self.inspect else {
             return "ps: no inspect capability".into();
         };
-        let mut records = [vros_rt::ProcessRecord::default(); 48];
-        let n = match sys::account_processes(view, &mut records) {
-            Ok(n) => n.min(records.len()),
+        let records = match vros_inspect::processes(view) {
+            Ok(r) => r,
             Err(e) => return alloc::format!("ps: {e:?}"),
         };
         let mut out = String::from("  PID NAME             CAUSE       CPU ms    MEM KiB");
-        for r in records[..n].iter().filter(|r| r.state == state::RUNNING) {
+        for r in records.iter().filter(|r| r.state == state::RUNNING) {
             out.push_str(&alloc::format!(
                 "\n{:>5} {:<16} {:<10} {:>7} {:>10}",
                 r.pid,
@@ -352,57 +378,79 @@ impl App<'_> {
         let Some(view) = self.inspect else {
             return "why: no inspect capability".into();
         };
-        let mut buf = alloc::vec![0u8; 48 * vros_rt::ProvenanceRecord::SIZE];
-        let found = match sys::account_provenances(view, &mut buf) {
-            Ok(mut it) => it.find(|p| p.pid == pid),
-            Err(e) => return alloc::format!("why: {e:?}"),
+        vros_inspect::why(view, pid).unwrap_or_else(|e| alloc::format!("why: {e}"))
+    }
+
+    /// Runs `bin/vros` with the words of `line`, with a control connection
+    /// of its own, and returns what it printed.
+    fn vros(&mut self, line: &str) -> String {
+        let Some(control) = self.control else {
+            return "vros: term has no control capability".into();
         };
-        let Some(p) = found else {
-            return alloc::format!("why: no process {pid} in view");
+        let Ok(account) = process::spawn_account() else {
+            return "vros: term may not start programs".into();
         };
-        let mut records = [vros_rt::ProcessRecord::default(); 48];
-        let n = sys::account_processes(view, &mut records)
-            .unwrap_or(0)
-            .min(48);
-        let name_of = |pid: u64| {
-            records[..n]
-                .iter()
-                .find(|r| r.pid == pid)
-                .map_or(String::from("?"), |r| r.name_str().into())
+        let Some(Node::File(f)) = self.archive.lookup(b"bin/vros") else {
+            return "vros: bin/vros is not in the boot archive".into();
         };
-        let hash: String = p.image[..6]
-            .iter()
-            .map(|b| alloc::format!("{b:02x}"))
-            .collect();
-        let mut text = alloc::format!(
-            "pid {} ({}): started by pid {} ({}) at {}.{:03} s\ncause {}",
-            p.pid,
-            name_of(p.pid),
-            p.parent,
-            name_of(p.parent),
-            p.started_ns / 1_000_000_000,
-            p.started_ns / 1_000_000 % 1000,
-            cause_name(p.cause)
-        );
-        if p.cause == cause::USER_INTENT {
-            text.push_str(&alloc::format!(" (intent {})", p.intent));
+        let (offset, len) = (f.offset as u64, f.data.len() as u64);
+        let deadline = clock_ns() + VROS_NS;
+        let Ok((ours, theirs)) = sys::channel_create() else {
+            return "vros: no channel".into();
+        };
+        let mut buf = [0u8; 64];
+        let connect = controlproto::CONNECT;
+        buf[..connect.len()].copy_from_slice(connect);
+        let mut handles = [theirs];
+        let asked = sys::channel_call(control, &mut buf, connect.len(), &mut handles, 1, deadline);
+        if let Err(e) = asked.and_then(|got| fsproto::reply_status(&buf[..got.bytes]).map(|_| ())) {
+            let _ = sys::handle_close(ours);
+            return alloc::format!("vros: the shell refused a connection ({e:?})");
         }
-        text.push_str(&alloc::format!(
-            ", account {}\nreason \"{}\"\nimage blake3 {hash}…, {} bytes",
-            p.account,
-            p.reason_str(),
-            p.image_len
-        ));
-        text
+        let (Ok(image), Ok((output, out_w))) = (
+            sys::mo_copy(self.archive_mo, offset, len),
+            sys::channel_create(),
+        ) else {
+            let _ = sys::handle_close(ours);
+            return "vros: cannot start it".into();
+        };
+        let args: Vec<&[u8]> = line.split_whitespace().map(str::as_bytes).collect();
+        let s = Spawn {
+            image,
+            image_len: len,
+            account,
+            name: b"vros",
+            reason: b"a vros line typed in term",
+            args: &args,
+            env: &[],
+            stdio: [Stdio::Null, Stdio::Channel(out_w), Stdio::Channel(out_w)],
+            namespace: None,
+            spawn_account: None,
+            extra: &[],
+            intent: None,
+        };
+        let started = process::spawn_with_caps(&s, &[("control", ours)]);
+        for h in [image, ours, out_w] {
+            let _ = sys::handle_close(h);
+        }
+        let child = match started {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = sys::handle_close(output);
+                return alloc::format!("vros: cannot start it ({e:?})");
+            }
+        };
+        // Everything it prints, until it closes its output.
+        let mut text = Vec::new();
+        let mut chunk = alloc::vec![0u8; vros_rt::MESSAGE_BYTES_MAX];
+        while let Ok(got) = sys::channel_recv(output, &mut chunk, &mut [], deadline) {
+            text.extend_from_slice(&chunk[..got.bytes]);
+        }
+        let _ = sys::handle_close(output);
+        let _ = sys::handle_close(child);
+        let text = String::from_utf8_lossy(&text);
+        String::from(text.trim_end())
     }
 }
 
-fn cause_name(c: u32) -> &'static str {
-    match c {
-        cause::BOOT => "Boot",
-        cause::SERVICE => "Service",
-        cause::USER_INTENT => "UserIntent",
-        cause::SPAWNED => "Spawned",
-        _ => "?",
-    }
-}
+use vros_inspect::cause_name;

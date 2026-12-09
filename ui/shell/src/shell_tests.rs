@@ -71,6 +71,7 @@ struct Apps {
     keys: Vec<(WinId, u16)>,
     closed: Vec<WinId>,
     arranged: BTreeMap<WinId, Arrange>,
+    ran: Vec<String>,
 }
 
 impl Host for Apps {
@@ -88,6 +89,10 @@ impl Host for Apps {
     }
     fn arrange(&mut self, win: WinId, a: Arrange) {
         self.arranged.insert(win, a);
+    }
+    fn ran(&mut self, line: &str, failed: Option<&str>) {
+        assert_eq!(failed, None, "{line}");
+        self.ran.push(line.into());
     }
 }
 
@@ -301,4 +306,53 @@ fn results_group_apps_then_tasks() {
         [Item::Task(1)]
     );
     assert!(command::parse_apps("[[app]]\nname = \"x\"\n").is_err());
+}
+
+#[test]
+fn ui_actions_log_command_lines_that_replay_the_same_state() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    tap(&mut s, &mut p, &mut h, usage::N, modifier::SUPER, None);
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    type_text(&mut s, &mut p, &mut h, "term");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    tap(&mut s, &mut p, &mut h, usage::ONE, modifier::SUPER, None);
+    assert_eq!(
+        h.ran,
+        [
+            "vros task new",
+            "vros run term --task 2",
+            "vros task switch 1"
+        ]
+    );
+    // The same lines on a fresh shell give the same tasks and windows.
+    let mut p2 = fake();
+    let mut h2 = Apps::default();
+    let mut s2 = start(&mut p2);
+    for line in &h.ran {
+        let cmd = Command::parse(line).unwrap();
+        s2.execute(&mut p2, &mut h2, &cmd).unwrap();
+    }
+    assert_eq!(s2.model(), s.model());
+    assert_eq!(h2.ran, h.ran);
+    assert_eq!(s2.model().resolve(2, "term", 1), Some(WinId(1)));
+    assert_eq!(s2.model().target_of(WinId(1)), Some((2, "term".into(), 1)));
+    // Unknown tasks and apps are refused, and the host's commands reach it.
+    let bad = s2.execute(&mut p2, &mut NoApps, &Command::TaskSwitch(9));
+    assert_eq!(bad.unwrap_err().0, Fail::NotFound);
+    let run = Command::Run {
+        app: "nope".into(),
+        task: None,
+    };
+    assert_eq!(
+        s2.execute(&mut p2, &mut NoApps, &run).unwrap_err().0,
+        Fail::NotFound
+    );
+    assert_eq!(
+        s2.execute(&mut p2, &mut NoApps, &Command::Ps)
+            .unwrap_err()
+            .0,
+        Fail::Unsupported
+    );
 }

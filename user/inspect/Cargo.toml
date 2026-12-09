@@ -1,0 +1,13 @@
+[package]
+name = "vros-inspect"
+description = "Reading the system through an inspect view: provenance text for why (term, shell)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-rt = { path = "../rt" }
+
+[lints]
+workspace = true

@@ -1593,6 +1593,8 @@ version = "0.1.0"
 dependencies = [
  "platform-vros",
  "vros-archive",
+ "vros-command",
+ "vros-inspect",
  "vros-rt",
  "vros-shell",
  "vros-ui",
@@ -1791,6 +1793,7 @@ version = "0.1.0"
 dependencies = [
  "platform-vros",
  "vros-archive",
+ "vros-inspect",
  "vros-rt",
  "vros-term",
  "vros-ui",
@@ -2051,6 +2054,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "vros"
+version = "0.1.0"
+dependencies = [
+ "vros-command",
+ "vros-rt",
+]
+
+[[package]]
 name = "vros-abi"
 version = "0.1.0"
 dependencies = [
@@ -2106,6 +2117,13 @@ name = "vros-input"
 version = "0.1.0"
 
 [[package]]
+name = "vros-inspect"
+version = "0.1.0"
+dependencies = [
+ "vros-rt",
+]
+
+[[package]]
 name = "vros-keel"
 version = "0.1.0"
 dependencies = [
@@ -2159,6 +2177,7 @@ dependencies = [
  "libm",
  "serde",
  "toml",
+ "vros-command",
  "vros-ui",
 ]
 

@@ -1,0 +1,19 @@
+[package]
+name = "vros"
+description = "The vros CLI (DESIGN.md §3): sends a command line to the shell over `control` and prints the answer, so the UI and the CLI run the same commands."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vros"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-command = { path = "../../shared/command" }
+
+[lints]
+workspace = true

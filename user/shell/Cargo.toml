@@ -16,6 +16,8 @@ vros-rt = { path = "../rt" }
 vros-archive = { path = "../../shared/archive" }
 vros-ui = { path = "../../ui/ui" }
 vros-shell = { path = "../../ui/shell" }
+vros-command = { path = "../../shared/command" }
+vros-inspect = { path = "../inspect" }
 platform-vros = { path = "../../ui/platform-vros" }
 
 [lints]

@@ -66,7 +66,10 @@ impl Verb {
     ];
 
     pub fn word(self) -> &'static str {
-        Self::ALL.iter().find(|(v, _)| *v == self).map_or("", |(_, w)| w)
+        Self::ALL
+            .iter()
+            .find(|(v, _)| *v == self)
+            .map_or("", |(_, w)| w)
     }
 }
 
@@ -85,12 +88,27 @@ pub enum Command {
     TaskSwitch(u32),
     TaskStop(u32),
     /// CPU limit in thousandths of one CPU (100 = 10%).
-    TaskLimit { task: u32, cpu_permille: u32 },
-    Run { app: String, task: Option<u32> },
+    TaskLimit {
+        task: u32,
+        cpu_permille: u32,
+    },
+    Run {
+        app: String,
+        task: Option<u32>,
+    },
     Proc(Verb, Target),
-    Limit { target: Target, cpu_permille: u32 },
-    Pin { target: Target, cpus: u64 },
-    Class { target: Target, background: bool },
+    Limit {
+        target: Target,
+        cpu_permille: u32,
+    },
+    Pin {
+        target: Target,
+        cpus: u64,
+    },
+    Class {
+        target: Target,
+        background: bool,
+    },
     Ps,
     SvcList,
     Svc(SvcVerb, String),
@@ -205,7 +223,11 @@ pub fn parse_target(w: &str) -> Result<Target, &'static str> {
         Some((n, k)) => (n, k.parse().ok().filter(|&k| k > 0).ok_or(bad)?),
         None => (app, 1),
     };
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    {
         return Err(bad);
     }
     Ok(Target::App {
@@ -407,15 +429,16 @@ impl fmt::Display for Command {
                 write!(f, "vros task limit {task} --cpu {}", percent(*cpu_permille))
             }
             Command::Run { app, task: None } => write!(f, "vros run {app}"),
-            Command::Run {
-                app,
-                task: Some(t),
-            } => write!(f, "vros run {app} --task {t}"),
+            Command::Run { app, task: Some(t) } => write!(f, "vros run {app} --task {t}"),
             Command::Proc(v, t) => write!(f, "vros proc {} {t}", v.word()),
             Command::Limit {
                 target,
                 cpu_permille,
-            } => write!(f, "vros proc limit {target} --cpu {}", percent(*cpu_permille)),
+            } => write!(
+                f,
+                "vros proc limit {target} --cpu {}",
+                percent(*cpu_permille)
+            ),
             Command::Pin { target, cpus } => {
                 write!(f, "vros proc pin {target} --cpus {}", print_cpus(*cpus))
             }
