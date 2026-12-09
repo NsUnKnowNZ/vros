@@ -329,6 +329,62 @@ pub fn intents_are_one_shot(cx: &mut Ctx) -> Outcome {
     Ok(())
 }
 
+/// Only the `ExecGrant` makes memory executable (M14, D1): ordinary memory
+/// cannot be mapped executable; a granted copy can, has the same bytes and
+/// can never be written; without `MANAGE` on the grant, or with a range
+/// outside the object, the call is refused.
+pub fn exec_grant_makes_runnable_copies(cx: &mut Ctx) -> Outcome {
+    let data: [u8; 64] = core::array::from_fn(|i| (i as u8).wrapping_mul(7) ^ 0xc3);
+    let mo = ok_or(sys::mo_create(8192), "mo_create failed")?;
+    ok_or(sys::mo_write(mo, 4096, &data), "mo_write failed")?;
+    cx.denied(
+        sys::vm_map(mo, 0, 8192, perm::READ | perm::EXECUTE),
+        nr::VM_MAP,
+        mo,
+        Error::AccessDenied,
+    )?;
+    let code = ok_or(
+        sys::exec_grant(startup::EXEC_GRANT, mo, 4096, 4096),
+        "exec_grant failed",
+    )?;
+    let (kind, held) = ok_or(sys::handle_info(code), "handle_info failed")?;
+    if kind != object_type::MEMORY || held & rights::EXECUTE == 0 || held & rights::WRITE != 0 {
+        return Err("a granted copy is not executable-only memory");
+    }
+    cx.denied(
+        sys::mo_write(code, 0, &data),
+        nr::MO_WRITE,
+        code,
+        Error::AccessDenied,
+    )?;
+    let m = ok_or(
+        sys::vm_map(code, 0, 4096, perm::READ | perm::EXECUTE),
+        "a granted copy cannot be mapped executable",
+    )?;
+    let same = m.bytes()[..64] == data;
+    ok_or(m.unmap(), "unmap failed")?;
+    if !same {
+        return Err("a granted copy holds other bytes");
+    }
+    if sys::exec_grant(startup::EXEC_GRANT, mo, 4096, 8192) != Err(Error::InvalidArgument) {
+        return Err("a range past the object's end was granted");
+    }
+    let ro = ok_or(
+        sys::handle_duplicate(startup::EXEC_GRANT, rights::INSPECT),
+        "duplicate failed",
+    )?;
+    cx.denied(
+        sys::exec_grant(ro, mo, 0, 4096),
+        nr::EXEC_GRANT,
+        ro,
+        Error::AccessDenied,
+    )?;
+    for h in [code, ro, mo] {
+        ok_or(sys::handle_close(h), "close failed")?;
+    }
+    Ok(())
+}
+
 /// A process's row counts its CPU time and the memory objects it made.
 pub fn record_cpu_and_memory(_: &mut Ctx) -> Outcome {
     let before = ok_or(sys::process_record(startup::PROCESS), "no own record")?;

@@ -55,6 +55,7 @@ struct Given {
     pci_root: Option<Handle>,
     sched_control: Option<Handle>,
     intent_mint: Option<Handle>,
+    exec_grant: Option<Handle>,
     /// The account services' accounts go under (`MANAGE`).
     account: Handle,
 }
@@ -235,6 +236,7 @@ fn given() -> Result<Given, &'static str> {
         pci_root: vros_rt::env::capability("pci-root"),
         sched_control: vros_rt::env::capability("sched-control"),
         intent_mint: vros_rt::env::capability("intent-mint"),
+        exec_grant: vros_rt::env::capability("exec-grant"),
         account,
     })
 }
@@ -351,6 +353,10 @@ fn spawn_with(
             "intent-mint" => {
                 let mint = given.intent_mint.ok_or("no intent mint to give")?;
                 extra.push((cap.clone(), mint));
+            }
+            "exec-grant" => {
+                let grant = given.exec_grant.ok_or("no exec grant to give")?;
+                extra.push((cap.clone(), grant));
             }
             "inspect" => {
                 let view = sys::handle_duplicate(

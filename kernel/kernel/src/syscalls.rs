@@ -141,6 +141,7 @@ typed_get! {
     intent_mint => IntentMint(crate::intent::IntentMint),
     intent => Intent(crate::intent::Intent),
     charge => Charge(crate::account::Charge),
+    exec_grant => ExecGrant(crate::exec_grant::ExecGrant),
 }
 
 fn handle(call: Call) -> u64 {
@@ -328,6 +329,30 @@ fn dispatch(call: Call) -> Result<usize, Error> {
             cx.add(Object::Memory(mo))
         }
         nr::PCI_RESET => cx.pci_device(a0, rights::MANAGE)?.reset().map(|()| 0),
+        nr::EXEC_GRANT => {
+            cx.exec_grant(a0, rights::MANAGE)?;
+            let src = cx.memory(a1, rights::READ)?;
+            let dst = crate::exec_grant::copy_executable(
+                &src,
+                a2,
+                a3,
+                cx.process.account(),
+                cx.process.memory.clone(),
+                cx.process.pid,
+            )?;
+            // Never writable: what may run must not change.
+            cx.process
+                .add_handle(
+                    Object::Memory(dst),
+                    rights::READ
+                        | rights::MAP
+                        | rights::EXECUTE
+                        | rights::DUPLICATE
+                        | rights::TRANSFER
+                        | rights::INSPECT,
+                )
+                .map(|h| h as usize)
+        }
         nr::INTENT_MINT => {
             cx.intent_mint(a0, rights::MANAGE)?;
             cx.add(Object::Intent(crate::intent::Intent::mint()))

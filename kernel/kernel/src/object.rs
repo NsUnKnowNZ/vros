@@ -102,6 +102,8 @@ pub enum Object {
     Intent(Arc<Intent>),
     /// The right to bill CPU time to an account.
     Charge(Arc<crate::account::Charge>),
+    /// The right to make memory executable.
+    ExecGrant(Arc<crate::exec_grant::ExecGrant>),
 }
 
 impl Object {
@@ -127,6 +129,7 @@ impl Object {
             Object::IntentMint(_) => object_type::INTENT_MINT,
             Object::Intent(_) => object_type::INTENT,
             Object::Charge(_) => object_type::CHARGE,
+            Object::ExecGrant(_) => object_type::EXEC_GRANT,
         }
     }
 
@@ -151,7 +154,8 @@ impl Object {
             | Object::Reservation(_)
             | Object::IntentMint(_)
             | Object::Intent(_)
-            | Object::Charge(_) => None,
+            | Object::Charge(_)
+            | Object::ExecGrant(_) => None,
         }
     }
 }
@@ -181,6 +185,7 @@ pub fn default_rights(object: &Object) -> u32 {
         Object::IntentMint(_) => rights::MANAGE,
         Object::Intent(_) => rights::READ,
         Object::Charge(_) => rights::READ,
+        Object::ExecGrant(_) => rights::MANAGE,
     }
 }
 

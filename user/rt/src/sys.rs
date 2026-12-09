@@ -1049,6 +1049,23 @@ pub fn intent_mint(mint: Handle) -> Result<Handle, Error> {
     call(nr::INTENT_MINT, [mint as usize, 0, 0, 0, 0]).map(|h| h as Handle)
 }
 
+/// A new memory object holding `len` bytes of `mo` from `offset`, which may
+/// be mapped executable and never written (needs `MANAGE` on the
+/// `ExecGrant`; only the `store` service holds one).
+pub fn exec_grant(grant: Handle, mo: Handle, offset: u64, len: u64) -> Result<Handle, Error> {
+    call(
+        nr::EXEC_GRANT,
+        [
+            grant as usize,
+            mo as usize,
+            offset as usize,
+            len as usize,
+            0,
+        ],
+    )
+    .map(|h| h as Handle)
+}
+
 /// Runs `thread` (0: the calling thread) in `reservation` (pinned to its
 /// CPU), or back in the Fair class with reservation 0.
 pub fn thread_reserve(thread: Handle, reservation: Handle) -> Result<(), Error> {

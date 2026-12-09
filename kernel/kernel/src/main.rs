@@ -16,6 +16,7 @@ extern crate alloc;
 mod account;
 mod channel;
 mod console;
+mod exec_grant;
 mod futex;
 mod intent;
 mod iommu;

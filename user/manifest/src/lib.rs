@@ -112,6 +112,8 @@ pub struct Service {
     /// processes and statistics of everything the supervisor started),
     /// `sched-control` (the right to grant CPU reservations),
     /// `intent-mint` (the right to mint intents: the input service),
+    /// `exec-grant` (the right to make memory executable: the `store`
+    /// service, docs/plans/M14.md),
     /// `supervisor` (a channel to the supervisor: list services, read
     /// their logs, turn them on and off; `vros_abi::superproto`),
     /// `connect:<service>` (a client connection), `namespace:<service>`
@@ -267,7 +269,7 @@ pub fn connect_target(capability: &str) -> Option<&str> {
 
 /// Capabilities a service may ask for (besides `connect:<service>` and
 /// `namespace:<service>`).
-pub const CAPABILITIES: [&str; 8] = [
+pub const CAPABILITIES: [&str; 9] = [
     "pci-root",
     "boot-archive",
     "spawn",
@@ -275,6 +277,7 @@ pub const CAPABILITIES: [&str; 8] = [
     "inspect",
     "sched-control",
     "intent-mint",
+    "exec-grant",
     "supervisor",
 ];
 

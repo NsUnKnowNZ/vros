@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 13;
+pub const ABI_VERSION: u32 = 14;
 
 /// System call numbers.
 pub mod nr {
@@ -221,6 +221,13 @@ pub mod nr {
     /// `(mint) -> intent`: a one-shot `Intent` (ARCHITECTURE.md §7.2),
     /// valid for [`INTENT_LIFETIME_NS`](crate::INTENT_LIFETIME_NS).
     pub const INTENT_MINT: usize = 106;
+    /// `(grant, h, offset, len) -> h`: a new memory object holding a copy
+    /// of `len` bytes of `h` from `offset` (`READ`) that may be executed and
+    /// is never writable (needs `MANAGE` on the `ExecGrant`). How installed
+    /// programs become runnable (docs/plans/M14.md, D1): only the `store`
+    /// service holds the grant. The kernel logs each grant with the bytes'
+    /// BLAKE3 hash and the granting process.
+    pub const EXEC_GRANT: usize = 107;
 }
 
 /// Handle rights (ARCHITECTURE.md §6.1).
@@ -305,6 +312,8 @@ pub mod object_type {
     pub const INTENT: u32 = 18;
     /// The right to bill CPU time to an account (`thread_bill_to`).
     pub const CHARGE: u32 = 19;
+    /// The right to make memory executable (held by the `store` service).
+    pub const EXEC_GRANT: u32 = 20;
 }
 
 /// PCI Express functions (ARCHITECTURE.md §8.2).
@@ -417,9 +426,11 @@ pub mod startup {
     pub const SCHED_CONTROL: u32 = 5;
     /// `init` only: the `IntentMint` (the right to mint intents).
     pub const INTENT_MINT: u32 = 6;
+    /// `init` only: the `ExecGrant` (the right to make memory executable).
+    pub const EXEC_GRANT: u32 = 7;
     /// `init` only, when the image has one: the boot archive (a read-only
     /// memory object in `vros-archive` format).
-    pub const BOOT_ARCHIVE: u32 = 7;
+    pub const BOOT_ARCHIVE: u32 = 8;
 }
 
 /// Bits of `init`'s start-up argument, set by the kernel from the boot

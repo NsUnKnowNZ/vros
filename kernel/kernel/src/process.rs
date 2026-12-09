@@ -565,6 +565,12 @@ pub fn load_init(
     if p.add_handle(mint, rights) != Ok(startup::INTENT_MINT) {
         return Err("cannot give init the intent mint");
     }
+    // The right to make memory executable, as `startup::EXEC_GRANT`.
+    let grant = Object::ExecGrant(Arc::new(crate::exec_grant::ExecGrant));
+    let rights = crate::object::default_rights(&grant);
+    if p.add_handle(grant, rights) != Ok(startup::EXEC_GRANT) {
+        return Err("cannot give init the exec grant");
+    }
     // The boot archive, read-only, as init's handle `startup::BOOT_ARCHIVE`.
     if info.archive_len != 0 {
         let bytes = vros_keel::user::boot_file(info, info.archive_phys, info.archive_len)

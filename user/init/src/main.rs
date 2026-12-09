@@ -243,20 +243,23 @@ fn start_supervisor(file: &vros_archive::File<'_>) -> Result<sys::Handle, Error>
                 startup::BOOT_ARCHIVE,
                 startup::SCHED_CONTROL,
                 startup::INTENT_MINT,
+                startup::EXEC_GRANT,
             ],
             intent: None,
         };
         let (mut pci, mut arc, mut sched) = ([0u8; 10], [0u8; 10], [0u8; 10]);
-        let mut mint = [0u8; 10];
+        let (mut mint, mut grant) = ([0u8; 10], [0u8; 10]);
         let pci = decimal(s.extra_number(0), &mut pci);
         let arc = decimal(s.extra_number(1), &mut arc);
         let sched = decimal(s.extra_number(2), &mut sched);
         let mint = decimal(s.extra_number(3), &mut mint);
-        let env: [(&[u8], &[u8]); 4] = [
+        let grant = decimal(s.extra_number(4), &mut grant);
+        let env: [(&[u8], &[u8]); 5] = [
             (b"VROS_CAP_pci-root", pci),
             (b"VROS_CAP_boot-archive", arc),
             (b"VROS_CAP_sched-control", sched),
             (b"VROS_CAP_intent-mint", mint),
+            (b"VROS_CAP_exec-grant", grant),
         ];
         s.env = &env;
         let p = process::spawn(&s);
