@@ -386,6 +386,7 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
         stdio: [Stdio::Null, given.stdout, given.stdout],
         namespace: None,
         spawn_account: None,
+        network: None,
         extra: &extra,
         intent: None,
     };

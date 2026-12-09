@@ -11,7 +11,7 @@
 //!
 //! Layout (little-endian): a [`HEADER`]-byte header (`MAGIC`, `VERSION`,
 //! total length, argc, envc, stdin, stdout, stderr, namespace, account,
-//! each `u32`),
+//! network, each `u32`),
 //! then each argument as `u32` length and bytes, then each variable as `u32` key
 //! length, key, `u32` value length and value. Handle fields are numbers in
 //! the child's handle table, 0 for none; a stdio field may also be
@@ -20,9 +20,9 @@
 /// "VRSB".
 pub const MAGIC: u32 = u32::from_le_bytes(*b"VRSB");
 /// Layout version.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Bytes before the first argument.
-pub const HEADER: usize = 40;
+pub const HEADER: usize = 44;
 /// `SpawnArgs::arg` bit meaning "the low 32 bits name a start-up block".
 pub const ARG_FLAG: u64 = 1 << 63;
 /// Largest block a program accepts.
@@ -45,6 +45,8 @@ pub struct Handles {
     /// Account (with `MANAGE`) the process may start programs in (none: it
     /// may not start programs).
     pub account: u32,
+    /// Channel to `net`: the network capability (none: no network).
+    pub network: u32,
 }
 
 /// Bytes [`encode`] writes for these arguments and variables.
@@ -85,6 +87,7 @@ pub fn encode(
         handles.stderr,
         handles.namespace,
         handles.account,
+        handles.network,
     ] {
         put(&v.to_le_bytes());
     }
@@ -143,6 +146,7 @@ impl<'a> Block<'a> {
                 stderr: word(28),
                 namespace: word(32),
                 account: word(36),
+                network: word(40),
             },
             argc,
             envc,

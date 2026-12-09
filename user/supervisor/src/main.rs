@@ -336,6 +336,7 @@ fn spawn_with(
     let mut control = None;
     let mut spawn_account = None;
     let mut namespace = None;
+    let mut network = None;
     for cap in &s.spec.capabilities {
         match cap.as_str() {
             "pci-root" => {
@@ -375,9 +376,15 @@ fn spawn_with(
             }
             other => {
                 let as_namespace = other.strip_prefix("namespace:");
-                let target = as_namespace
-                    .or_else(|| other.strip_prefix("connect:"))
-                    .unwrap_or(other);
+                // The network capability is a connection to `net`.
+                let as_network = other == "network";
+                let target = if as_network {
+                    "net"
+                } else {
+                    as_namespace
+                        .or_else(|| other.strip_prefix("connect:"))
+                        .unwrap_or(other)
+                };
                 let server = svcs
                     .iter()
                     .find(|t| t.spec.name == target)
@@ -389,6 +396,8 @@ fn spawn_with(
                     .map_err(|e| format!("{target} takes no clients: {e:?}"))?;
                 if as_namespace.is_some() {
                     namespace = Some(client);
+                } else if as_network {
+                    network = Some(client);
                 } else {
                     extra.push((cap.clone(), client));
                 }
@@ -411,6 +420,7 @@ fn spawn_with(
         ],
         namespace,
         spawn_account,
+        network,
         extra: &handles,
         intent: None,
     };

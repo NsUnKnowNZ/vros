@@ -29,6 +29,16 @@ capabilities = ["connect:devmgr", "accept", "intent-mint", "boot-archive"]
 depends = ["devmgr"]
 restart = "always"
 
+# TCP/IP (M9): sockets for programs given the network capability.
+[[service]]
+name = "net"
+image = "bin/net"
+reason = "TCP/IP, DHCP and name lookups for programs holding the network capability"
+capabilities = ["connect:devmgr", "accept"]
+depends = ["devmgr"]
+restart = "always"
+memory_mib = 64
+
 # The window manager (the display lets the client named "shell" be one).
 # Apps it starts run in one account per task below its own, so its limits
 # cover them.
@@ -49,6 +59,12 @@ image = "bin/blk-virtio"
 pci = { vendor = 0x1af4, device = 0x1042 }
 provides = "block"
 memory_mib = 32
+
+[[driver]]
+name = "net-virtio"
+image = "bin/net-virtio"
+pci = { vendor = 0x1af4, device = 0x1041 }
+provides = "net"
 
 [[driver]]
 name = "input-virtio"

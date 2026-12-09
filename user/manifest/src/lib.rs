@@ -210,8 +210,11 @@ pub enum ManifestError {
 }
 
 /// The service a `connect:<service>` or `namespace:<service>` capability
-/// names.
+/// names (`network` is a connection to `net`).
 pub fn connect_target(capability: &str) -> Option<&str> {
+    if capability == "network" {
+        return Some("net");
+    }
     capability
         .strip_prefix("connect:")
         .or_else(|| capability.strip_prefix("namespace:"))

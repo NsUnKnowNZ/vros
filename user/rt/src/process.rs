@@ -42,6 +42,8 @@ pub struct Spawn<'a> {
     /// Account the child may start programs in (needs `MANAGE`; `None`:
     /// it may not start programs).
     pub spawn_account: Option<Handle>,
+    /// Channel to `net` (`None`: no network).
+    pub network: Option<Handle>,
     /// Further handles to pass as they are.
     pub extra: &'a [Handle],
     /// An `Intent` proving a real input event led to this spawn (used up;
@@ -63,7 +65,7 @@ impl Spawn<'_> {
             channels -= 1;
         }
         let named = channels
-            + [self.namespace, self.spawn_account]
+            + [self.namespace, self.spawn_account, self.network]
                 .iter()
                 .flatten()
                 .count();
@@ -162,6 +164,7 @@ pub fn spawn(s: &Spawn<'_>) -> Result<Handle, Error> {
         stderr,
         namespace: numbered(s.namespace)?,
         account: numbered(s.spawn_account)?,
+        network: numbered(s.network)?,
     };
     for &h in s.extra {
         numbered(Some(h))?;

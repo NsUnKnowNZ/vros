@@ -2,10 +2,15 @@
 //! that read and write a block device, [`Ring`] for the driver's side of
 //! the shared ring. Both access the shared memory with volatile loads and
 //! stores ([`Registers`]), as the other side changes it concurrently.
+//!
+//! The frame protocol of network drivers
+//! ([`vros_rt::netproto::frame`]) uses the same ring: a
+//! `Client<netproto::frame::Info>` speaks it.
 #![no_std]
 #![forbid(unsafe_code)]
 
 use vros_rt::blkproto::{CQ, CQ_ENTRY, ENTRIES, INFO, Info, RING_BYTES, SQ, SQ_ENTRY};
+use vros_rt::netproto::frame;
 use vros_rt::sys::{self, Handle, Registers};
 use vros_rt::{Error, WaitResult, fsproto, perm, signal};
 
@@ -108,9 +113,41 @@ impl Ring {
     }
 }
 
-/// A connection to a block driver.
+/// What a driver describes itself with in its `info` reply.
+pub trait Description: Sized + Copy {
+    /// Encoded size in bytes (at most 64).
+    const SIZE: usize;
+    /// Decodes the reply body after the status.
+    fn decode(body: &[u8]) -> Option<Self>;
+    /// Bytes in the data area.
+    fn data_bytes(&self) -> u64;
+}
+
+impl Description for Info {
+    const SIZE: usize = Info::SIZE;
+    fn decode(body: &[u8]) -> Option<Self> {
+        body.first_chunk::<{ Info::SIZE }>().map(Info::decode)
+    }
+    fn data_bytes(&self) -> u64 {
+        self.data_bytes
+    }
+}
+
+impl Description for frame::Info {
+    const SIZE: usize = frame::Info::SIZE;
+    fn decode(body: &[u8]) -> Option<Self> {
+        body.first_chunk::<{ frame::Info::SIZE }>()
+            .map(frame::Info::decode)
+    }
+    fn data_bytes(&self) -> u64 {
+        self.data_bytes
+    }
+}
+
+/// A connection to a block driver (or, as `Client<frame::Info>`, a
+/// network driver).
 #[derive(Debug)]
-pub struct Client {
+pub struct Client<I: Description = Info> {
     channel: Handle,
     ring: Registers,
     data: Registers,
@@ -119,10 +156,10 @@ pub struct Client {
     waitset: Handle,
     handles: [Handle; 4],
     /// The device.
-    pub info: Info,
+    pub info: I,
 }
 
-impl Client {
+impl<I: Description> Client<I> {
     /// Connects over `channel` (from `devmgr`, class `block`), which the
     /// client now owns.
     pub fn connect(channel: Handle) -> Result<Self, Error> {
@@ -146,10 +183,7 @@ impl Client {
                 return Err(e);
             }
         };
-        let info = body
-            .first_chunk::<{ Info::SIZE }>()
-            .map(Info::decode)
-            .ok_or(Error::InvalidArgument);
+        let info = I::decode(body).ok_or(Error::InvalidArgument);
         let made = info.and_then(|info| {
             let ring = Registers::from_mapping(sys::vm_map(
                 handles[0],
@@ -160,7 +194,7 @@ impl Client {
             let data = sys::vm_map(
                 handles[1],
                 0,
-                info.data_bytes as usize,
+                info.data_bytes() as usize,
                 perm::READ | perm::WRITE,
             )
             .map(Registers::from_mapping);
@@ -211,6 +245,13 @@ impl Client {
     /// Adds a request and rings the doorbell. `LimitReached` if
     /// [`ENTRIES`] are outstanding.
     pub fn submit(&mut self, r: Request) -> Result<(), Error> {
+        self.push(r)?;
+        self.kick()
+    }
+
+    /// Adds a request without ringing the doorbell (see [`Client::kick`]).
+    /// `LimitReached` if [`ENTRIES`] are outstanding.
+    pub fn push(&mut self, r: Request) -> Result<(), Error> {
         if self.outstanding() >= ENTRIES {
             return Err(Error::LimitReached);
         }
@@ -223,12 +264,18 @@ impl Client {
         g.write::<u32>(at + 16, r.sectors);
         g.write::<u64>(at + 24, r.offset);
         g.write::<u32>(SQ_TAIL, tail.wrapping_add(1));
+        Ok(())
+    }
+
+    /// Rings the doorbell: the driver looks at the requests pushed.
+    pub fn kick(&self) -> Result<(), Error> {
         sys::object_signal(self.submit, 0, signal::SIGNALED)
     }
 
-    /// The next completion, waiting until `deadline` (0: none) for one.
-    /// `PeerClosed` once the driver has ended.
-    pub fn wait(&mut self, deadline: u64) -> Result<Completion, Error> {
+    /// The next completion if there is one, without waiting. When there
+    /// is none the complete event is cleared, so a waitset watching
+    /// [`Client::complete_event`] wakes for the next one.
+    pub fn poll(&mut self) -> Option<Completion> {
         loop {
             let head = self.get(CQ_HEAD);
             if head != self.get(CQ_TAIL) {
@@ -239,13 +286,33 @@ impl Client {
                     bytes: self.ring.read::<u32>(at + 8).unwrap_or(0),
                 };
                 self.ring.write::<u32>(CQ_HEAD, head.wrapping_add(1));
-                return Ok(c);
+                return Some(c);
             }
             // Clear, then look again, so a completion added in between is
             // not missed.
-            sys::object_signal(self.complete, signal::SIGNALED, 0)?;
-            if self.get(CQ_HEAD) != self.get(CQ_TAIL) {
-                continue;
+            let _ = sys::object_signal(self.complete, signal::SIGNALED, 0);
+            if self.get(CQ_HEAD) == self.get(CQ_TAIL) {
+                return None;
+            }
+        }
+    }
+
+    /// The event the driver signals after adding completions.
+    pub fn complete_event(&self) -> Handle {
+        self.complete
+    }
+
+    /// The channel to the driver (its peer closes when the driver ends).
+    pub fn channel(&self) -> Handle {
+        self.channel
+    }
+
+    /// The next completion, waiting until `deadline` (0: none) for one.
+    /// `PeerClosed` once the driver has ended.
+    pub fn wait(&mut self, deadline: u64) -> Result<Completion, Error> {
+        loop {
+            if let Some(c) = self.poll() {
+                return Ok(c);
             }
             let mut r = [WaitResult::default(); 2];
             let n = sys::waitset_wait(self.waitset, &mut r, deadline)?;

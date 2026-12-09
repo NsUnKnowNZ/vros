@@ -363,6 +363,7 @@ pub mod devproto;
 pub mod dispproto;
 pub mod fsproto;
 pub mod inputproto;
+pub mod netproto;
 pub mod superproto;
 #[cfg(test)]
 mod tests;
@@ -593,10 +594,20 @@ pub enum Error {
     Corrupt = 21,
     /// The device failed.
     IoError = 22,
+    /// Nobody listens at the remote address.
+    ConnectionRefused = 23,
+    /// The remote end reset the connection.
+    ConnectionReset = 24,
+    /// The socket is not connected.
+    NotConnected = 25,
+    /// The local address is already in use.
+    AddressInUse = 26,
+    /// No route to the host (or the network is not configured).
+    HostUnreachable = 27,
 }
 
 impl Error {
-    const ALL: [Error; 22] = [
+    const ALL: [Error; 27] = [
         Error::UnknownCall,
         Error::BadAddress,
         Error::InvalidArgument,
@@ -619,9 +630,14 @@ impl Error {
         Error::ReadOnly,
         Error::Corrupt,
         Error::IoError,
+        Error::ConnectionRefused,
+        Error::ConnectionReset,
+        Error::NotConnected,
+        Error::AddressInUse,
+        Error::HostUnreachable,
     ];
 
-    /// The error's number (1..=22), as std's raw OS error code.
+    /// The error's number (1..=27), as std's raw OS error code.
     pub fn code(self) -> i32 {
         self as i32
     }
@@ -656,6 +672,11 @@ impl Error {
             Error::ReadOnly => "read-only filesystem",
             Error::Corrupt => "stored data failed its checksum",
             Error::IoError => "device error",
+            Error::ConnectionRefused => "connection refused",
+            Error::ConnectionReset => "connection reset",
+            Error::NotConnected => "not connected",
+            Error::AddressInUse => "address in use",
+            Error::HostUnreachable => "host unreachable",
         }
     }
 

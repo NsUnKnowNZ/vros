@@ -28,6 +28,8 @@ members = [
     "user/devmgr",
     "user/block",
     "user/blk-virtio",
+    "user/net-virtio",
+    "user/net",
     "user/input",
     "user/input-virtio",
     "user/input-ps2",

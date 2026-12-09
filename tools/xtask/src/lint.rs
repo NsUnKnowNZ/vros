@@ -161,6 +161,8 @@ fn clippy() -> Result<()> {
                 "devmgr",
                 "m4check",
                 "blk-virtio",
+                "net-virtio",
+                "net",
                 "input-virtio",
                 "input-ps2",
                 "input",
@@ -243,7 +245,7 @@ fn clippy() -> Result<()> {
 }
 
 /// Crates that go into VROS images (bootloader, kernel, programs).
-const IMAGE_CRATES: [&str; 29] = [
+const IMAGE_CRATES: [&str; 31] = [
     "vros-boot",
     "vros-kernel",
     "vros-keel",
@@ -257,6 +259,8 @@ const IMAGE_CRATES: [&str; 29] = [
     "devmgr",
     "m4check",
     "blk-virtio",
+    "net-virtio",
+    "net",
     "input-virtio",
     "input-ps2",
     "input",

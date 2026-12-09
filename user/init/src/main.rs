@@ -180,6 +180,7 @@ fn start_supervisor(file: &vros_archive::File<'_>) -> Result<sys::Handle, Error>
             stdio: [Stdio::Null, Stdio::Console, Stdio::Console],
             namespace: None,
             spawn_account: Some(account),
+            network: None,
             extra: &[
                 startup::PCI_ROOT,
                 startup::BOOT_ARCHIVE,

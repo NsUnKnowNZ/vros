@@ -56,6 +56,7 @@ fn start_fs(a: &Archive<'_>) -> Result<Handle, &'static str> {
         stdio: [Stdio::Console; 3],
         namespace: None,
         spawn_account: None,
+        network: None,
         extra: &[startup::BOOT_ARCHIVE, theirs],
         intent: None,
     };
@@ -122,6 +123,7 @@ fn run(
         stdio: [Stdio::Console; 3],
         namespace: Some(ns),
         spawn_account: Some(account),
+        network: None,
         extra: &[],
         intent: None,
     });

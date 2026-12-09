@@ -17,7 +17,7 @@ pub use vros_abi::{
     class, init_arg, object_type, perm, rights, signal, startup, state, topic,
 };
 pub use vros_abi::{
-    appproto, blkproto, block, controlproto, devproto, dispproto, fsproto, inputproto, nr, pci,
+    appproto, blkproto, block, controlproto, devproto, dispproto, fsproto, inputproto, netproto, nr, pci,
     superproto,
 };
 
@@ -26,6 +26,7 @@ pub mod env;
 pub mod fs;
 pub mod futex;
 pub mod lock;
+pub mod net;
 pub mod process;
 pub mod stdio;
 pub mod sys;

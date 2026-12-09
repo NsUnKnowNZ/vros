@@ -434,6 +434,7 @@ impl App<'_> {
             stdio: [Stdio::Null, Stdio::Channel(out_w), Stdio::Channel(out_w)],
             namespace: None,
             spawn_account: None,
+            network: None,
             extra: &[],
             intent: None,
         };

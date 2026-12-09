@@ -209,6 +209,7 @@ fn spawn_with(intent: Handle) -> Result<(), &'static str> {
         stdio: [Stdio::Null; 3],
         namespace: None,
         spawn_account: None,
+        network: None,
         extra: &[],
         intent: Some(intent),
     });
@@ -375,6 +376,7 @@ fn term_check() -> Result<(), &'static str> {
         ],
         namespace: None,
         spawn_account: None,
+        network: None,
         extra: &[],
         intent: None,
     };

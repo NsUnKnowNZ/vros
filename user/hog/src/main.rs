@@ -82,6 +82,7 @@ fn start_child() -> Result<(), &'static str> {
         stdio: [Stdio::Null; 3],
         namespace: None,
         spawn_account: None,
+        network: None,
         extra: &[],
         intent: None,
     };

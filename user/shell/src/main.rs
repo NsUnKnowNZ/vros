@@ -296,6 +296,7 @@ impl Apps {
             ],
             namespace: home,
             spawn_account: programs,
+            network: None,
             extra: &[],
             intent: self.intent,
         };

@@ -245,6 +245,7 @@ impl Command {
             stdio,
             namespace,
             spawn_account: Some(account),
+            network: None,
             extra: &[],
             intent: None,
         })

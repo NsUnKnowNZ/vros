@@ -1,0 +1,20 @@
+[package]
+name = "net"
+description = "The network service: TCP/IP (smoltcp) over a network driver, DHCP, a DNS resolver and sockets for clients holding the network capability."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "net"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-block = { path = "../block" }
+smoltcp = { version = "0.13.1", default-features = false, features = ["alloc", "medium-ethernet", "proto-ipv4", "socket-tcp", "socket-udp", "socket-dhcpv4"] }
+
+[lints]
+workspace = true

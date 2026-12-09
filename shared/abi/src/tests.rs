@@ -10,6 +10,7 @@ fn block_round_trip() {
         stderr: 0,
         namespace: 6,
         account: block::NULL,
+        network: 7,
     };
     let args: [&[u8]; 3] = [b"prog", b"", b"--flag=\xff"];
     let env: [(&[u8], &[u8]); 2] = [(b"HOME", b"/"), (b"EMPTY", b"")];
@@ -229,4 +230,40 @@ fn account_stats_round_trip() {
     let mut b = [0u8; crate::AccountStats::SIZE];
     s.encode(&mut b);
     assert_eq!(crate::AccountStats::decode(&b), s);
+}
+
+#[test]
+fn net_headers_round_trip() {
+    use crate::netproto::{frame, sock};
+    let info = frame::Info {
+        mac: [2, 0x56, 0x52, 0x4f, 0x53, 1],
+        mtu: 1500,
+        link_up: true,
+        data_bytes: 128 << 10,
+    };
+    let mut b = [0u8; frame::Info::SIZE];
+    info.encode(&mut b);
+    assert_eq!(frame::Info::decode(&b), info);
+    let head = sock::Head {
+        op: sock::op::SEND_TO,
+        socket: 7,
+        flags: sock::flag::NONBLOCK,
+        timeout_ns: 5_000_000_000,
+        addr: [10, 0, 2, 2],
+        port: 8080,
+        len: 1234,
+    };
+    let mut h = [0u8; sock::HEAD];
+    head.encode(&mut h);
+    assert_eq!(sock::Head::decode(&h), Some(head));
+    assert_eq!(sock::Head::decode(&h[..10]), None);
+}
+
+#[test]
+fn network_errors_have_codes() {
+    for code in 23..=27 {
+        let e = crate::Error::from_code(code).expect("code");
+        assert_eq!(e.code(), code);
+        assert_eq!(crate::Error::decode(e.to_raw()), Err(e));
+    }
 }

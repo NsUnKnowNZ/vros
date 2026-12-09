@@ -240,6 +240,16 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
             "virtio-blk-pci,drive=disk{port},bus=rp{port},disable-legacy=on,iommu_platform=on"
         ));
     }
+    // M9: a network card on QEMU's user networking (the host is 10.0.2.2
+    // to the guest), behind a root port after the disks'.
+    cmd.args([
+        "-netdev",
+        "user,id=net0",
+        "-device",
+        "pcie-root-port,id=rp9,chassis=9,slot=9",
+        "-device",
+        "virtio-net-pci,netdev=net0,bus=rp9,disable-legacy=on,iommu_platform=on",
+    ]);
     match mode {
         Mode::Interactive => {
             cmd.args(["-serial", "stdio"]);

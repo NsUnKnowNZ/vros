@@ -34,6 +34,11 @@ pub fn decode_error_kind(code: io::RawOsError) -> io::ErrorKind {
         Some(Error::ReadOnly) => K::ReadOnlyFilesystem,
         Some(Error::Corrupt) => K::InvalidData,
         Some(Error::IoError) => K::Other,
+        Some(Error::ConnectionRefused) => K::ConnectionRefused,
+        Some(Error::ConnectionReset) => K::ConnectionReset,
+        Some(Error::NotConnected) => K::NotConnected,
+        Some(Error::AddressInUse) => K::AddrInUse,
+        Some(Error::HostUnreachable) => K::HostUnreachable,
         None => K::Uncategorized,
     }
 }
