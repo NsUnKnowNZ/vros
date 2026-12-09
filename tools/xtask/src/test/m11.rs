@@ -42,7 +42,7 @@ pub fn run(bless: bool) -> Result<()> {
     }));
     let only = std::env::var("VROS_M11_ONLY").unwrap_or_default();
     let input = if only.is_empty() || only == "input" {
-        super::m6_exit_check(&image, 4, bless)
+        super::m6_exit_check(&image, 4, bless, 2)
     } else {
         Ok(true)
     };

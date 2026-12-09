@@ -1687,7 +1687,7 @@ pub fn run_m6(bless: bool) -> Result<()> {
     let mut ok = m6_input_check(&image, 4)?;
     let image = build::image(build::Kind::M6Shell, None)?;
     println!("M6 shell image: {}", image.summary());
-    ok &= m6_exit_check(&image, 4, bless)?;
+    ok &= m6_exit_check(&image, 4, bless, 0)?;
     if ok {
         println!("M6 checks: PASSED (reports in build/)");
         Ok(())
@@ -1920,7 +1920,14 @@ fn golden(
 /// Golden screenshots (live statistics blanked) after typing `term`, once
 /// the terminal is up, and after the move. Key-to-glyph latency (median)
 /// at most 1 frame + 2 ms on hardware acceleration; reported under TCG.
-pub(super) fn m6_exit_check(image: &build::Image, smp: u32, bless: bool) -> Result<bool> {
+/// `drivers`: how many `input: new driver` lines to wait for before the
+/// first key (USB devices may be found after the shell settles).
+pub(super) fn m6_exit_check(
+    image: &build::Image,
+    smp: u32,
+    bless: bool,
+    drivers: usize,
+) -> Result<bool> {
     let shots_dir = root().join("build");
     let shot_path = |name: &str| shots_dir.join(format!("m6-{name}.ppm"));
     for name in ["command", "term", "moved"] {
@@ -1929,8 +1936,13 @@ pub(super) fn m6_exit_check(image: &build::Image, smp: u32, bless: bool) -> Resu
     let mut step = 0usize;
     let mut pid = String::new();
     let mut glyph_reports = 0;
+    let mut drivers_seen = 0;
+    let mut closed_seen = false;
     let mut live: Vec<(&'static str, Vec<Region>)> = Vec::new();
     let mut hook = |line: &str| -> Vec<String> {
+        if line.contains("input: new driver") {
+            drivers_seen += 1;
+        }
         if let Some(p) = line
             .split("shell: started term as window 1 in task 1 (pid ")
             .nth(1)
@@ -1941,8 +1953,11 @@ pub(super) fn m6_exit_check(image: &build::Image, smp: u32, bless: bool) -> Resu
             glyph_reports += 1;
         }
         let settled = |what: &str| line.contains("shell: settled") && line.contains(what);
+        closed_seen |= step == 0 && settled("command closed");
         let acts: Vec<Act> = match step {
-            0 if settled("command closed") => vec![Act::Keys(vec!["meta_l", "spc"])],
+            0 if closed_seen && drivers_seen >= drivers => {
+                vec![Act::Keys(vec!["meta_l", "spc"])]
+            }
             1 if settled("command open \"\"") => vec![Act::Type("term".into())],
             2 if settled("command open \"term\"") => {
                 vec![Act::Shot("command"), Act::Keys(vec!["ret"])]
