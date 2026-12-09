@@ -1,0 +1,14 @@
+[package]
+name = "vros-svg"
+description = "The restricted SVG subset of theme glyphs and cursors (DESIGN.md §10.2, §10.4): parse, check and render."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zeno = { version = "0.3", default-features = false, features = ["eval", "libm"] }
+libm = "0.2"
+
+[lints]
+workspace = true

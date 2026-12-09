@@ -2392,6 +2392,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vros-svg"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "zeno",
+]
+
+[[package]]
 name = "vros-term"
 version = "0.1.0"
 dependencies = [

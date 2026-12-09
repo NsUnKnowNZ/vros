@@ -49,6 +49,7 @@ members = [
     "user/shell",
     "ui/tokens",
     "ui/text",
+    "ui/svg",
     "ui/ui",
     "ui/shell",
     "ui/term",
