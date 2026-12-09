@@ -132,6 +132,73 @@ pub enum Command {
         from: String,
         to: String,
     },
+    /// The display panel: each output's mode, refresh, scale and frame
+    /// times.
+    Display,
+    /// Sets output `output`'s scale (thousandths, 1000-3000 in steps of 50).
+    DisplayScale {
+        output: u32,
+        scale_milli: u32,
+    },
+    /// Sets output `output`'s mode (refresh in millihertz; `None` keeps
+    /// the rate).
+    DisplayMode {
+        output: u32,
+        width: u32,
+        height: u32,
+        refresh_mhz: Option<u32>,
+    },
+}
+
+/// `1.25` as thousandths, if it is a scale from 1 to 3 in steps of 0.05.
+pub fn parse_scale(s: &str) -> Option<u32> {
+    let (whole, frac) = s.split_once('.').unwrap_or((s, ""));
+    if frac.len() > 3 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let whole: u32 = whole.parse().ok()?;
+    let mut milli = 0;
+    for (i, b) in frac
+        .bytes()
+        .chain(core::iter::repeat(b'0'))
+        .take(3)
+        .enumerate()
+    {
+        milli += u32::from(b - b'0') * [100, 10, 1][i];
+    }
+    let v = whole.checked_mul(1000)? + milli;
+    ((1000..=3000).contains(&v) && v % 50 == 0).then_some(v)
+}
+
+/// `59.951` as thousandths (any positive number with up to 3 decimals).
+fn parse_scale_free(s: &str) -> Option<u32> {
+    let (whole, frac) = s.split_once('.').unwrap_or((s, ""));
+    if frac.len() > 3 || !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut milli = 0;
+    for (i, b) in frac
+        .bytes()
+        .chain(core::iter::repeat(b'0'))
+        .take(3)
+        .enumerate()
+    {
+        milli += u32::from(b - b'0') * [100, 10, 1][i];
+    }
+    let v = whole.parse::<u32>().ok()?.checked_mul(1000)? + milli;
+    (v > 0).then_some(v)
+}
+
+/// Thousandths as a scale: `1.25`, `1.5`, `2`.
+pub fn print_scale(milli: u32) -> String {
+    let mut s = alloc::format!("{}.{:03}", milli / 1000, milli % 1000);
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
 }
 
 /// Why a line is not a command: what was expected, at which word (from 0,
@@ -412,6 +479,64 @@ impl Command {
                 }
             }
             "net" => Command::Net,
+            "display" => match w.words.get(w.at) {
+                None => Command::Display,
+                Some(_) => {
+                    let output = match w.next("an output number such as 1")?.parse::<u32>() {
+                        Ok(n) => n,
+                        Err(_) => {
+                            w.at -= 1;
+                            return w.err("expected an output number such as 1");
+                        }
+                    };
+                    match w.next("scale or mode")? {
+                        "scale" => match parse_scale(w.next("a scale such as 1.25")?) {
+                            Some(scale_milli) => Command::DisplayScale {
+                                output,
+                                scale_milli,
+                            },
+                            None => {
+                                w.at -= 1;
+                                return w.err("expected a scale from 1 to 3 in steps of 0.05");
+                            }
+                        },
+                        "mode" => {
+                            let mode = w.next("a mode such as 1920x1080@60")?;
+                            let (size, hz) = match mode.split_once('@') {
+                                Some((size, hz)) => (size, Some(hz)),
+                                None => (mode, None),
+                            };
+                            let size = size.split_once('x').and_then(|(a, b)| {
+                                Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))
+                            });
+                            let hz = match hz {
+                                None => Some(None),
+                                Some(h) => parse_scale_free(h).map(Some),
+                            };
+                            match (size, hz) {
+                                (Some((width, height)), Some(refresh_mhz))
+                                    if width > 0 && height > 0 =>
+                                {
+                                    Command::DisplayMode {
+                                        output,
+                                        width,
+                                        height,
+                                        refresh_mhz,
+                                    }
+                                }
+                                _ => {
+                                    w.at -= 1;
+                                    return w.err("expected a mode such as 1920x1080@60");
+                                }
+                            }
+                        }
+                        _ => {
+                            w.at -= 1;
+                            return w.err("expected scale or mode");
+                        }
+                    }
+                }
+            },
             "audio" => match w.words.get(w.at) {
                 None => Command::Audio,
                 Some(_) => {
@@ -451,7 +576,7 @@ impl Command {
             },
             _ => {
                 w.at -= 1;
-                return w.err("expected task, run, proc, ps, svc, net, audio or copy");
+                return w.err("expected task, run, proc, ps, svc, net, audio, display or copy");
             }
         };
         w.end()?;
@@ -486,6 +611,7 @@ impl Command {
             Command::Ps
                 | Command::Net
                 | Command::Audio
+                | Command::Display
                 | Command::SvcList
                 | Command::Proc(Verb::Why | Verb::Log, _)
                 | Command::Svc(SvcVerb::Log, _)
@@ -526,6 +652,27 @@ impl fmt::Display for Command {
             Command::Net => write!(f, "vros net"),
             Command::Audio => write!(f, "vros audio"),
             Command::Copy { from, to } => write!(f, "vros copy {from} {to}"),
+            Command::Display => write!(f, "vros display"),
+            Command::DisplayScale {
+                output,
+                scale_milli,
+            } => write!(
+                f,
+                "vros display {output} scale {}",
+                print_scale(*scale_milli)
+            ),
+            Command::DisplayMode {
+                output,
+                width,
+                height,
+                refresh_mhz,
+            } => {
+                write!(f, "vros display {output} mode {width}x{height}")?;
+                match refresh_mhz {
+                    Some(r) => write!(f, "@{}", print_scale(*r)),
+                    None => Ok(()),
+                }
+            }
             Command::AudioVolume { target, percent } => {
                 write!(f, "vros audio volume {target} {percent}%")
             }

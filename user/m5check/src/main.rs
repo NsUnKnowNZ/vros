@@ -175,7 +175,7 @@ fn two_outputs(display: Handle, seconds: u64) -> Result<(), &'static str> {
                 spec.7,
             );
             place(display, &s, moved)?;
-            commit(display, &mut s, 0, full)?;
+            commit(display, &s, 0, full)?;
             kept.push((o.index, o.x, o.width, s));
         }
         stats_of(display, true, o.index)?;

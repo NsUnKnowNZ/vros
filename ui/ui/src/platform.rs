@@ -5,6 +5,7 @@
 
 use crate::Rect;
 use crate::canvas::Canvas;
+use alloc::vec::Vec;
 
 /// The output a component draws for.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -16,6 +17,37 @@ pub struct Output {
     pub scale: f32,
     /// Refresh rate in millihertz (60 Hz = 60000).
     pub refresh_mhz: u32,
+}
+
+/// An output and where it sits in the plane surfaces are placed in
+/// (outputs side by side; docs/plans/M12.md).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutputAt {
+    /// The output's number (the display's).
+    pub index: u32,
+    pub x: i32,
+    pub y: i32,
+    pub output: Output,
+}
+
+/// A mode an output can show: size and refresh rate (millihertz).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+}
+
+/// An output's frame-time record since the display started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrameStats {
+    pub frames: u64,
+    pub missed: u64,
+    pub p50_us: u32,
+    pub p99_us: u32,
+    pub max_us: u32,
+    /// Frames up to 1, 2, 4, 8, 16.7 and 33.3 ms, then more.
+    pub histogram: [u32; 7],
 }
 
 /// A surface the platform made, by number.
@@ -92,8 +124,34 @@ pub enum Error {
 
 /// What a UI component runs on.
 pub trait Platform {
-    /// The output being drawn for.
+    /// The output being drawn for (the first, with several).
     fn output(&self) -> Output;
+
+    /// Every output, left to right.
+    fn outputs(&self) -> Vec<OutputAt> {
+        alloc::vec![OutputAt {
+            index: 0,
+            x: 0,
+            y: 0,
+            output: self.output(),
+        }]
+    }
+
+    /// The modes output `index` can show, largest first.
+    fn modes(&self, _index: u32) -> Vec<Mode> {
+        Vec::new()
+    }
+
+    /// Sets output `index`'s mode (or keeps it, with 0s) and scale
+    /// (thousandths; 0 keeps it). Window manager only.
+    fn configure(&mut self, _index: u32, _mode: Mode, _scale_milli: u32) -> Result<(), Error> {
+        Err(Error::Invalid)
+    }
+
+    /// Output `index`'s frame-time record.
+    fn frame_stats(&self, _index: u32) -> Option<FrameStats> {
+        None
+    }
 
     /// The platform clock in nanoseconds (monotonic).
     fn now_ns(&self) -> u64;

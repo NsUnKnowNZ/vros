@@ -66,6 +66,38 @@ fn values_are_parsed() {
     assert!(Command::parse("vros copy media/a /b").is_err());
     assert!(Command::parse("vros copy /a").is_err());
     assert!(Command::parse("vros audio loud").is_err());
+    assert_eq!(round_trip("vros display"), Command::Display);
+    assert_eq!(
+        round_trip("vros display 1 scale 1.25"),
+        Command::DisplayScale {
+            output: 1,
+            scale_milli: 1250
+        }
+    );
+    assert_eq!(
+        round_trip("vros display 1 mode 1920x1080@60"),
+        Command::DisplayMode {
+            output: 1,
+            width: 1920,
+            height: 1080,
+            refresh_mhz: Some(60_000)
+        }
+    );
+    assert_eq!(
+        round_trip("vros display 0 mode 2560x1440"),
+        Command::DisplayMode {
+            output: 0,
+            width: 2560,
+            height: 1440,
+            refresh_mhz: None
+        }
+    );
+    round_trip("vros display 1 scale 2");
+    round_trip("vros display 0 mode 2560x1440@74.999");
+    assert!(Command::parse("vros display 1 scale 1.27").is_err());
+    assert!(Command::parse("vros display 1 scale 3.5").is_err());
+    assert!(Command::parse("vros display one scale 1.5").is_err());
+    assert!(Command::parse("vros display 1 mode big").is_err());
     assert_eq!(parse_cpus("0-1,3"), Some(0b1011));
     assert_eq!(print_cpus(0b1011), "0-1,3");
     assert_eq!(print_cpus(1 << 63 | 1), "0,63");

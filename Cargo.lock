@@ -1003,6 +1003,7 @@ dependencies = [
  "libm",
  "platform-vros",
  "vros-archive",
+ "vros-command",
  "vros-inspect",
  "vros-rt",
  "vros-ui",

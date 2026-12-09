@@ -11,11 +11,16 @@ extern crate alloc;
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
-use vros_rt::dispproto::{MAX_RECTS, OPAQUE, Reader, SurfaceInfo, Writer, op};
+use vros_rt::dispproto::{
+    MAX_MODES, MAX_OUTPUTS, MAX_RECTS, Mode as ModeRecord, OPAQUE, OutputInfo, Reader, Stats,
+    SurfaceInfo, Writer, op,
+};
 use vros_rt::inputproto::{self, Record, flag};
 use vros_rt::sys::{self, Handle, Mapping};
 use vros_rt::{WaitResult, clock_ns, fsproto, perm, signal};
-use vros_ui::platform::{Error, Event, Key, Output, Placement, Platform, SurfaceId};
+use vros_ui::platform::{
+    Error, Event, FrameStats, Key, Mode, Output, OutputAt, Placement, Platform, SurfaceId,
+};
 use vros_ui::{Canvas, Rect};
 
 const PERIOD_NS: u64 = 16_666_667;
@@ -49,6 +54,8 @@ pub struct VrosPlatform {
     /// The intent that came with the last press, until taken or replaced.
     intent: Option<Handle>,
     events: VecDeque<Event>,
+    /// Every output, left to right (`OUTPUTS`).
+    outputs: Vec<OutputAt>,
 }
 
 fn err(e: vros_rt::Error) -> Error {
@@ -76,6 +83,7 @@ impl VrosPlatform {
             input: None,
             intent: None,
             events: VecDeque::new(),
+            outputs: Vec::new(),
         };
         sys::waitset_add(p.waitset, display, signal::PEER_CLOSED, KEY_DISPLAY).map_err(err)?;
         let mut req = Writer::<4>::new();
@@ -88,6 +96,7 @@ impl VrosPlatform {
             scale: o.scale_milli as f32 / 1000.0,
             refresh_mhz: o.refresh_mhz,
         };
+        p.refresh_outputs();
         // Frames composed for us alone are billed to our account
         // (ARCHITECTURE.md §7.3); without a charge they stay the display's.
         if let Ok(charge) = sys::charge_create(vros_rt::startup::ACCOUNT) {
@@ -157,11 +166,75 @@ impl VrosPlatform {
             }
             if got.bytes == Record::SIZE {
                 let r = Record::decode(&buf);
-                if let Some(e) = event_of(&r, &self.output) {
+                if let Some(e) = event_of(&r, &self.plane()) {
                     self.events.push_back(e);
                 }
             }
         }
+    }
+
+    /// Asks the display for its outputs again; true if they changed.
+    pub fn refresh_outputs(&mut self) -> bool {
+        let mut buf = [0u8; 8 + MAX_OUTPUTS * OutputInfo::SIZE];
+        buf[..4].copy_from_slice(&op::OUTPUTS.to_le_bytes());
+        let Ok(got) = sys::channel_call(self.display, &mut buf, 4, &mut [], 0, 0) else {
+            return false;
+        };
+        let Ok(body) = fsproto::reply_status(&buf[..got.bytes]) else {
+            // An older display: one output.
+            let one = alloc::vec![OutputAt {
+                index: 0,
+                x: 0,
+                y: 0,
+                output: self.output,
+            }];
+            let changed = self.outputs != one;
+            self.outputs = one;
+            return changed;
+        };
+        let n = Reader::new(body).u32().unwrap_or(0) as usize;
+        let list: Vec<OutputAt> = (0..n)
+            .filter_map(|i| OutputInfo::decode(body.get(4 + i * OutputInfo::SIZE..)?))
+            .map(|o| OutputAt {
+                index: o.index,
+                x: o.x,
+                y: o.y,
+                output: Output {
+                    width: o.width,
+                    height: o.height,
+                    scale: o.scale(),
+                    refresh_mhz: o.refresh_mhz,
+                },
+            })
+            .collect();
+        if list == self.outputs {
+            return false;
+        }
+        if let Some(first) = list.first() {
+            self.output = first.output;
+        }
+        self.outputs = list;
+        true
+    }
+
+    /// The plane all outputs show: total width, tallest height.
+    fn plane(&self) -> Output {
+        let mut o = self.output;
+        if !self.outputs.is_empty() {
+            o.width = self
+                .outputs
+                .iter()
+                .map(|a| (a.x.max(0) as u32) + a.output.width)
+                .max()
+                .unwrap_or(o.width);
+            o.height = self
+                .outputs
+                .iter()
+                .map(|a| a.output.height)
+                .max()
+                .unwrap_or(o.height);
+        }
+        o
     }
 
     /// Becomes the window manager; the event the display signals when a
@@ -287,6 +360,70 @@ pub fn client_id(display: Handle) -> Result<u64, Error> {
 impl Platform for VrosPlatform {
     fn output(&self) -> Output {
         self.output
+    }
+
+    fn outputs(&self) -> Vec<OutputAt> {
+        if self.outputs.is_empty() {
+            alloc::vec![OutputAt {
+                index: 0,
+                x: 0,
+                y: 0,
+                output: self.output,
+            }]
+        } else {
+            self.outputs.clone()
+        }
+    }
+
+    fn modes(&self, index: u32) -> Vec<Mode> {
+        let mut buf = alloc::vec![0u8; 8 + MAX_MODES * ModeRecord::SIZE];
+        buf[..4].copy_from_slice(&op::MODES.to_le_bytes());
+        buf[4..8].copy_from_slice(&index.to_le_bytes());
+        let Ok(got) = sys::channel_call(self.display, &mut buf, 8, &mut [], 0, 0) else {
+            return Vec::new();
+        };
+        let Ok(body) = fsproto::reply_status(&buf[..got.bytes]) else {
+            return Vec::new();
+        };
+        let n = Reader::new(body).u32().unwrap_or(0) as usize;
+        (0..n)
+            .filter_map(|i| ModeRecord::decode(body.get(4 + i * ModeRecord::SIZE..)?))
+            .map(|m| Mode {
+                width: m.width,
+                height: m.height,
+                refresh_mhz: m.refresh_mhz,
+            })
+            .collect()
+    }
+
+    fn configure(&mut self, index: u32, mode: Mode, scale_milli: u32) -> Result<(), Error> {
+        let mut req = Writer::<24>::new();
+        req.u32(op::CONFIGURE)
+            .u32(index)
+            .u32(mode.width)
+            .u32(mode.height)
+            .u32(mode.refresh_mhz)
+            .u32(scale_milli);
+        self.call(req.bytes(), &mut [])?;
+        self.refresh_outputs();
+        Ok(())
+    }
+
+    fn frame_stats(&self, index: u32) -> Option<FrameStats> {
+        let mut buf = [0u8; 4 + Stats::SIZE];
+        let mut req = Writer::<12>::new();
+        req.u32(op::STATS).u32(0).u32(index);
+        buf[..12].copy_from_slice(req.bytes());
+        let got = sys::channel_call(self.display, &mut buf, 12, &mut [], 0, 0).ok()?;
+        let s = Stats::decode(fsproto::reply_status(&buf[..got.bytes]).ok()?)?;
+        Some(FrameStats {
+            frames: s.frames,
+            missed: s.missed,
+            p50_us: s.p50_us,
+            p99_us: s.p99_us,
+            max_us: s.max_us,
+            histogram: s.histogram,
+        })
     }
 
     fn now_ns(&self) -> u64 {

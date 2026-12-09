@@ -18,6 +18,7 @@ vros-ui = { path = "../../ui/ui" }
 platform-vros = { path = "../../ui/platform-vros" }
 vros-archive = { path = "../../shared/archive" }
 vros-inspect = { path = "../inspect" }
+vros-command = { path = "../../shared/command" }
 
 [lints]
 workspace = true

@@ -19,7 +19,9 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use vros_ui::platform::{Error, Event, Key, Output, Placement, Platform, SurfaceId, modifier};
+use vros_ui::platform::{
+    Error, Event, Key, Mode, Output, OutputAt, Placement, Platform, SurfaceId, modifier,
+};
 use vros_ui::text::{Font, Rasterizer, Style, shape};
 use vros_ui::tokens::{Color, Tokens};
 use vros_ui::{Canvas, Paint, Rect, Scale};
@@ -72,6 +74,7 @@ pub mod usage {
     pub const H: u16 = 0x0B;
     pub const L: u16 = 0x0F;
     pub const N: u16 = 0x11;
+    pub const O: u16 = 0x12;
     pub const W: u16 = 0x1A;
     pub const I: u16 = 0x0C;
     pub const GRAVE: u16 = 0x35;
@@ -90,6 +93,11 @@ pub mod usage {
     pub const UP: u16 = 0x52;
     pub const LEFT_SUPER: u16 = 0xE3;
     pub const RIGHT_SUPER: u16 = 0xE7;
+}
+
+/// A scale as thousandths.
+fn scale_milli(scale: f32) -> u32 {
+    (scale * 1000.0 + 0.5) as u32
 }
 
 /// The fonts the shell draws with (IBM Plex, DESIGN.md §7).
@@ -411,13 +419,38 @@ pub fn draw_frame(
     let s = Scale(scale);
     let (w, h) = (c.width(), c.height());
     let all = Rect::new(0, 0, w, h);
-    c.clear(all);
     let hair = 1;
-    c.fill_rounded(all, grid.radius, Paint::from(&t.line.hairline));
+    let raised = Paint::from(&t.surface.raised);
+    // An opaque body covers everything but the edges: only bands as wide
+    // as the corners are cleared and outlined first (one pass over a
+    // large frame instead of three, which a scale change has to redraw
+    // before the next vblank).
+    let band = grid.radius.max(hair) + hair;
+    let edges = if raised.alpha() == 255 {
+        [
+            Rect::new(0, 0, w, band),
+            Rect::new(0, h - band, w, band),
+            Rect::new(0, band, band, h - 2 * band),
+            Rect::new(w - band, band, band, h - 2 * band),
+        ]
+    } else {
+        [
+            all,
+            Rect::new(0, 0, 0, 0),
+            Rect::new(0, 0, 0, 0),
+            Rect::new(0, 0, 0, 0),
+        ]
+    };
+    for e in edges {
+        c.set_clip(e);
+        c.clear(all);
+        c.fill_rounded(all, grid.radius, Paint::from(&t.line.hairline));
+    }
+    c.set_clip(all);
     c.fill_rounded(
         Rect::new(hair, hair, w - 2 * hair, h - 2 * hair),
         (grid.radius - hair).max(0),
-        Paint::from(&t.surface.raised),
+        raised,
     );
     c.fill(
         Rect::new(hair, grid.strip - 1, w - 2 * hair, 1),
@@ -506,6 +539,8 @@ pub struct Arrange {
     pub animate: Option<(u32, [f32; 4])>,
     /// The window's task colour.
     pub hue: usize,
+    /// The scale of the output it is on (thousandths).
+    pub scale_milli: u32,
 }
 
 /// Why a command did not run.
@@ -580,6 +615,10 @@ struct Frame {
     surface: SurfaceId,
     rect: Rect,
     shown: bool,
+    /// The screen it is on (index into `Shell::screens`) and that screen's
+    /// scale when it was made.
+    screen: usize,
+    scale: f32,
     /// Title, stats and focus mark as last drawn.
     drawn: Option<(String, String, Option<usize>)>,
 }
@@ -603,15 +642,31 @@ struct Fade {
 }
 
 /// The running shell: its surfaces on one platform.
+/// An output the shell shows a task on (DESIGN.md §6.6), with its rail.
+struct Screen {
+    at: OutputAt,
+    /// The task it shows.
+    task: usize,
+    rail: SurfaceId,
+    grid: Grid,
+}
+
 pub struct Shell<'a> {
     tokens: Tokens,
     fonts: Fonts<'a>,
     raster: Rasterizer,
+    /// Every output, left to right; the focused one's output, grid and
+    /// origin are also in `output`, `grid` and `origin`.
+    screens: Vec<Screen>,
+    focus: usize,
     output: Output,
     grid: Grid,
-    rail: SurfaceId,
+    origin: (i32, i32),
     panel_surface: SurfaceId,
+    /// Where the panel is (plane pixels), and the output and scale it was
+    /// made for.
     panel_rect: Rect,
+    panel_for: (u32, u32, u32),
     apps: Vec<App>,
     model: Model,
     frames: BTreeMap<WinId, Frame>,
@@ -627,6 +682,8 @@ pub struct Shell<'a> {
     /// The pointer's surface, once it has moved, and where it is.
     pointer: Option<SurfaceId>,
     pointer_at: (i32, i32),
+    /// The scale the pointer was drawn at.
+    pointer_scale: f32,
     /// Something changed since the shell last said it was settled.
     unsettled: bool,
     /// When the last move ends.
@@ -663,9 +720,10 @@ impl<'a> Shell<'a> {
         apps: Vec<App>,
         command_open: bool,
     ) -> Result<Self, Error> {
-        let output = p.output();
+        let outputs = p.outputs();
+        let first = outputs.first().copied().ok_or(Error::Invalid)?;
+        let output = first.output;
         let layout = Layout::new(&tokens, &output);
-        let rail = p.create_surface(layout.rail.w as u32, layout.rail.h as u32, true)?;
         let max_h = panel_max_height(&tokens, output.scale).max(layout.command.h);
         let panel_surface = p.create_surface(layout.command.w as u32, max_h as u32, false)?;
         let grid = Grid::new(&tokens, &output);
@@ -674,11 +732,19 @@ impl<'a> Shell<'a> {
             tokens,
             fonts,
             raster: Rasterizer::new(),
+            screens: Vec::new(),
+            focus: 0,
             output,
             grid,
-            rail,
+            origin: (first.x, first.y),
             panel_surface,
-            panel_rect: Rect::new(layout.command.x, layout.command.y, layout.command.w, max_h),
+            panel_rect: Rect::new(
+                layout.command.x + first.x,
+                layout.command.y + first.y,
+                layout.command.w,
+                max_h,
+            ),
+            panel_for: (first.index, scale_milli(output.scale), output.width),
             apps,
             frames: BTreeMap::new(),
             stats: BTreeMap::new(),
@@ -694,6 +760,7 @@ impl<'a> Shell<'a> {
             kept: Vec::new(),
             pointer: None,
             pointer_at: (0, 0),
+            pointer_scale: 0.0,
             unsettled: true,
             busy_until: 0,
             lens: None,
@@ -708,19 +775,194 @@ impl<'a> Shell<'a> {
             drawer_surface: None,
             drawer_text: String::new(),
         };
-        shell.draw_rail(p)?;
+        for at in outputs {
+            shell.add_screen(p, at)?;
+        }
+        shell.model.current = shell.screens[0].task;
+        shell.draw_rails(p);
         shell.draw_panel(p)?;
-        p.place(
-            rail,
-            Placement {
-                x: layout.rail.x,
-                y: layout.rail.y,
-                opacity: 255,
-                z: Z_RAIL,
-            },
-        )?;
         shell.place_panel(p, shell.opacity)?;
         Ok(shell)
+    }
+
+    /// Shows output `at`: the first task no output shows (or a new one),
+    /// with a rail. The rail is drawn by `draw_rails`.
+    fn add_screen(&mut self, p: &mut dyn Platform, at: OutputAt) -> Result<(), Error> {
+        let task = match (0..self.model.tasks.len())
+            .find(|t| !self.screens.iter().any(|s| s.task == *t))
+        {
+            Some(t) => t,
+            None if self.screens.is_empty() => 0,
+            None => {
+                let current = self.model.current;
+                let t = self.model.new_task();
+                self.model.current = current;
+                t
+            }
+        };
+        let layout = Layout::new(&self.tokens, &at.output);
+        let rail = p.create_surface(layout.rail.w as u32, layout.rail.h as u32, true)?;
+        self.screens.push(Screen {
+            at,
+            task,
+            rail,
+            grid: Grid::new(&self.tokens, &at.output),
+        });
+        Ok(())
+    }
+
+    /// The display's outputs changed (one came or went, or its mode or
+    /// scale changed): screens follow, and everything on a changed output
+    /// is made again at its size and scale before the old surfaces go, so
+    /// the display shows the change whole.
+    pub fn outputs_changed(&mut self, p: &mut dyn Platform, host: &mut dyn Host) {
+        let outputs = p.outputs();
+        if outputs.is_empty() {
+            return;
+        }
+        let mut retired = Vec::new();
+        // Gone outputs: their tasks stay, unshown.
+        let mut i = 0;
+        while i < self.screens.len() {
+            if outputs.iter().any(|o| o.index == self.screens[i].at.index) {
+                i += 1;
+            } else {
+                let s = self.screens.remove(i);
+                retired.push(s.rail);
+                if self.focus >= i && self.focus > 0 {
+                    self.focus -= 1;
+                }
+            }
+        }
+        for at in &outputs {
+            match self.screens.iter().position(|s| s.at.index == at.index) {
+                Some(i) if self.screens[i].at != *at => {
+                    let layout = Layout::new(&self.tokens, &at.output);
+                    if let Ok(rail) =
+                        p.create_surface(layout.rail.w as u32, layout.rail.h as u32, true)
+                    {
+                        retired.push(core::mem::replace(&mut self.screens[i].rail, rail));
+                    }
+                    self.screens[i].at = *at;
+                    self.screens[i].grid = Grid::new(&self.tokens, &at.output);
+                }
+                Some(_) => {}
+                None => {
+                    let _ = self.add_screen(p, *at);
+                }
+            }
+        }
+        self.screens.sort_by_key(|s| s.at.x);
+        self.focus = self.focus.min(self.screens.len() - 1);
+        self.model.current = self.screens[self.focus].task;
+        self.draw_rails(p);
+        self.sync_focus(p, &mut retired);
+        self.arrange(p, host, false);
+        if self.pointer.is_some() {
+            self.pointer_scale = 0.0;
+            let (x, y) = self.pointer_at;
+            self.pointer(p, x, y);
+        }
+        for id in retired {
+            let _ = p.destroy_surface(id);
+        }
+        self.unsettled = true;
+    }
+
+    /// The focused screen's output, grid and origin into `output`, `grid`
+    /// and `origin`; the panel is made again if that output's size or scale
+    /// differs from the one it was made for, and the Lens and drawer close.
+    fn sync_focus(&mut self, p: &mut dyn Platform, retired: &mut Vec<SurfaceId>) {
+        let s = &self.screens[self.focus];
+        let (at, grid) = (s.at, s.grid);
+        self.output = at.output;
+        self.grid = grid;
+        self.origin = (at.x, at.y);
+        let layout = Layout::new(&self.tokens, &at.output);
+        let made_for = (at.index, scale_milli(at.output.scale), at.output.width);
+        let max_h = panel_max_height(&self.tokens, at.output.scale).max(layout.command.h);
+        if made_for != self.panel_for
+            && let Ok(id) = p.create_surface(layout.command.w as u32, max_h as u32, false)
+        {
+            retired.push(core::mem::replace(&mut self.panel_surface, id));
+            self.panel_for = made_for;
+        }
+        self.panel_rect = Rect::new(
+            layout.command.x + at.x,
+            layout.command.y + at.y,
+            layout.command.w,
+            max_h,
+        );
+        let _ = self.draw_panel(p);
+        let _ = self.place_panel(p, self.opacity);
+        if self.lens.is_some() {
+            self.close_lens(p);
+        }
+        if let Some(id) = self.lens_surface.take() {
+            retired.push(id);
+        }
+        if self.drawer.is_some() {
+            self.drawer = None;
+        }
+        if let Some(id) = self.drawer_surface.take() {
+            retired.push(id);
+        }
+    }
+
+    /// Moves focus to screen `i` (its task becomes current).
+    fn focus_screen(&mut self, p: &mut dyn Platform, host: &mut dyn Host, i: usize) {
+        if i >= self.screens.len() || i == self.focus {
+            return;
+        }
+        self.focus = i;
+        self.model.current = self.screens[i].task;
+        let mut retired = Vec::new();
+        self.sync_focus(p, &mut retired);
+        for id in retired {
+            let _ = p.destroy_surface(id);
+        }
+        self.changed(p, host, false);
+    }
+
+    /// After a model change: a current task shown on another screen moves
+    /// focus there; otherwise the focused screen shows the current task.
+    fn follow_model(&mut self, p: &mut dyn Platform) {
+        let current = self.model.current;
+        match self.screens.iter().position(|s| s.task == current) {
+            Some(i) if i != self.focus => {
+                self.focus = i;
+                let mut retired = Vec::new();
+                self.sync_focus(p, &mut retired);
+                for id in retired {
+                    let _ = p.destroy_surface(id);
+                }
+            }
+            Some(_) => {}
+            None => {
+                if let Some(s) = self.screens.get_mut(self.focus) {
+                    s.task = current;
+                }
+            }
+        }
+    }
+
+    /// The outputs the shell shows, left to right: (index, task shown,
+    /// size, scale), with the focused one marked (for logs and tests).
+    pub fn screens(&self) -> Vec<(u32, usize, u32, u32, f32, bool)> {
+        self.screens
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                (
+                    s.at.index,
+                    s.task,
+                    s.at.output.width,
+                    s.at.output.height,
+                    s.at.output.scale,
+                    i == self.focus,
+                )
+            })
+            .collect()
     }
 
     /// Tasks and windows.
@@ -738,16 +980,29 @@ impl<'a> Shell<'a> {
         self.panel == Panel::Command
     }
 
-    fn draw_rail(&mut self, p: &mut dyn Platform) -> Result<(), Error> {
-        let scale = self.output.scale;
+    /// Draws and places every screen's rail: the tasks, the one it shows lit.
+    fn draw_rails(&mut self, p: &mut dyn Platform) {
         let t = &self.tokens;
-        let (tasks, hue) = (self.model.tasks.len(), self.model.current);
-        let layout = Layout::new(t, &self.output);
-        p.draw(
-            self.rail,
-            &[Rect::new(0, 0, layout.rail.w, layout.rail.h)],
-            &mut |c| draw_rail(c, t, scale, tasks, hue),
-        )
+        let tasks = self.model.tasks.len();
+        for s in &self.screens {
+            let layout = Layout::new(t, &s.at.output);
+            let scale = s.at.output.scale;
+            let lit = s.task;
+            let _ = p.draw(
+                s.rail,
+                &[Rect::new(0, 0, layout.rail.w, layout.rail.h)],
+                &mut |c| draw_rail(c, t, scale, tasks, lit),
+            );
+            let _ = p.place(
+                s.rail,
+                Placement {
+                    x: layout.rail.x + s.at.x,
+                    y: layout.rail.y + s.at.y,
+                    opacity: 255,
+                    z: Z_RAIL,
+                },
+            );
+        }
     }
 
     /// The rows the panel lists now.
@@ -1035,20 +1290,19 @@ impl<'a> Shell<'a> {
     }
 
     /// The parts of the screen that change by themselves (the shown
-    /// windows' live statistics), output pixels.
-    /// The log drawer's lines are live too, while it is open.
+    /// windows' live statistics), in the plane of all outputs (output 0
+    /// at x 0). The log drawer's lines are live too, while it is open.
     pub fn live_regions(&self) -> Vec<Rect> {
         let mut out: Vec<Rect> = self
             .frames
             .values()
             .filter(|f| f.shown)
             .map(|f| {
-                Rect::new(
-                    f.rect.x + f.rect.w / 2,
-                    f.rect.y,
-                    f.rect.w / 2,
-                    self.grid.strip,
-                )
+                let strip = self
+                    .screens
+                    .get(f.screen)
+                    .map_or(self.grid.strip, |s| s.grid.strip);
+                Rect::new(f.rect.x + f.rect.w / 2, f.rect.y, f.rect.w / 2, strip)
             })
             .collect();
         if self.drawer.is_some() {
@@ -1104,8 +1358,8 @@ impl<'a> Shell<'a> {
         let gap = Scale(o.scale).px(self.tokens.layout.window_gap);
         let h = o.height as i32 / 3;
         Rect::new(
-            rail + gap,
-            o.height as i32 - h,
+            self.origin.0 + rail + gap,
+            self.origin.1 + o.height as i32 - h,
             o.width as i32 - rail - 2 * gap,
             h,
         )
@@ -1122,7 +1376,7 @@ impl<'a> Shell<'a> {
         self.drawer = Some(of);
         self.drawer_text.clear();
         self.refresh_drawer(p, host);
-        let hidden = self.output.height as i32;
+        let hidden = self.origin.1 + self.output.height as i32;
         let _ = p.place(
             id,
             Placement {
@@ -1140,7 +1394,7 @@ impl<'a> Shell<'a> {
             && let Some(id) = self.drawer_surface
         {
             let r = self.drawer_rect();
-            self.slide(p, id, r.x, self.output.height as i32);
+            self.slide(p, id, r.x, self.origin.1 + self.output.height as i32);
         }
     }
 
@@ -1220,8 +1474,8 @@ impl<'a> Shell<'a> {
             let _ = p.place(
                 id,
                 Placement {
-                    x: 0,
-                    y: 0,
+                    x: self.origin.0,
+                    y: self.origin.1,
                     opacity: 255,
                     z: Z_LENS,
                 },
@@ -1237,8 +1491,8 @@ impl<'a> Shell<'a> {
             let _ = p.place(
                 id,
                 Placement {
-                    x: 0,
-                    y: 0,
+                    x: self.origin.0,
+                    y: self.origin.1,
                     opacity: 0,
                     z: Z_LENS,
                 },
@@ -1425,14 +1679,148 @@ impl<'a> Shell<'a> {
                     alloc::format!("{target}")
                 }))
             }
+            Command::Display => Ok(self.display_text(p)),
+            Command::DisplayScale {
+                output,
+                scale_milli,
+            } => {
+                let start = p.now_ns();
+                self.configure(
+                    p,
+                    host,
+                    *output,
+                    Mode {
+                        width: 0,
+                        height: 0,
+                        refresh_mhz: 0,
+                    },
+                    *scale_milli,
+                )?;
+                let us = p.now_ns().saturating_sub(start) / 1000;
+                Ok(alloc::format!(
+                    "output {output}: scale {}, redrawn in {}.{} ms",
+                    vros_command::print_scale(*scale_milli),
+                    us / 1000,
+                    us % 1000 / 100
+                ))
+            }
+            Command::DisplayMode {
+                output,
+                width,
+                height,
+                refresh_mhz,
+            } => {
+                let modes = p.modes(*output);
+                let mode = modes
+                    .iter()
+                    .find(|m| {
+                        (m.width, m.height) == (*width, *height)
+                            && refresh_mhz.is_none_or(|r| m.refresh_mhz.abs_diff(r) < 500)
+                    })
+                    .copied()
+                    .ok_or_else(|| {
+                        (
+                            Fail::NotFound,
+                            alloc::format!("output {output} has no mode {width}x{height}"),
+                        )
+                    })?;
+                self.configure(p, host, *output, mode, 0)?;
+                Ok(alloc::format!(
+                    "output {output}: {}x{} at {} Hz",
+                    mode.width,
+                    mode.height,
+                    vros_command::print_scale(mode.refresh_mhz)
+                ))
+            }
             other => host.system(other, &self.model),
         }
+    }
+
+    /// Changes output `index` through the display, then shows everything
+    /// on it again at its new size or scale.
+    fn configure(
+        &mut self,
+        p: &mut dyn Platform,
+        host: &mut dyn Host,
+        index: u32,
+        mode: Mode,
+        scale_milli: u32,
+    ) -> Result<(), (Fail, String)> {
+        if !self.screens.iter().any(|s| s.at.index == index) {
+            return Err((Fail::NotFound, alloc::format!("no output {index}")));
+        }
+        p.configure(index, mode, scale_milli)
+            .map_err(|e| (Fail::Failed, alloc::format!("the display refused: {e:?}")))?;
+        self.outputs_changed(p, host);
+        Ok(())
+    }
+
+    /// The display panel's text (`vros display`): per output its mode,
+    /// refresh, scale, the task it shows, its modes and its frame times.
+    fn display_text(&self, p: &mut dyn Platform) -> String {
+        const BUCKETS: [&str; 7] = ["1", "2", "4", "8", "16.7", "33.3", "more"];
+        let mut out = String::new();
+        for (i, s) in self.screens.iter().enumerate() {
+            let o = s.at.output;
+            out.push_str(&alloc::format!(
+                "output {}: {}x{} at {} Hz, scale {}, task {}{}\n",
+                s.at.index,
+                o.width,
+                o.height,
+                vros_command::print_scale(o.refresh_mhz),
+                vros_command::print_scale(scale_milli(o.scale)),
+                s.task + 1,
+                if i == self.focus { ", focused" } else { "" }
+            ));
+            let modes: Vec<String> = p
+                .modes(s.at.index)
+                .iter()
+                .map(|m| {
+                    alloc::format!(
+                        "{}x{}@{}",
+                        m.width,
+                        m.height,
+                        vros_command::print_scale(m.refresh_mhz)
+                    )
+                })
+                .collect();
+            if !modes.is_empty() {
+                out.push_str(&alloc::format!("  modes {}\n", modes.join(" ")));
+            }
+            if let Some(f) = p.frame_stats(s.at.index) {
+                let ms = |us: u32| alloc::format!("{}.{} ms", us / 1000, us % 1000 / 100);
+                out.push_str(&alloc::format!(
+                    "  frames {}, missed {}, p50 {}, p99 {}, max {}\n",
+                    f.frames,
+                    f.missed,
+                    ms(f.p50_us),
+                    ms(f.p99_us),
+                    ms(f.max_us)
+                ));
+                let bars: Vec<String> = BUCKETS
+                    .iter()
+                    .zip(f.histogram)
+                    .map(|(b, n)| {
+                        if *b == "more" {
+                            alloc::format!("more {n}")
+                        } else {
+                            alloc::format!("<={b} ms {n}")
+                        }
+                    })
+                    .collect();
+                out.push_str(&alloc::format!("  histogram {}\n", bars.join(" | ")));
+            }
+        }
+        while out.ends_with('\n') {
+            out.pop();
+        }
+        out
     }
 
     /// The model changed: windows, rail and (if open) the Command list.
     fn changed(&mut self, p: &mut dyn Platform, host: &mut dyn Host, animate: bool) {
         self.arrange(p, host, animate);
-        let _ = self.draw_rail(p);
+        self.draw_rails(p);
         if self.panel == Panel::Command {
             let _ = self.draw_panel(p);
         }
@@ -1456,7 +1844,7 @@ impl<'a> Shell<'a> {
     pub fn app_gone(&mut self, p: &mut dyn Platform, host: &mut dyn Host, win: WinId) {
         if self.model.close(win) {
             self.arrange(p, host, true);
-            let _ = self.draw_rail(p);
+            self.draw_rails(p);
         }
     }
 
@@ -1480,8 +1868,9 @@ impl<'a> Shell<'a> {
         if f.drawn.as_ref() == Some(&want) {
             return;
         }
-        let scale = self.output.scale;
-        let (tk, grid, fonts, raster) = (&self.tokens, &self.grid, &self.fonts, &mut self.raster);
+        let scale = f.scale;
+        let grid = self.screens.get(f.screen).map_or(&self.grid, |s| &s.grid);
+        let (tk, fonts, raster) = (&self.tokens, &self.fonts, &mut self.raster);
         let r = Rect::new(0, 0, f.rect.w, f.rect.h);
         let _ = p.draw(f.surface, &[r], &mut |c| {
             draw_frame(c, tk, scale, grid, fonts, raster, &want.0, &want.1, want.2)
@@ -1493,15 +1882,27 @@ impl<'a> Shell<'a> {
     /// host) content; moves within the current task are animated when
     /// `animate`.
     fn arrange(&mut self, p: &mut dyn Platform, host: &mut dyn Host, animate: bool) {
+        self.follow_model(p);
         let m = &self.tokens.motion;
         let motion = (m.duration(m.standard), m.ease_move);
         let mut moved = false;
         let mut seen = Vec::new();
+        let mut retired = Vec::new();
         for (ti, task) in self.model.tasks.iter().enumerate() {
-            let shown = ti == self.model.current;
+            // The screen showing the task; a hidden task's windows stay on
+            // the screen they were on (or the focused one), transparent.
+            let showing = self.screens.iter().position(|s| s.task == ti);
+            let shown = showing.is_some();
             for w in &task.windows {
                 seen.push(w.id);
-                let rect = self.grid.window(w.col, w.span);
+                let si = showing
+                    .or_else(|| self.frames.get(&w.id).map(|f| f.screen))
+                    .filter(|&i| i < self.screens.len())
+                    .unwrap_or(self.focus);
+                let screen = &self.screens[si];
+                let (ox, oy) = (screen.at.x, screen.at.y);
+                let scale = screen.at.output.scale;
+                let rect = screen.grid.window(w.col, w.span).offset(ox, oy);
                 let opacity = if shown { 255 } else { 0 };
                 let at = |x: i32, y: i32| Placement {
                     x,
@@ -1511,8 +1912,14 @@ impl<'a> Shell<'a> {
                 };
                 let mut glide = None;
                 match self.frames.get_mut(&w.id) {
-                    Some(f) if f.rect.w == rect.w && f.rect.h == rect.h => {
-                        if f.rect != rect && animate && shown && f.shown && motion.0 > 0.0 {
+                    Some(f) if f.rect.w == rect.w && f.rect.h == rect.h && f.scale == scale => {
+                        if f.rect != rect
+                            && animate
+                            && shown
+                            && f.shown
+                            && f.screen == si
+                            && motion.0 > 0.0
+                        {
                             if p.move_to(f.surface, rect.x, rect.y, motion.0 as u32, motion.1)
                                 .is_err()
                             {
@@ -1525,15 +1932,18 @@ impl<'a> Shell<'a> {
                         }
                         f.rect = rect;
                         f.shown = shown;
+                        f.screen = si;
                     }
                     old => {
-                        if let Some(f) = old {
-                            let _ = p.destroy_surface(f.surface);
-                        }
+                        // The new frame first; the old one goes once the
+                        // new one is drawn (below), so no frame shows none.
                         let Ok(surface) = p.create_surface(rect.w as u32, rect.h as u32, false)
                         else {
                             continue;
                         };
+                        if let Some(f) = old {
+                            retired.push(f.surface);
+                        }
                         let _ = p.place(surface, at(rect.x, rect.y));
                         self.frames.insert(
                             w.id,
@@ -1541,6 +1951,8 @@ impl<'a> Shell<'a> {
                                 surface,
                                 rect,
                                 shown,
+                                screen: si,
+                                scale,
                                 drawn: None,
                             },
                         );
@@ -1549,11 +1961,12 @@ impl<'a> Shell<'a> {
                 host.arrange(
                     w.id,
                     Arrange {
-                        content: self.grid.content(rect),
+                        content: self.screens[si].grid.content(rect),
                         shown,
                         z: Z_WINDOWS + 1,
                         animate: glide,
                         hue: task.hue,
+                        scale_milli: scale_milli(scale),
                     },
                 );
             }
@@ -1572,6 +1985,9 @@ impl<'a> Shell<'a> {
         }
         for id in seen {
             self.redraw_frame(p, id);
+        }
+        for id in retired {
+            let _ = p.destroy_surface(id);
         }
         if moved {
             self.busy_until = p.now_ns() + (motion.0 * 1e6) as u64;
@@ -1598,15 +2014,31 @@ impl<'a> Shell<'a> {
     /// Shows the pointer at (`x`, `y`) (made on its first move).
     fn pointer(&mut self, p: &mut dyn Platform, x: i32, y: i32) {
         self.pointer_at = (x, y);
-        if self.pointer.is_none() {
-            let s = Scale(self.output.scale);
+        // Drawn at the scale of the output it is on.
+        let scale = self
+            .screen_at(x)
+            .map_or(self.output.scale, |i| self.screens[i].at.output.scale);
+        if self.pointer.is_none() || scale != self.pointer_scale {
+            let s = Scale(scale);
             let (w, h) = (s.px(12.0), s.px(18.0));
             let Ok(id) = p.create_surface(w as u32, h as u32, false) else {
                 return;
             };
             let t = &self.tokens;
             let _ = p.draw(id, &[Rect::new(0, 0, w, h)], &mut |c| draw_pointer(c, t));
-            self.pointer = Some(id);
+            if let Some(old) = self.pointer.replace(id) {
+                let _ = p.place(
+                    id,
+                    Placement {
+                        x,
+                        y,
+                        opacity: 255,
+                        z: Z_POINTER,
+                    },
+                );
+                let _ = p.destroy_surface(old);
+            }
+            self.pointer_scale = scale;
         }
         if let Some(id) = self.pointer {
             let _ = p.place(
@@ -1621,18 +2053,32 @@ impl<'a> Shell<'a> {
         }
     }
 
+    /// The screen whose output holds plane column `x`.
+    fn screen_at(&self, x: i32) -> Option<usize> {
+        self.screens
+            .iter()
+            .position(|s| x >= s.at.x && x < s.at.x + s.at.output.width as i32)
+    }
+
     /// A left click: focus the window under the pointer.
     fn click(&mut self, p: &mut dyn Platform, host: &mut dyn Host) {
         if self.panel != Panel::Closed {
             return;
         }
         let (x, y) = self.pointer_at;
+        // A click on another output moves focus there first.
+        if let Some(i) = self.screen_at(x)
+            && i != self.focus
+        {
+            self.focus_screen(p, host, i);
+        }
+        let (ox, oy) = self.origin;
         let hit = self
             .model
             .task()
             .windows
             .iter()
-            .find(|w| self.grid.window(w.col, w.span).contains(x, y))
+            .find(|w| self.grid.window(w.col, w.span).contains(x - ox, y - oy))
             .map(|w| w.id);
         if let Some(id) = hit
             && self.model.focused() != Some(id)
@@ -1730,6 +2176,13 @@ impl<'a> Shell<'a> {
             }
             usage::N => {
                 let _ = self.execute(p, host, &Command::TaskNew);
+            }
+            usage::O => {
+                // The next output (docs/plans/M12.md).
+                if self.screens.len() > 1 {
+                    let next = (self.focus + 1) % self.screens.len();
+                    self.focus_screen(p, host, next);
+                }
             }
             usage::ONE..=usage::NINE => {
                 let n = usize::from(u - usage::ONE);
@@ -1948,7 +2401,7 @@ impl<'a> Shell<'a> {
         if let Some(id) = target {
             self.model.focus(id);
             self.arrange(p, host, false);
-            let _ = self.draw_rail(p);
+            self.draw_rails(p);
         }
     }
 }

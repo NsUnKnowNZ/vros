@@ -12,7 +12,8 @@
 //! (fonts), `inspect` (what it shows), `control` (what it does).
 //!
 //! Keys: Up/Down select, `k` `p` `r` act, `s` services, `n` network,
-//! `a` audio, Escape back.
+//! `a` audio, `d` display (Up/Down pick an output, `-` `=` its scale by
+//! 0.05 through `vros display <n> scale <s>`), Escape back.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -98,9 +99,11 @@ struct Monitor {
     /// The services view, and the services as `vros svc list` gave them.
     services: Option<Vec<(String, String, String)>>,
     service_at: usize,
-    /// A panel view: `n` network (`vros net`) or `a` audio (`vros audio`),
-    /// and its lines.
+    /// A panel view: `n` network (`vros net`), `a` audio (`vros audio`)
+    /// or `d` display (`vros display`), and its lines.
     network: Option<(char, Vec<String>)>,
+    /// The output picked in the display view (its line's index).
+    display_at: usize,
     /// The last command's line and answer.
     said: String,
     /// CPU and wake-ups at the last refresh, by pid, and when.
@@ -137,6 +140,7 @@ fn run() -> Result<(), &'static str> {
         services: None,
         service_at: 0,
         network: None,
+        display_at: 0,
         said: String::new(),
         last: BTreeMap::new(),
         last_ns: clock_ns(),
@@ -402,9 +406,14 @@ impl Monitor {
         }
     }
 
-    /// A panel's lines: `n` network (`vros net`), `a` audio (`vros audio`).
+    /// A panel's lines: `n` network (`vros net`), `a` audio (`vros audio`),
+    /// `d` display (`vros display`).
     fn panel_lines(&mut self, key: char) -> Vec<String> {
-        let line = if key == 'a' { "vros audio" } else { "vros net" };
+        let line = match key {
+            'a' => "vros audio",
+            'd' => "vros display",
+            _ => "vros net",
+        };
         self.command(line).lines().map(String::from).collect()
     }
 
@@ -435,9 +444,31 @@ impl Monitor {
         if !k.pressed {
             return;
         }
-        if let Some((key, _)) = self.network {
+        if let Some((key, lines)) = &self.network {
+            let key = *key;
             if k.usage == ESCAPE || k.ch == Some(key) {
                 self.network = None;
+            } else if key == 'd' {
+                let outputs = display_outputs(lines);
+                let at = self.display_at.min(outputs.len().saturating_sub(1));
+                match (k.usage, k.ch) {
+                    (UP, _) => self.display_at = at.saturating_sub(1),
+                    (DOWN, _) => self.display_at = (at + 1).min(outputs.len().saturating_sub(1)),
+                    (_, Some(c @ ('-' | '='))) => {
+                        if let Some(&(n, scale)) = outputs.get(at) {
+                            let to = if c == '-' {
+                                scale.saturating_sub(50).max(1000)
+                            } else {
+                                (scale + 50).min(3000)
+                            };
+                            if to != scale {
+                                let s = vros_command::print_scale(to);
+                                self.run_command(format!("vros display {n} scale {s}"));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             return;
         }
@@ -484,7 +515,10 @@ impl Monitor {
                 self.service_at = 0;
                 self.services = Some(self.service_list());
             }
-            (_, Some(c @ ('n' | 'a'))) => self.network = Some((c, self.panel_lines(c))),
+            (_, Some(c @ ('n' | 'a' | 'd'))) => {
+                self.display_at = 0;
+                self.network = Some((c, self.panel_lines(c)))
+            }
             _ => {}
         }
     }
@@ -500,7 +534,7 @@ impl Monitor {
             _ => String::new(),
         };
         let (t, font, raster) = (&self.tokens, &self.font, &mut self.raster);
-        let (rows, selected, services, service_at, said, billing, network) = (
+        let (rows, selected, services, service_at, said, billing, network, display_at) = (
             &self.rows,
             self.selected,
             &self.services,
@@ -508,6 +542,7 @@ impl Monitor {
             &self.said,
             &self.billing,
             &self.network,
+            self.display_at,
         );
         self.p
             .draw(id, &[Rect::new(0, 0, w as i32, h as i32)], &mut |c| {
@@ -521,7 +556,9 @@ impl Monitor {
                     selected,
                     services.as_deref(),
                     service_at,
-                    network.as_ref().map(|(k, l)| (*k, l.as_slice())),
+                    network
+                        .as_ref()
+                        .map(|(k, l)| (*k, l.as_slice(), display_at)),
                     &why,
                     said,
                     billing,
@@ -531,6 +568,19 @@ impl Monitor {
         self.p.request_frame();
         Ok(())
     }
+}
+
+/// The outputs in `vros display` lines: (index, scale in thousandths),
+/// from lines like `output 1: 2560x1440 at 60 Hz, scale 1.5, task 2`.
+fn display_outputs(lines: &[String]) -> Vec<(u32, u32)> {
+    lines
+        .iter()
+        .filter_map(|l| {
+            let (n, rest) = l.strip_prefix("output ")?.split_once(':')?;
+            let scale = rest.split(", ").find_map(|p| p.strip_prefix("scale "))?;
+            Some((n.parse().ok()?, vros_command::parse_scale(scale)?))
+        })
+        .collect()
 }
 
 fn percent(permille: u64) -> String {
@@ -557,7 +607,7 @@ fn draw(
     selected: Option<u64>,
     services: Option<&[(String, String, String)]>,
     service_at: usize,
-    network: Option<(char, &[String])>,
+    network: Option<(char, &[String], usize)>,
     why: &str,
     said: &str,
     billing: &str,
@@ -587,16 +637,28 @@ fn draw(
     let table_bottom = h - pad - bottom_lines * line;
     c.set_clip(Rect::new(0, 0, w, table_bottom));
     let mut y = pad;
-    if let Some((key, lines)) = network {
-        text(
-            c,
-            pad,
-            y,
-            if key == 'a' { "AUDIO" } else { "NETWORK" },
-            muted,
-        );
+    if let Some((key, lines, display_at)) = network {
+        let title = match key {
+            'a' => "AUDIO",
+            'd' => "DISPLAY",
+            _ => "NETWORK",
+        };
+        text(c, pad, y, title, muted);
         y += line;
+        let picked = format!(
+            "output {}:",
+            display_outputs(lines)
+                .get(display_at)
+                .map_or(u32::MAX, |o| o.0)
+        );
         for l in lines {
+            if key == 'd' && l.starts_with(&picked) {
+                c.fill_rounded(
+                    Rect::new(pad / 2, y, w - pad, line),
+                    s.px(t.radius.small),
+                    Paint::from(&t.focus.selection),
+                );
+            }
             let paint = if l.starts_with(' ') {
                 secondary
             } else {
@@ -674,16 +736,16 @@ fn draw(
     text(c, pad, y, billing, secondary);
     let y = y + line;
     text(c, pad, y, said, primary);
-    let keys = if let Some((key, _)) = network {
-        if key == 'a' {
-            "a or Esc back"
-        } else {
-            "n or Esc back"
+    let keys = if let Some((key, _, _)) = network {
+        match key {
+            'a' => "a or Esc back",
+            'd' => "Up/Down select output   - smaller   = larger   d or Esc back",
+            _ => "n or Esc back",
         }
     } else if services.is_some() {
         "Up/Down select   Enter turns it off or on   s or Esc back"
     } else {
-        "Up/Down select   k stop   p pause   r resume   s services   n network   a audio   ·k kernel-measured"
+        "Up/Down select   k stop   p pause   r resume   s services   n network   a audio   d display   ·k kernel-measured"
     };
     text(c, pad, y + line, keys, muted);
 }

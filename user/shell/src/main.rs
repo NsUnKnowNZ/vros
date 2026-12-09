@@ -152,7 +152,8 @@ struct AppWindow {
     /// Where the shell wants the content.
     want: Option<Arrange>,
     /// The content size last sent, and the task colour.
-    sent: (i32, i32, usize),
+    /// Content size, task colour and scale last sent.
+    sent: (i32, i32, usize, u32),
     /// Where its surface was last placed: (surface, rect, shown).
     placed: Option<(u32, Rect, bool)>,
     /// CPU time at the last statistics refresh.
@@ -173,7 +174,6 @@ struct Apps {
     spawn: Option<Handle>,
     /// One account per task, made when the task starts its first app.
     accounts: Vec<Option<Handle>>,
-    scale_milli: u32,
     /// The last key press's intent.
     intent: Option<Handle>,
     windows: BTreeMap<WinId, AppWindow>,
@@ -355,7 +355,7 @@ impl Apps {
             client,
             surface: None,
             want: None,
-            sent: (0, 0, task),
+            sent: (0, 0, task, 0),
             placed: None,
             cpu_ns: record.cpu_ns,
         })
@@ -381,14 +381,15 @@ impl Apps {
         for w in self.windows.values_mut() {
             let Some(a) = w.want.as_mut() else { continue };
             let (cw, ch) = (a.content.w, a.content.h);
-            if (cw, ch) != (w.sent.0, w.sent.1) {
+            if (cw, ch, a.scale_milli) != (w.sent.0, w.sent.1, w.sent.3) {
                 let mut body = Vec::new();
-                for v in [cw as u32, ch as u32, self.scale_milli] {
+                for v in [cw as u32, ch as u32, a.scale_milli] {
                     body.extend_from_slice(&v.to_le_bytes());
                 }
                 send(w.channel, appproto::SIZE, &body);
                 w.sent.0 = cw;
                 w.sent.1 = ch;
+                w.sent.3 = a.scale_milli;
             }
             if a.hue != w.sent.2 {
                 send(w.channel, appproto::TASK, &(a.hue as u32).to_le_bytes());
@@ -1258,7 +1259,6 @@ fn run() -> Result<(), &'static str> {
         supervisor: env::capability("supervisor"),
         spawn: process::spawn_account().ok(),
         accounts: Vec::new(),
-        scale_milli: (p.output().scale * 1000.0 + 0.5) as u32,
         intent: None,
         windows: BTreeMap::new(),
         to_watch: Vec::new(),
@@ -1306,6 +1306,24 @@ fn run() -> Result<(), &'static str> {
             Some(Event::Wake(KEY_WM)) => {
                 if let Some(wm) = wm {
                     let _ = sys::object_signal(wm, signal::SIGNALED, 0);
+                }
+                // Outputs that came, went or changed (M12).
+                if p.refresh_outputs() {
+                    shell.outputs_changed(&mut p, &mut apps);
+                    let list: Vec<String> = p
+                        .outputs()
+                        .iter()
+                        .map(|o| {
+                            alloc::format!(
+                                "{} {}x{} at {}",
+                                o.index,
+                                o.output.width,
+                                o.output.height,
+                                o.output.scale
+                            )
+                        })
+                        .collect();
+                    println!("shell: outputs now {}", list.join(", "));
                 }
                 apps.surfaces_changed(&p);
             }
@@ -1388,6 +1406,23 @@ fn run() -> Result<(), &'static str> {
                 drawer
             } else {
                 format!("{drawer}, files {files:?}")
+            };
+            // With more than one output: each one's task, size and scale.
+            let screens = shell.screens();
+            let drawer = if screens.len() < 2 {
+                drawer
+            } else {
+                let list: Vec<String> = screens
+                    .iter()
+                    .map(|&(index, task, w, h, scale, focused)| {
+                        format!(
+                            "{index}{}: task {} {w}x{h} at {scale}",
+                            if focused { "*" } else { "" },
+                            task + 1
+                        )
+                    })
+                    .collect();
+                format!("{drawer}, outputs [{}]", list.join(", "))
             };
             println!(
                 "shell: settled {settled}: task {} of {}, {} window(s), command {command}{drawer} (live{live})",

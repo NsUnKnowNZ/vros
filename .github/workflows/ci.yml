@@ -61,6 +61,8 @@ jobs:
         run: cargo xtask test --m10
       - name: M11 checks (USB keyboard and tablet, stick hot-plug and copy)
         run: cargo xtask test --m11
+      - name: M12 checks (two outputs, per-output goldens and animation, scale change, hot-plug)
+        run: cargo xtask test --m12
       - name: Reproducibility (two clean builds)
         run: cargo xtask repro
       - name: Rebuild the test image for comparison
@@ -164,6 +166,13 @@ jobs:
       - name: M11 checks (TCG)
         timeout-minutes: 20
         run: cargo xtask test --m11
+        env:
+          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
+          VROS_ACCEL: tcg
+          VROS_TEST_TIMEOUT: "90"
+      - name: M12 checks (TCG)
+        timeout-minutes: 20
+        run: cargo xtask test --m12
         env:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg
