@@ -1,6 +1,9 @@
 # Runs the current milestone's exit test on Linux (with KVM) and Windows, the
 # lint gate, the reproducibility check, and compares the image built on each OS.
 # `cargo xtask test` also appends a footprint table to each job's summary.
+# The milestone checks (M4 onwards) run in parallel jobs, grouped so that
+# each group takes about as long as the longest single check (M10's ten
+# minutes of audio); every check in a group runs even if one fails.
 name: CI
 
 # Commits that change only documentation (docs/, Markdown files, the
@@ -45,24 +48,6 @@ jobs:
         run: cargo fmt --all --check
       - name: Milestone exit test
         run: cargo xtask test
-      - name: M4 checks (supervisor, devices)
-        run: cargo xtask test --m4
-      - name: M5 checks (display, compositor)
-        run: cargo xtask test --m5
-      - name: M6 checks (input, tasks, Command surface)
-        run: cargo xtask test --m6
-      - name: M7 checks (Lens, limits, log drawer, vros CLI replay)
-        run: cargo xtask test --m7
-      - name: M8 checks (1 GiB volume stress, 50 random kills)
-        run: cargo xtask test --m8
-      - name: M9 checks (DHCP, DNS, 64 MiB HTTP GET, billing, denial)
-        run: cargo xtask test --m9
-      - name: M10 checks (10 minutes of 1 kHz to a WAV file, under-runs, volume)
-        run: cargo xtask test --m10
-      - name: M11 checks (USB keyboard and tablet, stick hot-plug and copy)
-        run: cargo xtask test --m11
-      - name: M12 checks (two outputs, per-output goldens and animation, scale change, hot-plug)
-        run: cargo xtask test --m12
       - name: Reproducibility (two clean builds)
         run: cargo xtask repro
       - name: Rebuild the test image for comparison
@@ -86,7 +71,7 @@ jobs:
 
   windows:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       # QEMU from MSYS2 (UCRT64), with its edk2 firmware in ucrt64/share/qemu.
@@ -114,69 +99,6 @@ jobs:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg
           VROS_TEST_TIMEOUT: "90"
-      - name: M4 checks (TCG)
-        timeout-minutes: 15
-        run: cargo xtask test --m4
-        env:
-          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
-          VROS_ACCEL: tcg
-          VROS_TEST_TIMEOUT: "90"
-      - name: M5 checks (TCG)
-        timeout-minutes: 15
-        run: cargo xtask test --m5
-        env:
-          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
-          VROS_ACCEL: tcg
-          VROS_TEST_TIMEOUT: "90"
-      - name: M6 checks (TCG)
-        timeout-minutes: 15
-        run: cargo xtask test --m6
-        env:
-          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
-          VROS_ACCEL: tcg
-          VROS_TEST_TIMEOUT: "90"
-      - name: M7 checks (TCG)
-        timeout-minutes: 20
-        run: cargo xtask test --m7
-        env:
-          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
-          VROS_ACCEL: tcg
-          VROS_TEST_TIMEOUT: "90"
-      - name: M8 checks (TCG)
-        timeout-minutes: 45
-        run: cargo xtask test --m8
-        env:
-          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
-          VROS_ACCEL: tcg
-          VROS_TEST_TIMEOUT: "90"
-      - name: M9 checks (TCG)
-        timeout-minutes: 20
-        run: cargo xtask test --m9
-        env:
-          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
-          VROS_ACCEL: tcg
-          VROS_TEST_TIMEOUT: "90"
-      - name: M10 checks (TCG)
-        timeout-minutes: 25
-        run: cargo xtask test --m10
-        env:
-          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
-          VROS_ACCEL: tcg
-          VROS_TEST_TIMEOUT: "90"
-      - name: M11 checks (TCG)
-        timeout-minutes: 20
-        run: cargo xtask test --m11
-        env:
-          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
-          VROS_ACCEL: tcg
-          VROS_TEST_TIMEOUT: "90"
-      - name: M12 checks (TCG)
-        timeout-minutes: 20
-        run: cargo xtask test --m12
-        env:
-          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
-          VROS_ACCEL: tcg
-          VROS_TEST_TIMEOUT: "90"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -193,6 +115,91 @@ jobs:
             build/*-actual.png
             build/vros-test.img.sha256
             build/pieces/
+
+  linux-checks:
+    name: linux ${{ matrix.group.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - { name: "M4-M7", tests: "m4 m5 m6 m7" }
+          - { name: "M8", tests: "m8" }
+          - { name: "M9 M11 M12", tests: "m9 m11 m12" }
+          - { name: "M10", tests: "m10" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          grep -m1 'model name' /proc/cpuinfo
+          sudo udevadm trigger --name-match=kvm
+      - name: Install QEMU and OVMF
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Checks ${{ matrix.group.name }}
+        run: |
+          status=0
+          for m in ${{ matrix.group.tests }}; do
+            echo "::group::$m"
+            cargo xtask test --$m || { status=1; echo "::error::$m checks failed"; }
+            echo "::endgroup::"
+          done
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-checks-${{ strategy.job-index }}
+          path: |
+            build/m*-report.txt
+            build/*-actual.png
+
+  windows-checks:
+    name: windows ${{ matrix.group.name }}
+    runs-on: windows-2025
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - { name: "M4-M7", tests: "m4 m5 m6 m7" }
+          - { name: "M8", tests: "m8" }
+          - { name: "M9 M11 M12", tests: "m9 m11 m12" }
+          - { name: "M10", tests: "m10" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-qemu
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Checks ${{ matrix.group.name }} (TCG)
+        shell: bash
+        run: |
+          status=0
+          for m in ${{ matrix.group.tests }}; do
+            echo "::group::$m"
+            cargo xtask test --$m || { status=1; echo "::error::$m checks failed"; }
+            echo "::endgroup::"
+          done
+          exit $status
+        env:
+          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
+          VROS_ACCEL: tcg
+          VROS_TEST_TIMEOUT: "90"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-checks-${{ strategy.job-index }}
+          path: |
+            build/m*-report.txt
+            build/*-actual.png
 
   # M3 exit criterion: the regex, serde_json, hashbrown and crossbeam-channel
   # test suites and the 64-thread std program, on 4 and 1 vCPUs. Per-binary
