@@ -60,6 +60,15 @@ fn main(boot_info: u64) -> ! {
     let test_image = info.flags & FLAG_TEST_EXIT != 0;
     vros_keel::qemu::set_test_image(test_image);
 
+    // Where boot time goes (docs/plans/M13.md step 6): each phase's end.
+    let mut phases: [(&str, u64); 10] = [("", 0); 10];
+    let mut np = 0;
+    let mut phase = |name: &'static str| {
+        if np < phases.len() {
+            phases[np] = (name, vros_keel::clock::raw_tsc());
+            np += 1;
+        }
+    };
     let report = match vros_keel::init(info) {
         Ok(report) => report,
         Err(e) => fail(format_args!("kernel: FATAL: early setup failed: {e:?}")),
@@ -74,6 +83,7 @@ fn main(boot_info: u64) -> ! {
         (report.frames.total * 4096) >> 20
     );
     kprintln!("kernel: idt on, syscall on");
+    phase("keel");
 
     if let Some(fb) = vros_keel::framebuffer::take(info) {
         let (w, h) = (fb.width, fb.height);
@@ -82,6 +92,7 @@ fn main(boot_info: u64) -> ! {
     } else {
         kprintln!("kernel: no usable framebuffer; serial only");
     }
+    phase("console");
 
     let timer = interrupts::start_timer();
     let root = Account::root();
@@ -110,10 +121,14 @@ fn main(boot_info: u64) -> ! {
         timer.tsc_hz / 1_000_000,
         timer.lapic_hz / 1_000_000
     );
+    phase("timer");
     smp::start_others(info);
+    phase("smp");
     pci::init(info);
+    phase("pci");
     irq::init(info);
     iommu::init(info);
+    phase("irq+iommu");
     if test_image {
         timer_check();
     }
@@ -138,12 +153,25 @@ fn main(boot_info: u64) -> ! {
             kprintln!("kernel: random: WARNING: no RDSEED/RDRAND, seeded from timing only")
         }
     }
+    phase("random");
     syscalls::install();
     let (init, thread) = match process::load_init(info, &root) {
         Ok(loaded) => loaded,
         Err(e) => fail(format_args!("kernel: FATAL: cannot start init: {e}")),
     };
+    phase("load init");
     let now = clock::raw_tsc();
+    let mut from = entry_tsc;
+    let mut line = alloc::string::String::new();
+    for &(name, at) in &phases[..np] {
+        let us = clock::tsc_interval_us(from, at);
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(" {name} {}.{}", us / 1000, us % 1000 / 100),
+        );
+        from = at;
+    }
+    kprintln!("kernel: boot phases (ms):{line}");
     let loader_ms = clock::tsc_interval_ms(info.boot_tsc, entry_tsc);
     let kernel_ms = clock::tsc_interval_ms(entry_tsc, now);
     kprintln!(

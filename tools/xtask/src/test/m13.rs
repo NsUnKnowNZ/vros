@@ -5,8 +5,12 @@
 //! breaks named rules (a glyph painted `#000000`, a glyph name not in the
 //! list, no `LICENSE`). Typed at the Command surface: `vros theme check`
 //! of both, `vros theme install` of `light`, `vros theme list`, `vros
-//! theme use light` with a terminal open (it must take the theme too),
-//! then `vros theme use graphite`.
+//! theme use light` with a terminal open (it must take the theme too).
+//! Settings (step 4): `:scale` in Command, Enter, the command edited to
+//! scale 1.25 and run; `vros settings`. A second boot on the same volume
+//! must run the kept settings again (theme light, scale 1.25), and the
+//! settings app changes the theme back to graphite by editing its
+//! command.
 
 use super::{Check, Session, accel_label, boot_with, print_report, session_report};
 use crate::screen::Rgb;
@@ -139,18 +143,87 @@ fn host_check(files: &[(String, Vec<u8>)], dir: &str) -> vros_theme::Checked {
 fn typed(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for c in text.chars() {
-        out.push(super::qmp_keys(&[&super::qcode(c)], 40));
+        out.push(if c == ':' {
+            super::qmp_keys(&["shift", "semicolon"], 40)
+        } else {
+            super::qmp_keys(&[&super::qcode(c)], 40)
+        });
         out.push("sleep:120".into());
     }
     out
 }
 
-/// Opens the Command surface (it is open after boot; later it is
-/// closed), types `line` and Enter.
+/// Types `line` and Enter.
 fn command(line: &str) -> Vec<String> {
     let mut keys = typed(line);
     keys.push(super::qmp_keys(&["ret"], 40));
     keys
+}
+
+fn backspaces(n: usize) -> Vec<String> {
+    (0..n)
+        .flat_map(|_| [super::qmp_keys(&["backspace"], 40), "sleep:120".into()])
+        .collect()
+}
+
+/// A line the scenario waits for and what it then does.
+type Step = (Box<dyn Fn(&str) -> bool>, Vec<String>);
+
+fn settled(what: &'static str) -> Box<dyn Fn(&str) -> bool> {
+    Box::new(move |l: &str| l.contains("shell: settled") && l.contains(what))
+}
+
+fn has(what: String) -> Box<dyn Fn(&str) -> bool> {
+    Box::new(move |l: &str| l.contains(&what))
+}
+
+/// The answer line of `line` (canonical form starts as typed, so
+/// `vros run term` matches `vros run term --task 1`).
+fn answered(line: &str) -> Box<dyn Fn(&str) -> bool> {
+    let at = format!("shell: {line}");
+    Box::new(move |l: &str| {
+        l.contains(&at) && (l.contains(" answered:") || l.contains(" refused:"))
+    })
+}
+
+/// Steps that type `line` into the open, empty Command surface, wait for
+/// its answer, close the surface and open it again.
+fn line_steps(line: &str, after: Vec<String>) -> Vec<Step> {
+    vec![
+        (settled("command open \"\""), command(line)),
+        (answered(line), Vec::new()),
+        (settled("command open"), vec![super::qmp_keys(&["esc"], 40)]),
+        (settled("command closed"), after),
+    ]
+}
+
+fn open_command() -> Vec<String> {
+    vec![super::qmp_keys(&["meta_l", "spc"], 80)]
+}
+
+fn quit() -> Vec<String> {
+    vec!["sleep:500".into(), "{\"execute\":\"quit\"}".into()]
+}
+
+/// Boots, then for each step in turn waits for its line and does its
+/// actions; whether every step was reached.
+fn drive(image: &build::Image, steps: Vec<Step>) -> Result<(Session, bool)> {
+    let mut at = 0;
+    let n = steps.len();
+    let session = boot_with(
+        &image.path,
+        4,
+        false,
+        Duration::from_secs(360),
+        &mut |line: &str| match steps.get(at) {
+            Some((wait, acts)) if wait(line) => {
+                at += 1;
+                acts.clone()
+            }
+            _ => Vec::new(),
+        },
+    )?;
+    Ok((session, at == n))
 }
 
 const LINES: [&str; 6] = [
@@ -201,103 +274,77 @@ fn scenario(image: &build::Image, bad: &vros_theme::Checked) -> Result<bool> {
     let shot = root().join("build").join("m13-light.ppm");
     let _ = std::fs::remove_file(&shot);
     let file = shot.to_string_lossy().replace('\\', "\\\\");
-    // Plug the stick; then for each line: open the Command surface (it is
-    // open after boot), type it, and once it answered close the surface
-    // (Esc while open). After `use light`, the screenshot once its
-    // wallpaper is shown; then back to graphite and quit.
-    #[derive(Clone, Copy, PartialEq)]
-    enum At {
-        Boot,
-        Plugged,
-        /// Waiting for an empty open Command surface to type line `i`.
-        Opening(usize),
-        /// Line `i` typed: waiting for its answer.
-        Typed(usize),
-        /// Line `i` answered: closing the surface.
-        Closing(usize),
-        Back,
-        Done,
+    // Boot 1: plug the stick; type each line (the surface is open after
+    // boot); after `use light` the screenshot once its wallpaper is shown;
+    // `:scale`, Enter puts `vros display 0 scale 1` in the input, edited
+    // to 1.25; `vros settings`; quit.
+    let mut steps: Vec<Step> = vec![(
+        settled("command open"),
+        vec![
+            "sleep:1000".into(),
+            "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-storage\",\"bus\":\"xhci.0\",\"port\":\"2\",\"drive\":\"stick\",\"id\":\"stick\"}}".into(),
+        ],
+    )];
+    for (i, l) in LINES.iter().enumerate() {
+        let mut s = line_steps(l, open_command());
+        if i == 0 {
+            // The stick first, then the first line.
+            s[0].0 = has("fs: FAT32 on usb-storage".into());
+        }
+        if *l == "vros theme use light" {
+            // Settled only once the wallpaper is shown.
+            s[3].1 = vec![
+                format!("{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}"),
+                "sleep:500".into(),
+                super::qmp_keys(&["meta_l", "spc"], 80),
+            ];
+        }
+        steps.extend(s);
     }
-    let all: Vec<&str> = LINES
-        .iter()
-        .copied()
-        .chain(["vros theme use graphite"])
-        .collect();
-    let mut at = At::Boot;
-    let session = boot_with(
-        &image.path,
-        4,
-        false,
-        Duration::from_secs(360),
-        &mut |line: &str| {
-            let settled = |what: &str| line.contains("shell: settled") && line.contains(what);
-            let (next, acts): (At, Vec<String>) = match at {
-                At::Boot if settled("command open") => (
-                    At::Plugged,
-                    vec![
-                        "sleep:1000".into(),
-                        "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-storage\",\"bus\":\"xhci.0\",\"port\":\"2\",\"drive\":\"stick\",\"id\":\"stick\"}}".into(),
-                    ],
-                ),
-                At::Plugged if line.contains("fs: FAT32 on usb-storage") => {
-                    (At::Typed(0), command(all[0]))
-                }
-                At::Opening(i) if settled("command open \"\"") => (At::Typed(i), command(all[i])),
-                At::Opening(_) if settled("command closed") => {
-                    (at, vec![super::qmp_keys(&["meta_l", "spc"], 80)])
-                }
-                // The answer line names the command in canonical form
-                // (`vros run term --task 1`), which starts as typed.
-                At::Typed(i)
-                    if line.contains(&format!("shell: {}", all[i]))
-                        && (line.contains(" answered:") || line.contains(" refused:")) =>
-                {
-                    (At::Closing(i), Vec::new())
-                }
-                At::Closing(_) if settled("command open") => {
-                    (at, vec![super::qmp_keys(&["esc"], 40)])
-                }
-                At::Closing(i) if settled("command closed") => {
-                    if all[i] == "vros theme use light" {
-                        // Settled only once the wallpaper is shown.
-                        (
-                            At::Back,
-                            vec![
-                                format!(
-                                    "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}"
-                                ),
-                                "sleep:500".into(),
-                                super::qmp_keys(&["meta_l", "spc"], 80),
-                            ],
-                        )
-                    } else if i + 1 == all.len() {
-                        (At::Done, vec!["sleep:500".into(), "{\"execute\":\"quit\"}".into()])
-                    } else {
-                        (At::Opening(i + 1), vec![super::qmp_keys(&["meta_l", "spc"], 80)])
-                    }
-                }
-                At::Back => {
-                    let i = all.len() - 1;
-                    if settled("command open \"\"") {
-                        (At::Typed(i), command(all[i]))
-                    } else {
-                        return Vec::new();
-                    }
-                }
-                _ => return Vec::new(),
-            };
-            at = next;
-            acts
-        },
-    )?;
+    let mut edit = backspaces(1);
+    edit.extend(command("1.25"));
+    steps.push((settled("command open \"\""), {
+        let mut k = typed(":scale");
+        k.push("sleep:300".into());
+        k.push(super::qmp_keys(&["ret"], 40));
+        k
+    }));
+    steps.push((settled("command open \"vros display 0 scale 1\""), edit));
+    steps.push((answered("vros display 0 scale 1.25"), Vec::new()));
+    steps.push((settled("command open"), vec![super::qmp_keys(&["esc"], 40)]));
+    steps.push((settled("command closed"), open_command()));
+    steps.push((settled("command open \"\""), command("vros settings")));
+    steps.push((answered("vros settings"), quit()));
+    let (session, all_steps) = drive(image, steps)?;
+    // Boot 2, same volume: the settings run again (theme light, scale
+    // 1.25); the settings app changes the theme back to graphite.
+    let mut steps: Vec<Step> = vec![(answered("vros display 0 scale 1.25"), {
+        let mut k = vec!["sleep:1500".into()];
+        k.extend(command("vros run settings"));
+        k
+    })];
+    steps.push((answered("vros run settings"), Vec::new()));
+    steps.push((settled("command open"), vec![super::qmp_keys(&["esc"], 40)]));
+    steps.push((settled("command closed"), {
+        let mut k = vec!["sleep:500".into()];
+        k.extend(typed("theme"));
+        k.push(super::qmp_keys(&["ret"], 40));
+        k.push("sleep:300".into());
+        k.extend(backspaces("light".len()));
+        k.extend(command("graphite"));
+        k
+    }));
+    steps.push((has("settings: vros theme use graphite".into()), quit()));
+    let (second, second_steps) = drive(image, steps)?;
     let mut checks = Vec::new();
     let found = |s: &str| lines(&session, s).first().map(|l| l.to_string());
-    let answer = |l: &str| {
-        lines(&session, &format!("shell: {l}"))
+    let answer_in = |s: &Session, l: &str| {
+        lines(s, &format!("shell: {l}"))
             .into_iter()
             .find(|x| x.contains(" answered:") || x.contains(" refused:"))
             .map_or_else(|| format!("no answer to {l}"), str::to_string)
     };
+    let answer = |l: &str| answer_in(&session, l);
     let bad_answer = answer(LINES[0]);
     let named: Vec<String> = bad.problems.iter().map(ToString::to_string).collect();
     checks.push(Check {
@@ -363,19 +410,81 @@ fn scenario(image: &build::Image, bad: &vros_theme::Checked) -> Result<bool> {
         ok: light_ok,
         detail,
     });
-    let back = answer("vros theme use graphite");
+    let colon = lines(&session, "settings [\"display 0 scale  1\"]");
     checks.push(Check {
-        name: "vros theme use graphite switches back",
-        ok: back.contains("theme graphite: redrawn"),
-        detail: back,
+        name: ": in Command lists settings; :scale finds the output's scale",
+        ok: !colon.is_empty(),
+        detail: colon
+            .first()
+            .map_or("no settled line with it".into(), |l| l.to_string()),
+    });
+    let scaled = answer("vros display 0 scale 1.25");
+    checks.push(Check {
+        name: "Enter puts the setting's command in the input; edited, it runs",
+        ok: scaled.contains("answered"),
+        detail: scaled,
+    });
+    let kept = lines(
+        &session,
+        "shell: settings kept in /volume/etc/settings.toml",
+    );
+    checks.push(Check {
+        name: "each change is kept in /volume/etc/settings.toml",
+        ok: kept.len() >= 2,
+        detail: format!("{} time(s)", kept.len()),
+    });
+    let table = answer("vros settings");
+    checks.push(Check {
+        name: "vros settings lists value, command and file of each setting",
+        ok: table.contains("vros theme use light ")
+            && table.contains("/volume/etc/settings.toml")
+            && table.contains("vros display 0 scale 1.25")
+            && table.contains("service "),
+        detail: table,
+    });
+    let first = |s: &Session, l: &str| lines(s, l).first().map(|x| x.to_string());
+    let applied = first(&second, "shell: settings from /volume/etc/settings.toml");
+    let light_again = first(&second, "shell: vros theme use light answered");
+    let scale_again = first(&second, "shell: vros display 0 scale 1.25 answered");
+    checks.push(Check {
+        name: "after a restart the settings run again (theme light, scale 1.25)",
+        ok: applied
+            .as_deref()
+            .is_some_and(|l| l.contains("2 command(s) run"))
+            && light_again.is_some()
+            && scale_again.is_some(),
+        detail: format!("{applied:?} | {light_again:?} | {scale_again:?}"),
+    });
+    let app = first(&second, " setting(s)");
+    checks.push(Check {
+        name: "the settings app starts with the list",
+        ok: app
+            .as_deref()
+            .is_some_and(|l| l.starts_with("settings: ") && !l.contains(" 0 setting")),
+        detail: app.unwrap_or_else(|| "no line".into()),
+    });
+    let back = answer_in(&second, "vros theme use graphite");
+    let app_said = first(&second, "settings: vros theme use graphite");
+    checks.push(Check {
+        name: "the settings app edits the theme's command and runs it (back to graphite)",
+        ok: back.contains("theme graphite: redrawn")
+            && app_said.as_deref().is_some_and(|l| l.contains("answered")),
+        detail: format!("{back} | {app_said:?}"),
     });
     checks.push(Check {
-        name: "the scenario ends (QMP quit) within the timeout",
-        ok: session.failure.is_none() && at == At::Done,
-        detail: session
-            .failure
-            .clone()
-            .unwrap_or_else(|| format!("{:.1} s", session.elapsed)),
+        name: "both boots end (QMP quit) within the timeout, every step reached",
+        ok: session.failure.is_none() && all_steps && second.failure.is_none() && second_steps,
+        detail: format!(
+            "{} / {}",
+            session
+                .failure
+                .clone()
+                .unwrap_or_else(|| format!("{:.1} s, all steps {all_steps}", session.elapsed)),
+            second
+                .failure
+                .clone()
+                .unwrap_or_else(|| format!("{:.1} s, all steps {second_steps}", second.elapsed)),
+        ),
     });
     let passed = checks.iter().all(|c| c.ok);
     let report = session_report(

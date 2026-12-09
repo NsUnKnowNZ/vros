@@ -26,3 +26,9 @@ name = "monitor"
 description = "Every process by task: CPU, memory, wake-ups, why it runs"
 image = "bin/monitor"
 capabilities = ["display", "app", "boot-archive", "inspect", "control"]
+
+[[app]]
+name = "settings"
+description = "Settings: theme, display scale, volume, services; each with its command"
+image = "bin/settings"
+capabilities = ["display", "app", "boot-archive", "control"]

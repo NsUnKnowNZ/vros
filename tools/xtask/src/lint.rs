@@ -180,6 +180,7 @@ fn clippy() -> Result<()> {
                 "vros",
                 "vros-inspect",
                 "monitor",
+                "settings",
                 "hog",
                 "platform-vros",
                 "vros-block",
@@ -258,7 +259,7 @@ fn clippy() -> Result<()> {
 }
 
 /// Crates that go into VROS images (bootloader, kernel, programs).
-const IMAGE_CRATES: [&str; 44] = [
+const IMAGE_CRATES: [&str; 45] = [
     "vros-boot",
     "vros-kernel",
     "vros-keel",
@@ -296,6 +297,7 @@ const IMAGE_CRATES: [&str; 44] = [
     "vros-inspect",
     "vros-command",
     "monitor",
+    "settings",
     "hog",
     "platform-vros",
     "mkfs",

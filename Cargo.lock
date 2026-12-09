@@ -1723,6 +1723,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "settings"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "platform-vros",
+ "vros-archive",
+ "vros-command",
+ "vros-rt",
+ "vros-shell",
+ "vros-ui",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"

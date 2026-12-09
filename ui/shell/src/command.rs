@@ -3,7 +3,9 @@
 //! `etc/apps.toml`) and the results for what was typed, grouped APP then
 //! TASK; a typed `vros ...` line (run as it is), `why <name>` (processes
 //! by name; Enter shows how one came to run), `:services` (the
-//! supervisor's services; Enter turns one off or on) and `/` paths (files:
+//! supervisor's services; Enter turns one off or on), `:` settings
+//! (Enter puts the command that sets one in the input, to edit and run;
+//! M13) and `/` paths (files:
 //! the directory named so far, filtered by the part after the last `/`;
 //! Enter opens a directory; M11).
 
@@ -49,6 +51,7 @@ pub enum Group {
     Process,
     Service,
     File,
+    Setting,
 }
 
 impl Group {
@@ -60,6 +63,7 @@ impl Group {
             Group::Process => "PROCESS",
             Group::Service => "SERVICE",
             Group::File => "FILE",
+            Group::Setting => "SETTING",
         }
     }
 }
@@ -76,6 +80,8 @@ pub enum Item {
     Service(usize),
     /// An entry of the directory listed (index in it).
     File(usize),
+    /// A setting (index in the list the shell made when `:` was typed).
+    Setting(usize),
 }
 
 impl Item {
@@ -87,6 +93,7 @@ impl Item {
             Item::Why(_) => Group::Process,
             Item::Service(_) => Group::Service,
             Item::File(_) => Group::File,
+            Item::Setting(_) => Group::Setting,
         }
     }
 }
@@ -156,8 +163,10 @@ pub enum Mode<'a> {
     Line(&'a str),
     /// `why` and the name to look for.
     Why(&'a str),
-    /// `:services`.
+    /// `:services` (typed as far as `:ser`).
     Services,
+    /// `:` and what follows: settings matching it (M13).
+    Settings(&'a str),
     /// A path: files.
     Files(&'a str),
 }
@@ -171,8 +180,10 @@ pub fn mode(query: &str) -> Mode<'_> {
         Mode::Why(rest.trim())
     } else if q.starts_with('/') {
         Mode::Files(q.trim_end())
-    } else if q.len() >= 2 && ":services".starts_with(q.trim_end()) {
+    } else if q.len() >= 4 && ":services".starts_with(q.trim_end()) {
         Mode::Services
+    } else if let Some(rest) = q.strip_prefix(':') {
+        Mode::Settings(rest.trim())
     } else {
         Mode::Search(query)
     }

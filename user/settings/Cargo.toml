@@ -1,0 +1,24 @@
+[package]
+name = "settings"
+description = "Settings (DESIGN.md §6.5): every setting with its value, the command that sets it and the file it is kept in; changes run through the shell's commands."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "settings"
+test = false
+bench = false
+
+[dependencies]
+libm = "0.2"
+vros-rt = { path = "../rt" }
+vros-ui = { path = "../../ui/ui" }
+platform-vros = { path = "../../ui/platform-vros" }
+vros-archive = { path = "../../shared/archive" }
+vros-command = { path = "../../shared/command" }
+vros-shell = { path = "../../ui/shell" }
+
+[lints]
+workspace = true

@@ -115,6 +115,13 @@ pub fn run() -> Result<bool> {
         .find(|(_, l)| l.contains("shell: ready"))
         .map(|(_, l)| l.to_string())
         .unwrap_or_default();
+    if let Some((_, l)) = session
+        .lines
+        .iter()
+        .find(|(_, l)| l.contains("boot phases"))
+    {
+        println!("{}", l.trim());
+    }
     let loader = after(&timeline, "bootloader ");
     let kernel = after(&timeline, "kernel ");
     let init_clock_us = after(&timeline, "clock ");

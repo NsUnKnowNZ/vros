@@ -99,6 +99,8 @@ fn values_are_parsed() {
     assert!(Command::parse("vros display one scale 1.5").is_err());
     assert!(Command::parse("vros display 1 mode big").is_err());
     assert_eq!(round_trip("vros theme list"), Command::ThemeList);
+    assert_eq!(round_trip("vros settings"), Command::Settings);
+    assert!(Command::Settings.is_query());
     assert_eq!(
         round_trip("vros theme check /media/stick/paper"),
         Command::ThemeCheck("/media/stick/paper".into())

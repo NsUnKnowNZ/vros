@@ -59,6 +59,7 @@ members = [
     "user/inspect",
     "user/vros",
     "user/monitor",
+    "user/settings",
     "user/hog",
     "user/mkfs",
     "user/m8check",

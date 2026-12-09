@@ -74,6 +74,8 @@ struct Apps {
     ran: Vec<String>,
     /// Commands that reached the host.
     system: Vec<String>,
+    /// Settings files kept.
+    saved: Vec<String>,
 }
 
 impl Host for Apps {
@@ -99,6 +101,26 @@ impl Host for Apps {
     fn ran(&mut self, line: &str, failed: Option<&str>) {
         assert_eq!(failed, None, "{line}");
         self.ran.push(line.into());
+    }
+    fn services(&mut self) -> Vec<Service> {
+        let off = self
+            .system
+            .iter()
+            .rev()
+            .find(|l| l.starts_with("vros svc o"));
+        let state = if off.is_some_and(|l| l.contains(" off ")) {
+            "off"
+        } else {
+            "running"
+        };
+        vec![Service {
+            name: "net".into(),
+            state: state.into(),
+            detail: String::new(),
+        }]
+    }
+    fn save_settings(&mut self, text: &str) {
+        self.saved.push(text.into());
     }
 }
 
@@ -536,4 +558,72 @@ fn the_wallpaper_is_made_in_steps_and_placed_behind_everything() {
     // Taken away: the surface goes.
     s.set_wallpaper(&mut p, None);
     assert!(!p.placed.contains_key(&id));
+}
+
+/// Types any text (letters, digits, punctuation by character).
+fn type_any(s: &mut Shell<'_>, p: &mut Fake, h: &mut Apps, text: &str) {
+    for c in text.chars() {
+        let u = match c {
+            ' ' => usage::SPACE,
+            'a'..='z' => usage::A + (c as u8 - b'a') as u16,
+            _ => usage::A,
+        };
+        tap(s, p, h, u, 0, Some(c));
+    }
+}
+
+#[test]
+fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    type_any(&mut s, &mut p, &mut h, ":");
+    // The theme, the one output's scale and the one service.
+    assert_eq!(
+        s.results(),
+        [Item::Setting(0), Item::Setting(1), Item::Setting(2)]
+    );
+    let names: Vec<String> = s.rows().into_iter().map(|r| r.name).collect();
+    assert_eq!(
+        names,
+        ["theme  base", "display 0 scale  1", "service net  on"]
+    );
+    type_any(&mut s, &mut p, &mut h, "net");
+    assert_eq!(s.results(), [Item::Setting(2)]);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    // Its command is in the input, to edit.
+    assert_eq!(s.results(), [Item::Line]);
+    for _ in 0.."on net".len() {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    type_any(&mut s, &mut p, &mut h, "off net");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(h.system.last().unwrap(), "vros svc off net");
+    assert_eq!(h.saved.len(), 1);
+    assert!(
+        h.saved[0].ends_with("[services]\nnet = \"off\"\n"),
+        "{}",
+        h.saved[0]
+    );
+    // `vros settings` answers the same list as a table.
+    let table = s.execute(&mut p, &mut h, &Command::Settings).unwrap();
+    assert!(
+        table.contains("service net      off   vros svc off net"),
+        "{table}"
+    );
+    // At start the file's commands run again (the theme in use is skipped);
+    // nothing new is kept.
+    let ran = s
+        .apply_settings(
+            &mut p,
+            &mut h,
+            "theme = \"base\"\n[services]\nnet = \"on\"\n",
+        )
+        .unwrap();
+    assert_eq!(ran.len(), 1);
+    assert_eq!(ran[0].0, "vros svc on net");
+    assert_eq!(h.system.last().unwrap(), "vros svc on net");
+    assert_eq!(h.saved.len(), 1);
+    assert!(s.apply_settings(&mut p, &mut h, "volume = 400").is_err());
 }

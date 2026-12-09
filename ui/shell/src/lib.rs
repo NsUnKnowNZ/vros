@@ -31,6 +31,7 @@ pub mod drawer;
 pub mod geometry;
 pub mod lens;
 pub mod model;
+pub mod settings;
 
 pub use command::{App, Group, Item, Service};
 pub use drawer::LogOf;
@@ -615,6 +616,10 @@ pub trait Host {
         let _ = path;
         Vec::new()
     }
+    /// Keeps the settings file's new text ([`settings::FILE`]).
+    fn save_settings(&mut self, text: &str) {
+        let _ = text;
+    }
 }
 
 /// A host without apps (the development window, tests).
@@ -736,6 +741,10 @@ pub struct Shell<'a> {
     super_down: Option<u64>,
     /// The services `:services` lists (asked when it is typed).
     services: Vec<Service>,
+    /// What the settings file holds (every setting command that ran).
+    settings: settings::Settings,
+    /// The settings `:` lists (made when it is typed).
+    setting_rows: Vec<settings::Setting>,
     /// The files scope's directory and its entries (listed once per
     /// directory typed).
     files: Option<(String, Vec<command::Entry>)>,
@@ -814,6 +823,8 @@ impl<'a> Shell<'a> {
             want_facts: false,
             super_down: None,
             services: Vec::new(),
+            settings: settings::Settings::default(),
+            setting_rows: Vec::new(),
             files: None,
             answer: None,
             drawer: None,
@@ -1285,6 +1296,15 @@ impl<'a> Shell<'a> {
                             hue: None,
                         }
                     }
+                    Item::Setting(i) => {
+                        let s = &self.setting_rows[i];
+                        Row {
+                            group: Some(Group::Setting),
+                            name: alloc::format!("{}  {}", s.name, s.value),
+                            detail: alloc::format!("{}  Enter edits it", s.command),
+                            hue: None,
+                        }
+                    }
                     Item::Why(id) => {
                         let (t, _) = self.model.find(id).unwrap_or((0, 0));
                         Row {
@@ -1385,6 +1405,10 @@ impl<'a> Shell<'a> {
                 ids.into_iter().map(Item::Why).collect()
             }
             command::Mode::Services => (0..self.services.len()).map(Item::Service).collect(),
+            command::Mode::Settings(q) => (0..self.setting_rows.len())
+                .filter(|&i| self.setting_rows[i].matches(q))
+                .map(Item::Setting)
+                .collect(),
             command::Mode::Files(q) => match &self.files {
                 Some((_, entries)) => command::file_results(entries, command::split_path(q).1),
                 None => Vec::new(),
@@ -1880,6 +1904,9 @@ impl<'a> Shell<'a> {
         let line = alloc::format!("{cmd}");
         if !cmd.is_query() {
             host.ran(&line, answer.as_ref().err().map(|(_, why)| why.as_str()));
+            if answer.is_ok() && self.settings.record(cmd) {
+                host.save_settings(&self.settings.to_toml());
+            }
         }
         host.answered(&line, &answer);
         answer
@@ -1934,6 +1961,7 @@ impl<'a> Shell<'a> {
                 }))
             }
             Command::Display => Ok(self.display_text(p)),
+            Command::Settings => Ok(settings::table(&self.setting_list(host))),
             Command::ThemeUse(name) => {
                 let start = p.now_ns();
                 let (tokens, wallpaper) = host.theme(name)?;
@@ -2028,6 +2056,83 @@ impl<'a> Shell<'a> {
 
     /// The display panel's text (`vros display`): per output its mode,
     /// refresh, scale, the task it shows, its modes and its frame times.
+    /// Every setting with its value now: the theme, each output's scale,
+    /// the master volume (as `audio` reports it) and each service.
+    fn setting_list(&self, host: &mut dyn Host) -> Vec<settings::Setting> {
+        use settings::Setting;
+        let mut out = alloc::vec![Setting::new(
+            "theme",
+            self.tokens.name.clone(),
+            &Command::ThemeUse(self.tokens.name.clone()),
+        )];
+        for s in &self.screens {
+            let scale_milli = scale_milli(s.at.output.scale);
+            let output = s.at.index;
+            out.push(Setting::new(
+                alloc::format!("display {output} scale"),
+                vros_command::print_scale(scale_milli),
+                &Command::DisplayScale {
+                    output,
+                    scale_milli,
+                },
+            ));
+        }
+        let audio = host
+            .system(&Command::Audio, &self.model)
+            .unwrap_or_default();
+        let master = audio
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("master volume "))
+            .and_then(|v| v.trim_end_matches('%').parse::<u32>().ok())
+            .or(self.settings.volume);
+        if let Some(percent) = master {
+            out.push(Setting::new(
+                "volume",
+                alloc::format!("{percent}%"),
+                &Command::AudioVolume {
+                    target: "master".into(),
+                    percent,
+                },
+            ));
+        }
+        for svc in host.services() {
+            let on = svc.state != "off";
+            let verb = if on {
+                vros_command::SvcVerb::On
+            } else {
+                vros_command::SvcVerb::Off
+            };
+            out.push(Setting::new(
+                alloc::format!("service {}", svc.name),
+                if on { "on" } else { "off" },
+                &Command::Svc(verb, svc.name),
+            ));
+        }
+        out
+    }
+
+    /// Runs the commands a settings file holds (its text), as at start;
+    /// the theme is skipped when it is already the one in use. Returns
+    /// each command's line and answer, or what is wrong with the file.
+    pub fn apply_settings(
+        &mut self,
+        p: &mut dyn Platform,
+        host: &mut dyn Host,
+        text: &str,
+    ) -> Result<Vec<(String, Answer)>, String> {
+        let wanted = settings::Settings::parse(text)?;
+        self.settings = wanted.clone();
+        let mut out = Vec::new();
+        for cmd in wanted.commands() {
+            if matches!(&cmd, Command::ThemeUse(t) if *t == self.tokens.name) {
+                continue;
+            }
+            let answer = self.execute(p, host, &cmd);
+            out.push((alloc::format!("{cmd}"), answer));
+        }
+        Ok(out)
+    }
+
     fn display_text(&self, p: &mut dyn Platform) -> String {
         const BUCKETS: [&str; 7] = ["1", "2", "4", "8", "16.7", "33.3", "more"];
         let mut out = String::new();
@@ -2533,6 +2638,13 @@ impl<'a> Shell<'a> {
         } else if mode != command::Mode::Services {
             self.services.clear();
         }
+        if matches!(mode, command::Mode::Settings(_)) {
+            if self.setting_rows.is_empty() {
+                self.setting_rows = self.setting_list(host);
+            }
+        } else {
+            self.setting_rows.clear();
+        }
         match mode {
             command::Mode::Files(q) => {
                 let dir = command::split_path(q).0;
@@ -2543,6 +2655,16 @@ impl<'a> Shell<'a> {
             }
             _ => self.files = None,
         }
+    }
+
+    /// The settings scope's results as shown (`name  value`, for logs and
+    /// tests).
+    pub fn setting_results(&self) -> Vec<String> {
+        self.rows()
+            .into_iter()
+            .filter(|r| r.group == Some(Group::Setting))
+            .map(|r| r.name)
+            .collect()
     }
 
     /// The files scope's results as shown (for logs and tests).
@@ -2598,6 +2720,17 @@ impl<'a> Shell<'a> {
                 }
                 let _ = self.draw_panel(p);
                 self.unsettled = true;
+                return;
+            }
+            Item::Setting(i) => {
+                // Its command goes in the input: edit the value, Enter runs it.
+                if let Some(s) = self.setting_rows.get(i) {
+                    self.query = s.command.clone();
+                    self.selected = 0;
+                    self.refresh_lists(host);
+                    let _ = self.draw_panel(p);
+                    self.unsettled = true;
+                }
                 return;
             }
             Item::App(_) | Item::Task(_) => None,

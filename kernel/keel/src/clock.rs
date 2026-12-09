@@ -71,3 +71,8 @@ pub fn raw_tsc() -> u64 {
 pub fn tsc_interval_ms(from: u64, to: u64) -> u64 {
     tsc_to_ns(to.saturating_sub(from)) / 1_000_000
 }
+
+/// Microseconds between two raw TSC readings (boot phases).
+pub fn tsc_interval_us(from: u64, to: u64) -> u64 {
+    tsc_to_ns(to.saturating_sub(from)) / 1000
+}

@@ -1358,6 +1358,72 @@ impl Host for Apps {
             Some(why) => println!("shell: command failed: {line}: {why}"),
         }
     }
+
+    fn save_settings(&mut self, text: &str) {
+        let path = vros_shell::settings::FILE;
+        let made = match vros_rt::fs::mkdir(b"volume/etc") {
+            Ok(()) | Err(Error::AlreadyExists) => write_file(path, text.as_bytes()),
+            Err(e) => Err(e),
+        };
+        match made {
+            Ok(()) => println!("shell: settings kept in {path}"),
+            Err(e) => println!("shell: settings not kept: {path}: {}", e.describe()),
+        }
+    }
+}
+
+/// Writes `data` as the whole of file `path` (made if missing).
+fn write_file(path: &str, data: &[u8]) -> Result<(), Error> {
+    use vros_rt::fs::{Opened, close, open_file, sync, write_at};
+    use vros_rt::fsproto::{DATA_MAX, open};
+    let (_, target) = open_file(
+        path.trim_start_matches('/').as_bytes(),
+        open::WRITE | open::CREATE | open::TRUNCATE,
+    )?;
+    let Opened::Session(target) = target else {
+        return Err(Error::AccessDenied);
+    };
+    let mut buf = alloc::vec![0u8; 13 + DATA_MAX];
+    let mut written = Ok(());
+    for (i, chunk) in data.chunks(DATA_MAX).enumerate() {
+        buf[13..13 + chunk.len()].copy_from_slice(chunk);
+        match write_at(target, (i * DATA_MAX) as u64, &mut buf, chunk.len()) {
+            Ok(n) if n == chunk.len() => {}
+            Ok(_) => written = Err(Error::NoSpace),
+            Err(e) => written = Err(e),
+        }
+        if written.is_err() {
+            break;
+        }
+    }
+    let synced = sync(target);
+    let _ = close(target);
+    written?;
+    synced
+}
+
+/// Settings from [`vros_shell::settings::FILE`], once the root volume is
+/// there: run again at start (the theme, scales, volume and services last
+/// set). Returns false while the volume is not there yet.
+fn apply_settings(shell: &mut Shell<'static>, p: &mut VrosPlatform, apps: &mut Apps) -> bool {
+    let path = vros_shell::settings::FILE;
+    let text = match read_file(path) {
+        Ok(bytes) => bytes,
+        Err(Error::NotFound) if vros_rt::fs::stat(b"volume").is_ok() => {
+            println!("shell: no settings yet ({path})");
+            return true;
+        }
+        Err(Error::NotFound) => return false,
+        Err(e) => {
+            println!("shell: settings: {path}: {}", e.describe());
+            return true;
+        }
+    };
+    match shell.apply_settings(p, apps, &String::from_utf8_lossy(&text)) {
+        Ok(ran) => println!("shell: settings from {path}: {} command(s) run", ran.len()),
+        Err(why) => println!("shell: settings: {path}: {why}; nothing applied"),
+    }
+    true
 }
 
 /// The entries of directory `path` (from the namespace's root), at most
@@ -1583,9 +1649,27 @@ fn run() -> Result<(), &'static str> {
     let mut say_settled = false;
     let mut next_stats = clock_ns() + STATS_NS;
     let mut next_facts = 0;
+    // Settings are read once the desktop is shown and the root volume is
+    // there (retried every 100 ms for up to 5 s).
+    let mut settings_at: Option<(u64, u64)> = None;
     loop {
         let now = clock_ns();
+        if let Some((at, until)) = settings_at
+            && now >= at
+        {
+            settings_at = if apply_settings(&mut shell, &mut p, &mut apps) {
+                None
+            } else if now >= until {
+                println!("shell: no root volume: settings are not read or kept");
+                None
+            } else {
+                Some((now + 100_000_000, until))
+            };
+        }
         let mut deadline = shell.deadline(now);
+        if let Some((at, _)) = settings_at {
+            deadline = Some(deadline.map_or(at, |d| d.min(at)));
+        }
         if !apps.windows.is_empty() || shell.drawer().is_some() {
             deadline = Some(deadline.map_or(next_stats, |d| d.min(next_stats)));
         }
@@ -1599,6 +1683,7 @@ fn run() -> Result<(), &'static str> {
         match event {
             Some(Event::Frame { .. }) if !shown => {
                 shown = true;
+                settings_at = Some((0, clock_ns() + 5_000_000_000));
                 let o = p.output();
                 // The clock reading lets the harness add up the boot to
                 // the desktop: bootloader, kernel up to init (whose line
@@ -1722,6 +1807,12 @@ fn run() -> Result<(), &'static str> {
                 drawer
             } else {
                 format!("{drawer}, files {files:?}")
+            };
+            let found = shell.setting_results();
+            let drawer = if found.is_empty() {
+                drawer
+            } else {
+                format!("{drawer}, settings {found:?}")
             };
             // With more than one output: each one's task, size and scale.
             let screens = shell.screens();

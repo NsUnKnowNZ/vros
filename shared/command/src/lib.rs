@@ -21,6 +21,8 @@
 //! vros audio
 //! vros audio volume master|CLIENT/STREAM P%
 //! vros copy FROM TO
+//! vros theme list|check DIR|install DIR|use NAME
+//! vros settings
 //! ```
 //!
 //! Tasks are numbered from 1 as the rail shows them. A TARGET names an app
@@ -150,6 +152,9 @@ pub enum Command {
     ThemeInstall(String),
     /// Switches to a theme by name: everything is drawn again with it.
     ThemeUse(String),
+    /// Every setting: its value, the command that sets it and the file it
+    /// is kept in.
+    Settings,
     /// Sets output `output`'s mode (refresh in millihertz; `None` keeps
     /// the rate).
     DisplayMode {
@@ -472,6 +477,7 @@ impl Command {
                 }
             }
             "ps" => Command::Ps,
+            "settings" => Command::Settings,
             "copy" => {
                 let from = w.next("the file to copy, such as /media/stick/notes.txt")?;
                 if !from.starts_with('/') {
@@ -617,7 +623,7 @@ impl Command {
             },
             _ => {
                 w.at -= 1;
-                return w.err("expected task, run, proc, ps, svc, net, audio, display or copy");
+                return w.err("expected task, run, proc, ps, svc, net, audio, display, theme, settings or copy");
             }
         };
         w.end()?;
@@ -654,6 +660,7 @@ impl Command {
                 | Command::Audio
                 | Command::Display
                 | Command::ThemeList
+                | Command::Settings
                 | Command::ThemeCheck(_)
                 | Command::SvcList
                 | Command::Proc(Verb::Why | Verb::Log, _)
@@ -697,6 +704,7 @@ impl fmt::Display for Command {
             Command::Copy { from, to } => write!(f, "vros copy {from} {to}"),
             Command::Display => write!(f, "vros display"),
             Command::ThemeList => write!(f, "vros theme list"),
+            Command::Settings => write!(f, "vros settings"),
             Command::ThemeCheck(dir) => write!(f, "vros theme check {dir}"),
             Command::ThemeInstall(dir) => write!(f, "vros theme install {dir}"),
             Command::ThemeUse(name) => write!(f, "vros theme use {name}"),
