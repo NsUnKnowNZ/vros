@@ -266,7 +266,11 @@ fn encode_linear(table: &[u16; 256], l: u32) -> u8 {
         return 255;
     }
     let (lo, hi) = (u32::from(table[i - 1]), u32::from(table[i]));
-    if l - lo < hi - l { (i - 1) as u8 } else { i as u8 }
+    if l - lo < hi - l {
+        (i - 1) as u8
+    } else {
+        i as u8
+    }
 }
 
 /// Where an image goes on an output: scaled to cover `width × height`,
