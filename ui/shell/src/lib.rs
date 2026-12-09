@@ -25,11 +25,13 @@ use vros_ui::tokens::{Color, Tokens};
 use vros_ui::{Canvas, Paint, Rect, Scale};
 
 pub mod command;
+pub mod drawer;
 pub mod geometry;
 pub mod lens;
 pub mod model;
 
-pub use command::{App, Group, Item};
+pub use command::{App, Group, Item, Service};
+pub use drawer::LogOf;
 use geometry::Grid;
 use model::{Dir, Model, WinId};
 pub use vros_command::{Command, Target};
@@ -58,6 +60,7 @@ pub const MAX_ROWS: usize = 8;
 /// Stacking: windows (frame, then content above it), rail, Command.
 const Z_WINDOWS: i32 = 100;
 const Z_RAIL: i32 = 1000;
+const Z_DRAWER: i32 = 1200;
 const Z_LENS: i32 = 1500;
 const Z_COMMAND: i32 = 2000;
 const Z_POINTER: i32 = 3000;
@@ -71,6 +74,7 @@ pub mod usage {
     pub const N: u16 = 0x11;
     pub const W: u16 = 0x1A;
     pub const I: u16 = 0x0C;
+    pub const GRAVE: u16 = 0x35;
     pub const ONE: u16 = 0x1E;
     pub const NINE: u16 = 0x26;
     pub const ENTER: u16 = 0x28;
@@ -542,6 +546,15 @@ pub trait Host {
     fn ran(&mut self, line: &str, failed: Option<&str>) {
         let _ = (line, failed);
     }
+    /// The log the drawer shows (the last part of it is enough).
+    fn log_text(&mut self, of: &LogOf) -> String {
+        let _ = of;
+        String::new()
+    }
+    /// The supervisor's services, for `:services`.
+    fn services(&mut self) -> Vec<Service> {
+        Vec::new()
+    }
 }
 
 /// A host without apps (the development window, tests).
@@ -621,6 +634,14 @@ pub struct Shell<'a> {
     want_facts: bool,
     /// When `Super` went down alone (for the peek).
     super_down: Option<u64>,
+    /// The services `:services` lists (asked when it is typed).
+    services: Vec<Service>,
+    /// What the last command run from the Command surface answered.
+    answer: Option<Vec<String>>,
+    /// The log drawer: whose log, its surface, and the text shown.
+    drawer: Option<LogOf>,
+    drawer_surface: Option<SurfaceId>,
+    drawer_text: String,
 }
 
 impl<'a> Shell<'a> {
@@ -671,6 +692,11 @@ impl<'a> Shell<'a> {
             facts: lens::Facts::default(),
             want_facts: false,
             super_down: None,
+            services: Vec::new(),
+            answer: None,
+            drawer: None,
+            drawer_surface: None,
+            drawer_text: String::new(),
         };
         shell.draw_rail(p)?;
         shell.draw_panel(p)?;
@@ -718,11 +744,59 @@ impl<'a> Shell<'a> {
     fn rows(&self) -> Vec<Row> {
         match &self.panel {
             Panel::Closed => Vec::new(),
+            Panel::Command if self.answer.is_some() => self
+                .answer
+                .iter()
+                .flatten()
+                .take(MAX_ROWS)
+                .map(|line| Row {
+                    group: Some(Group::Command),
+                    name: line.clone(),
+                    detail: String::new(),
+                    hue: None,
+                })
+                .collect(),
             Panel::Command => self
                 .results()
                 .into_iter()
                 .take(MAX_ROWS)
                 .map(|item| match item {
+                    Item::Line => {
+                        let line = self.query.trim();
+                        Row {
+                            group: Some(Group::Command),
+                            name: line.into(),
+                            detail: match Command::parse(line) {
+                                Ok(_) => "Enter runs it".into(),
+                                Err(e) => alloc::format!("{e}"),
+                            },
+                            hue: None,
+                        }
+                    }
+                    Item::Why(id) => {
+                        let (t, _) = self.model.find(id).unwrap_or((0, 0));
+                        Row {
+                            group: Some(Group::Process),
+                            name: lens::target(&self.model, id)
+                                .map_or(String::new(), |t| alloc::format!("{t}")),
+                            detail: "Enter: how it came to run".into(),
+                            hue: Some(self.model.tasks[t].hue),
+                        }
+                    }
+                    Item::Service(i) => {
+                        let svc = &self.services[i];
+                        Row {
+                            group: Some(Group::Service),
+                            name: svc.name.clone(),
+                            detail: alloc::format!(
+                                "{}  {}  Enter turns it {}",
+                                svc.state,
+                                svc.detail,
+                                if svc.state == "off" { "on" } else { "off" }
+                            ),
+                            hue: None,
+                        }
+                    }
                     Item::App(i) => Row {
                         group: Some(Group::App),
                         name: self.apps[i].name.clone(),
@@ -764,8 +838,28 @@ impl<'a> Shell<'a> {
 
     /// The Command surface's results for what was typed.
     pub fn results(&self) -> Vec<Item> {
-        let names: Vec<&str> = self.model.tasks.iter().map(|t| t.name.as_str()).collect();
-        command::results(&self.query, &self.apps, &names)
+        match command::mode(&self.query) {
+            command::Mode::Line(_) => alloc::vec![Item::Line],
+            command::Mode::Why(name) => {
+                let mut ids: Vec<WinId> = self
+                    .model
+                    .tasks
+                    .iter()
+                    .flat_map(|t| t.windows.iter().map(|w| w.id))
+                    .filter(|&id| {
+                        lens::target(&self.model, id)
+                            .is_some_and(|t| command::matches(&alloc::format!("{t}"), name))
+                    })
+                    .collect();
+                ids.sort_unstable();
+                ids.into_iter().map(Item::Why).collect()
+            }
+            command::Mode::Services => (0..self.services.len()).map(Item::Service).collect(),
+            command::Mode::Search(q) => {
+                let names: Vec<&str> = self.model.tasks.iter().map(|t| t.name.as_str()).collect();
+                command::results(q, &self.apps, &names)
+            }
+        }
     }
 
     /// The switcher's windows, filtered by what was typed.
@@ -791,7 +885,13 @@ impl<'a> Shell<'a> {
         };
         let scale = self.output.scale;
         let (t, fonts, raster) = (&self.tokens, &self.fonts, &mut self.raster);
-        let (query, selected, task) = (&self.query, self.selected, self.model.task().hue);
+        // An answer has no selection.
+        let selected = if self.answer.is_some() && self.panel == Panel::Command {
+            usize::MAX
+        } else {
+            self.selected
+        };
+        let (query, task) = (&self.query, self.model.task().hue);
         let r = self.panel_rect;
         p.draw(self.panel_surface, &[Rect::new(0, 0, r.w, r.h)], &mut |c| {
             draw_panel(
@@ -944,6 +1044,114 @@ impl<'a> Shell<'a> {
         }
     }
 
+    /// Whose log the drawer shows, while it is open.
+    pub fn drawer(&self) -> Option<&LogOf> {
+        self.drawer.as_ref()
+    }
+
+    /// Where the drawer sits when open (output pixels): the bottom third,
+    /// right of the rail.
+    fn drawer_rect(&self) -> Rect {
+        let o = self.output;
+        let rail = Layout::new(&self.tokens, &o).rail.w;
+        let gap = Scale(o.scale).px(self.tokens.layout.window_gap);
+        let h = o.height as i32 / 3;
+        Rect::new(
+            rail + gap,
+            o.height as i32 - h,
+            o.width as i32 - rail - 2 * gap,
+            h,
+        )
+    }
+
+    fn open_drawer(&mut self, p: &mut dyn Platform, host: &mut dyn Host, of: LogOf) {
+        let r = self.drawer_rect();
+        if self.drawer_surface.is_none() {
+            self.drawer_surface = p.create_surface(r.w as u32, r.h as u32, false).ok();
+        }
+        let Some(id) = self.drawer_surface else {
+            return;
+        };
+        self.drawer = Some(of);
+        self.drawer_text.clear();
+        self.refresh_drawer(p, host);
+        let hidden = self.output.height as i32;
+        let _ = p.place(
+            id,
+            Placement {
+                x: r.x,
+                y: hidden,
+                opacity: 255,
+                z: Z_DRAWER,
+            },
+        );
+        self.slide(p, id, r.x, r.y);
+    }
+
+    fn close_drawer(&mut self, p: &mut dyn Platform) {
+        if self.drawer.take().is_some()
+            && let Some(id) = self.drawer_surface
+        {
+            let r = self.drawer_rect();
+            self.slide(p, id, r.x, self.output.height as i32);
+        }
+    }
+
+    /// Moves the drawer by the clock (`motion.standard`).
+    fn slide(&mut self, p: &mut dyn Platform, id: SurfaceId, x: i32, y: i32) {
+        let m = &self.tokens.motion;
+        let (ms, curve) = (m.duration(m.standard), m.ease_move);
+        if ms <= 0.0 || p.move_to(id, x, y, ms as u32, curve).is_err() {
+            let _ = p.place(
+                id,
+                Placement {
+                    x,
+                    y,
+                    opacity: 255,
+                    z: Z_DRAWER,
+                },
+            );
+        }
+        self.busy_until = p.now_ns() + (ms * 1e6) as u64;
+        self.unsettled = true;
+    }
+
+    /// Reads the drawer's log again from the host and redraws if it
+    /// changed (the program calls this when the log grows).
+    pub fn refresh_drawer(&mut self, p: &mut dyn Platform, host: &mut dyn Host) {
+        let (Some(of), Some(id)) = (self.drawer.clone(), self.drawer_surface) else {
+            return;
+        };
+        let text = host.log_text(&of);
+        if text == self.drawer_text && !text.is_empty() {
+            return;
+        }
+        self.drawer_text = text;
+        let name = match &of {
+            LogOf::Window(w) => lens::target(&self.model, *w).map_or(String::new(), |t| {
+                let pid = self.facts.windows.get(w).map_or(0, |a| a.pid);
+                if pid == 0 {
+                    alloc::format!("{t}")
+                } else {
+                    alloc::format!("{t}  pid {pid}")
+                }
+            }),
+            LogOf::Service(s) => s.clone(),
+        };
+        let title = drawer::title(&of, &name);
+        let r = self.drawer_rect();
+        let scale = self.output.scale;
+        let (t, fonts, raster, text) = (
+            &self.tokens,
+            &self.fonts,
+            &mut self.raster,
+            &self.drawer_text,
+        );
+        let _ = p.draw(id, &[Rect::new(0, 0, r.w, r.h)], &mut |c| {
+            drawer::draw(c, t, scale, fonts, raster, &title, text)
+        });
+    }
+
     fn open_lens(&mut self, p: &mut dyn Platform, latched: bool) {
         let selected = if latched {
             self.model.focused().map(lens::Item::Window)
@@ -1068,6 +1276,18 @@ impl<'a> Shell<'a> {
             l.selected = Some(items[i].clone());
             l.said = None;
         } else if let Some(item) = l.selected.clone() {
+            let log = match (&item, c) {
+                (lens::Item::Window(w), '`') => Some(LogOf::Window(*w)),
+                (lens::Item::Ground(name), '`') if !lens::verbs(&item, &self.facts).is_empty() => {
+                    Some(LogOf::Service(name.clone()))
+                }
+                _ => None,
+            };
+            if let Some(of) = log {
+                self.close_lens(p);
+                self.open_drawer(p, host, of);
+                return;
+            }
             match lens::verb(&item, c, &self.model, &self.facts) {
                 Some(Ok(cmd)) => self.lens_run(p, host, &cmd),
                 Some(Err(ask)) => l.asking = Some((ask, String::new())),
@@ -1486,6 +1706,11 @@ impl<'a> Shell<'a> {
                 self.set_panel(p, Panel::Closed);
                 self.open_lens(p, true);
             }
+            usage::GRAVE => match (&self.drawer, self.model.focused()) {
+                (Some(_), _) => self.close_drawer(p),
+                (None, Some(win)) => self.open_drawer(p, host, LogOf::Window(win)),
+                (None, None) => {}
+            },
             _ => {}
         }
         if changed {
@@ -1510,14 +1735,21 @@ impl<'a> Shell<'a> {
             usage::BACKSPACE => {
                 self.query.pop();
                 self.selected = 0;
+                self.answer = None;
             }
             _ => match k.ch {
                 Some(ch) if !ch.is_control() => {
                     self.query.push(ch);
                     self.selected = 0;
+                    self.answer = None;
                 }
                 _ => return,
             },
+        }
+        if command::mode(&self.query) == command::Mode::Services && self.services.is_empty() {
+            self.services = host.services();
+        } else if command::mode(&self.query) != command::Mode::Services {
+            self.services.clear();
         }
         let _ = self.draw_panel(p);
         self.unsettled = true;
@@ -1530,6 +1762,44 @@ impl<'a> Shell<'a> {
         let Some(&item) = results.get(self.selected) else {
             return;
         };
+        // Commands typed or picked here answer in the panel, which stays.
+        let answered = match item {
+            Item::Line => {
+                Some(Command::parse(self.query.trim()).map_err(|e| alloc::format!("{e}")))
+            }
+            Item::Why(id) => {
+                lens::target(&self.model, id).map(|t| Ok(Command::Proc(vros_command::Verb::Why, t)))
+            }
+            Item::Service(i) => self.services.get(i).map(|svc| {
+                let verb = if svc.state == "off" {
+                    vros_command::SvcVerb::On
+                } else {
+                    vros_command::SvcVerb::Off
+                };
+                Ok(Command::Svc(verb, svc.name.clone()))
+            }),
+            Item::App(_) | Item::Task(_) => None,
+        };
+        if let Some(parsed) = answered {
+            let (text, ok) = match parsed {
+                Ok(cmd) => match self.execute(p, host, &cmd) {
+                    Ok(text) if text.is_empty() => (alloc::format!("{cmd}: done"), true),
+                    Ok(text) => (text, true),
+                    Err((_, why)) => (alloc::format!("{cmd}: {why}"), false),
+                },
+                Err(why) => (why, false),
+            };
+            // The services list shows the change itself; a refusal shows.
+            if matches!(item, Item::Service(_)) && ok {
+                self.services = host.services();
+                self.answer = None;
+            } else {
+                self.answer = Some(text.lines().map(String::from).collect());
+            }
+            let _ = self.draw_panel(p);
+            self.unsettled = true;
+            return;
+        }
         self.set_panel(p, Panel::Closed);
         let cmd = match item {
             Item::App(i) => Command::Run {
@@ -1537,7 +1807,7 @@ impl<'a> Shell<'a> {
                 task: Some(self.model.current as u32 + 1),
             },
             Item::Task(n) if n != self.model.current => Command::TaskSwitch(n as u32 + 1),
-            Item::Task(_) => return,
+            _ => return,
         };
         let _ = self.execute(p, host, &cmd);
     }

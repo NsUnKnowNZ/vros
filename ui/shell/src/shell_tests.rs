@@ -439,3 +439,53 @@ fn the_lens_peeks_latches_and_runs_verbs_as_commands() {
     assert!(s.lens().is_none());
     assert!(h.keys.is_empty());
 }
+
+#[test]
+fn command_runs_vros_lines_why_and_services_and_the_drawer_slides() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    type_text(&mut s, &mut p, &mut h, "term");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    // A vros line typed into Command runs; its answer stays in the panel.
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    for c in "vros ps".chars() {
+        let u = if c == ' ' {
+            usage::SPACE
+        } else {
+            usage::A + (c as u8 - b'a') as u16
+        };
+        tap(&mut s, &mut p, &mut h, u, 0, Some(c));
+    }
+    assert_eq!(s.results(), [Item::Line]);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(h.system, ["vros ps"]);
+    assert!(s.command_open());
+    // why <name>: the matching apps; Enter asks for the provenance.
+    for _ in 0..7 {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    for c in "why te".chars() {
+        let u = if c == ' ' {
+            usage::SPACE
+        } else {
+            usage::A + (c as u8 - b'a') as u16
+        };
+        tap(&mut s, &mut p, &mut h, u, 0, Some(c));
+    }
+    assert_eq!(s.results(), [Item::Why(WinId(1))]);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(h.system[1], "vros proc why task1/term");
+    tap(&mut s, &mut p, &mut h, usage::ESCAPE, 0, None);
+    // Super+` slides the drawer up over the bottom third; again closes.
+    let moves = p.moves.len();
+    tap(&mut s, &mut p, &mut h, usage::GRAVE, modifier::SUPER, None);
+    assert_eq!(s.drawer(), Some(&LogOf::Window(WinId(1))));
+    assert_eq!(p.moves.len(), moves + 1);
+    assert_eq!(p.moves[moves].2, 800 - 800 / 3);
+    tap(&mut s, &mut p, &mut h, usage::GRAVE, modifier::SUPER, None);
+    assert!(s.drawer().is_none());
+    assert_eq!(p.moves[moves + 1].2, 800);
+    assert!(h.keys.is_empty());
+}

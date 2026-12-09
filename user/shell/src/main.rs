@@ -58,7 +58,7 @@ use vros_rt::{
 };
 use vros_shell::lens::{Annotation, Facts, Ground, Usage};
 use vros_shell::model::{Model, WinId};
-use vros_shell::{Answer, App, Arrange, Command, Fail, Fonts, Host, Shell, Target};
+use vros_shell::{Answer, App, Arrange, Command, Fail, Fonts, Host, LogOf, Service, Shell, Target};
 use vros_ui::Rect;
 use vros_ui::platform::{Event, Key, Placement, Platform};
 use vros_ui::text::Font;
@@ -610,7 +610,7 @@ impl Apps {
     }
 
     /// `vros svc list`: the supervisor's services as a table.
-    fn services(&self) -> Answer {
+    fn service_table(&self) -> Answer {
         let list = self.ask_supervisor(superproto::SERVICES, "")?;
         let mut out = String::from("SERVICE      STATE      PID  RESTARTS  DEPENDS");
         for line in list.lines() {
@@ -910,7 +910,7 @@ impl Host for Apps {
                 })
             }
             Command::Ps => self.ps(model),
-            Command::SvcList => self.services(),
+            Command::SvcList => self.service_table(),
             Command::Svc(verb, name) => {
                 let request = match verb {
                     SvcVerb::On => superproto::ON,
@@ -921,6 +921,43 @@ impl Host for Apps {
             }
             _ => Err((Fail::Unsupported, format!("{cmd}: not here"))),
         }
+    }
+
+    fn log_text(&mut self, of: &LogOf) -> String {
+        match of {
+            LogOf::Window(win) => {
+                self.read_log(*win);
+                let Some(w) = self.windows.get(win) else {
+                    return String::from("(the app has ended)");
+                };
+                let (a, b) = w.ring.as_slices();
+                let mut all = Vec::from(a);
+                all.extend_from_slice(b);
+                String::from_utf8_lossy(&all).into_owned()
+            }
+            LogOf::Service(name) => self
+                .ask_supervisor(superproto::LOG, name)
+                .unwrap_or_else(|(_, why)| why),
+        }
+    }
+
+    fn services(&mut self) -> Vec<Service> {
+        let Ok(list) = self.ask_supervisor(superproto::SERVICES, "") else {
+            return Vec::new();
+        };
+        list.lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split(' ').collect();
+                let [name, state, pid, restarts, depends] = f[..] else {
+                    return None;
+                };
+                Some(Service {
+                    name: name.into(),
+                    state: state.into(),
+                    detail: format!("pid {pid}  restarts {restarts}  needs {depends}"),
+                })
+            })
+            .collect()
     }
 
     fn ran(&mut self, line: &str, failed: Option<&str>) {
@@ -1059,7 +1096,7 @@ fn run() -> Result<(), &'static str> {
     loop {
         let now = clock_ns();
         let mut deadline = shell.deadline(now);
-        if !apps.windows.is_empty() {
+        if !apps.windows.is_empty() || shell.drawer().is_some() {
             deadline = Some(deadline.map_or(next_stats, |d| d.min(next_stats)));
         }
         if shell.lens_open() {
@@ -1087,7 +1124,13 @@ fn run() -> Result<(), &'static str> {
                 }
                 apps.surfaces_changed(&p);
             }
-            Some(Event::Wake(k)) if k >= KEY_LOG => apps.read_log(WinId((k - KEY_LOG) as u32)),
+            Some(Event::Wake(k)) if k >= KEY_LOG => {
+                let win = WinId((k - KEY_LOG) as u32);
+                apps.read_log(win);
+                if shell.drawer() == Some(&LogOf::Window(win)) {
+                    shell.refresh_drawer(&mut p, &mut apps);
+                }
+            }
             Some(Event::Wake(k)) if (KEY_CONTROL..KEY_APP).contains(&k) => {
                 serve_control(&mut p, &mut shell, &mut apps, (k - KEY_CONTROL) as usize);
             }
@@ -1126,6 +1169,9 @@ fn run() -> Result<(), &'static str> {
             let interval = now - next_stats + STATS_NS;
             for (win, text) in apps.stats(interval) {
                 shell.set_stats(&mut p, win, text);
+            }
+            if matches!(shell.drawer(), Some(LogOf::Service(_))) {
+                shell.refresh_drawer(&mut p, &mut apps);
             }
             next_stats = now + STATS_NS;
         }
