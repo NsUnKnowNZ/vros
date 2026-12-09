@@ -183,7 +183,15 @@ fn m6_manifest_parses() {
 fn default_manifest_parses() {
     let m = Manifest::parse(include_str!("../../../system/manifest.toml")).unwrap();
     let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["fs", "devmgr", "input", "net", "audio", "shell"]);
+    assert_eq!(names, ["fs", "devmgr", "input", "net", "audio", "store", "shell"]);
+    // Only the store may make installed programs runnable (M14, D1).
+    let granted: Vec<&str> = m
+        .service
+        .iter()
+        .filter(|s| s.capabilities.iter().any(|c| c == "exec-grant"))
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(granted, ["store"]);
     let drivers: Vec<&str> = m.driver.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(
         drivers,

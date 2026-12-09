@@ -1,0 +1,19 @@
+[package]
+name = "store"
+description = "The store service (docs/plans/M14.md step 4): installs packages into /volume/store, keeps generations, and hands out runnable copies of installed programs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "store"
+test = false
+bench = false
+
+[dependencies]
+vros-pkg = { path = "../../shared/pkg" }
+vros-archive = { path = "../../shared/archive" }
+
+[lints]
+workspace = true

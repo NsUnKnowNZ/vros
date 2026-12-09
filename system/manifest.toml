@@ -54,6 +54,18 @@ restart = "always"
 memory_mib = 32
 reserve = { budget_us = 2000, period_us = 10000 }
 
+# Software installation (M14, docs/plans/M14.md): the store, generations,
+# and runnable copies of installed programs. The only holder of
+# exec-grant; asleep unless the shell asks.
+[[service]]
+name = "store"
+image = "bin/store"
+reason = "installs packages: the store, generations, runnable copies of installed programs"
+capabilities = ["exec-grant", "accept", "namespace:fs", "network"]
+depends = ["net"]
+restart = "always"
+memory_mib = 64
+
 # The window manager (the display lets the client named "shell" be one).
 # Apps it starts run in one account per task below its own, so its limits
 # cover them.
@@ -62,8 +74,8 @@ name = "shell"
 image = "bin/shell"
 reason = "tasks, windows, the rail, the Command surface and the switcher"
 args = ["--command-open"]
-capabilities = ["boot-archive", "connect:devmgr", "connect:input", "spawn", "inspect", "supervisor", "namespace:fs", "network", "connect:audio"]
-depends = ["devmgr", "input"]
+capabilities = ["boot-archive", "connect:devmgr", "connect:input", "spawn", "inspect", "supervisor", "namespace:fs", "network", "connect:audio", "connect:store"]
+depends = ["devmgr", "input", "store"]
 restart = "always"
 memory_mib = 256
 processes = 32

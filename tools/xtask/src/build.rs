@@ -320,6 +320,14 @@ memory_mib = 16
 "#,
         );
     }
+    if kind == Kind::M14NeverGood {
+        manifest = String::from_utf8_lossy(&manifest)
+            .replace(
+                "args = [\"--command-open\"]",
+                "args = [\"--command-open\", \"--never-good\"]",
+            )
+            .into_bytes();
+    }
     if let Kind::M5Shell(scale_milli) = kind {
         let scale = format!("\"{}.{:03}\"", scale_milli / 1000, scale_milli % 1000);
         manifest = String::from_utf8_lossy(&manifest)
@@ -580,7 +588,21 @@ memory_mib = 16
             read(&std_program("m8check", target_dir)?)?,
         ));
     }
-    if matches!(kind, Kind::Normal | Kind::Metrics | Kind::M13 | Kind::Soak) {
+    if matches!(
+        kind,
+        Kind::Normal | Kind::Metrics | Kind::M13 | Kind::Soak | Kind::M14 | Kind::M14NeverGood
+    ) {
+        owned.push((
+            "bin/store".into(),
+            vros_archive::EXECUTABLE,
+            read(&std_program("store", target_dir)?)?,
+        ));
+        owned.push(("etc/store-keys".into(), 0, store_keys(kind)?));
+    }
+    if matches!(
+        kind,
+        Kind::Normal | Kind::Metrics | Kind::M13 | Kind::Soak | Kind::M14 | Kind::M14NeverGood
+    ) {
         owned.extend(themes()?);
         owned.push((
             "bin/theme".into(),
@@ -594,6 +616,26 @@ memory_mib = 16
         .map(|(p, f, b)| (p.as_str(), *f, b.as_slice()))
         .collect();
     vros_archive::build(&files)
+}
+
+/// `etc/store-keys`: the repository keys the store trusts
+/// (`system/store-keys`); the M14 test image adds the test repository's
+/// key (`tools/m14/test-repo.key`, public, so never in other images).
+fn store_keys(kind: Kind) -> Result<Vec<u8>> {
+    let path = root().join("system").join("store-keys");
+    let mut text =
+        std::fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if matches!(kind, Kind::M14 | Kind::M14NeverGood) {
+        let seed = crate::package::read_key(&root().join(crate::package::TEST_KEY))?;
+        text.extend_from_slice(
+            format!(
+                "{} M14 test repository (test image only)\n",
+                vros_pkg::hex(&vros_pkg::public_key(&seed))
+            )
+            .as_bytes(),
+        );
+    }
+    Ok(text)
 }
 
 /// Every theme under `system/themes/`, installed (`vros_theme::install`:
@@ -707,6 +749,13 @@ pub enum Kind {
     /// `build/vros-m13.img`: the default system (with its themes and
     /// `bin/theme`), for the M13 theme scenario.
     M13,
+    /// `build/vros-m14.img`: the default system whose store also trusts
+    /// the test repository's key, for the M14 exit test.
+    M14,
+    /// `build/vros-m14-nevergood.img`: as `M14`, but the shell never tells
+    /// the store its generation started well (`--never-good`): the
+    /// fall-back check.
+    M14NeverGood,
     /// `build/vros-soak.img`: the default system plus the `soak` service
     /// (`m10check soak`: a sound and every process's memory each minute),
     /// for `cargo xtask soak` (M13 step 7).
@@ -764,6 +813,8 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M12
         | Kind::M12Anim
         | Kind::M13
+        | Kind::M14
+        | Kind::M14NeverGood
         | Kind::Soak
         | Kind::Metrics => Some(system_archive(&target_dir, kind)?),
         _ => None,
@@ -834,6 +885,8 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M12 => "vros-m12.img".into(),
         Kind::M12Anim => "vros-m12-anim.img".into(),
         Kind::M13 => "vros-m13.img".into(),
+        Kind::M14 => "vros-m14.img".into(),
+        Kind::M14NeverGood => "vros-m14-nevergood.img".into(),
         Kind::Soak => "vros-soak.img".into(),
     };
     let path = out_dir.join(&name);

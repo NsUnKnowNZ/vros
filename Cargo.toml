@@ -39,6 +39,7 @@ members = [
     "shared/edid",
     "shared/qoi",
     "shared/pkg",
+    "user/store",
     "packages/hello",
     "packages/notes",
     "user/net",

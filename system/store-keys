@@ -1,0 +1,7 @@
+# Repository keys the store trusts (docs/plans/M14.md): one per line, 64 hex
+# digits (an Ed25519 public key), then a name. The build puts this file in
+# the boot archive as etc/store-keys. Packages from a repository signed
+# with none of these are refused; local packages can still be installed
+# with --unsigned (marked unsigned).
+#
+# No release key yet: Andre adds the project's key here.
