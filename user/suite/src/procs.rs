@@ -323,7 +323,17 @@ pub fn intents_are_one_shot(cx: &mut Ctx) -> Outcome {
         ro,
         Error::AccessDenied,
     )?;
-    for h in [i1, i2, ro, a] {
+    // intent_use takes one without spawning: once, then refused; and the
+    // one used by intent_use cannot start a process afterwards.
+    let i3 = ok_or(sys::intent_mint(startup::INTENT_MINT), "intent_mint failed")?;
+    let id = ok_or(sys::intent_use(i3), "intent_use of a fresh intent failed")?;
+    if id <= prov.intent {
+        return Err("intent ids do not increase");
+    }
+    cx.denied(sys::intent_use(i3), nr::INTENT_USE, i3, Error::AccessDenied)?;
+    cx.denied(started(i3), nr::PROCESS_SPAWN, i3, Error::AccessDenied)?;
+    cx.denied(sys::intent_use(i2), nr::INTENT_USE, i2, Error::AccessDenied)?;
+    for h in [i1, i2, i3, ro, a] {
         ok_or(sys::handle_close(h), "close failed")?;
     }
     Ok(())

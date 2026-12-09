@@ -345,7 +345,8 @@ The initial set, about 40 calls, grouped:
 - **IPC:** `channel_create`, `channel_send`, `channel_recv`, `channel_call`, `event_create`
 - **Time:** `clock_get`, `timer_create`, `timer_set(deadline, slack)`
 - **Accounts:** `account_create`, `account_set_limits`, `account_move`, `object_inspect(handle, topic, buf)`
-- **Attribution:** `intent_mint` (held only by the input service)
+- **Attribution:** `intent_mint` (held only by the input service), `intent_use` (uses up an intent without a spawn: the store's approvals, M14)
+- **Installed software:** `exec_grant` (a never-writable, executable copy of memory; held only by the `store` service, M14)
 - **Devices:** `interrupt_bind`, `interrupt_ack`, `mmio_map`, `ioport_grant`, `iommu_domain_create`, `dma_buffer_create`
 - **Misc:** `random_get` (kernel CSPRNG: RDSEED/RDRAND-seeded ChaCha20), `log_write`
 

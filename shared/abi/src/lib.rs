@@ -228,6 +228,11 @@ pub mod nr {
     /// service holds the grant. The kernel logs each grant with the bytes'
     /// BLAKE3 hash and the granting process.
     pub const EXEC_GRANT: usize = 107;
+    /// `(intent) -> id`: uses up an `Intent` (`READ`) without spawning:
+    /// its id, or `AccessDenied` if it was used before or has expired. How
+    /// a service checks that a request came from a real key press (the
+    /// `store` service's permission approvals, docs/plans/M14.md).
+    pub const INTENT_USE: usize = 108;
 }
 
 /// Handle rights (ARCHITECTURE.md §6.1).
@@ -379,6 +384,7 @@ pub mod dispproto;
 pub mod fsproto;
 pub mod inputproto;
 pub mod netproto;
+pub mod storeproto;
 pub mod superproto;
 #[cfg(test)]
 mod tests;

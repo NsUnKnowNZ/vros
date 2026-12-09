@@ -357,6 +357,13 @@ fn dispatch(call: Call) -> Result<usize, Error> {
             cx.intent_mint(a0, rights::MANAGE)?;
             cx.add(Object::Intent(crate::intent::Intent::mint()))
         }
+        nr::INTENT_USE => {
+            let intent = cx.intent(a0, rights::READ)?;
+            let id = intent
+                .take()
+                .map_err(|e| cx.deny(a0 as u32, rights::READ, None, e))?;
+            Ok(id as usize)
+        }
         nr::RESERVATION_CREATE => {
             cx.sched_control(a0, rights::MANAGE)?;
             let cpu = usize::try_from(a1).map_err(|_| Error::InvalidArgument)?;

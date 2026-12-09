@@ -1049,6 +1049,12 @@ pub fn intent_mint(mint: Handle) -> Result<Handle, Error> {
     call(nr::INTENT_MINT, [mint as usize, 0, 0, 0, 0]).map(|h| h as Handle)
 }
 
+/// Uses up `intent` (`READ`) without spawning: its id, or `AccessDenied`
+/// if it was used before or has expired.
+pub fn intent_use(intent: Handle) -> Result<u64, Error> {
+    call(nr::INTENT_USE, [intent as usize, 0, 0, 0, 0]).map(|id| id as u64)
+}
+
 /// A new memory object holding `len` bytes of `mo` from `offset`, which may
 /// be mapped executable and never written (needs `MANAGE` on the
 /// `ExecGrant`; only the `store` service holds one).
