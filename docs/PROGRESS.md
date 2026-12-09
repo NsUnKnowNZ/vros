@@ -278,6 +278,46 @@ Seen once locally under TCG and not again (also not on CI): the M4 run's
 first block request got no completion within 10 s; the M4 checks passed
 on the next run.
 
+### Milestone 6: input, tasks and the Command surface
+
+Exit criterion run by `cargo xtask test --m6` (two boots: `build/vros-m6.img`
+with `m6check`, then `build/vros-m6-shell.img` with the real shell driven by
+keys through QMP) on CI with KVM (run 48205537307, commit `44542e7`, Intel
+Xeon 6975P-C), 4 vCPUs, 1920×1080, branch `m6-input`:
+
+| Exit criterion (ROADMAP.md M6, docs/plans/M6.md step 9) | Result |
+|---|---|
+| `Super+Space`, type `term`, `Enter`: a terminal appears in the current task | PASS: the Command surface lists `term` under APP; `shell: started term as window 1 in task 1 (pid 11)` |
+| `ps` lists `term` | PASS: `11 term UserIntent 8 ms 128 KiB` |
+| `term`'s provenance shows `UserIntent` (`why` on its own pid, read from the serial log) | PASS: `cause UserIntent (intent 7), account 11` |
+| `Super+N` makes a task and `Super+Shift+2` moves the window there | PASS: after `Super+N`, `Super+1`, `Super+Shift+2`, `Super+2`: task 2 of 2 holds the window |
+| Golden screenshots match at each step | PASS: `tests/golden/m6-command.png`, `m6-term.png`, `m6-moved.png`, exact (the title strip's live CPU and memory blanked) |
+| Key-to-glyph latency ≤ 1 frame + 2 ms (18.7 ms) on KVM | PASS: medians per command line 9.8, 10.4 and 11.9 ms (`ps`, `why`, `clear`) |
+
+The first boot also checks, on the same run: Shift+A through QMP types `A`
+with Shift held and brings an intent (134 µs from the driver to the
+client); that intent makes a spawn `UserIntent`; a held key repeats 30
+times without intents; a tablet click brings an intent; one window
+manager (client `shell`) places and moves any surface and apps cannot
+place; `term` runs `echo`, `ps` and `why` from keys. Windows CI (TCG,
+QEMU 11.1.3) passes the same checks with key-to-glyph reported (medians
+29, 12 and 14 ms). Locally under TCG (QEMU 8.2): all pass, medians 10-35
+ms.
+
+Steps of `docs/plans/M6.md`: kernel intents (`IntentMint`, `Intent`, ABI
+7); the virtio tablet; the `input` service with the US keymap, modifiers,
+auto-repeat and an intent per press; window management in `display`;
+`term`; the shell as window manager (tasks as accounts, the 12-column
+grid, hairline frames with title strips and live statistics, focus marks,
+eased moves, the Command surface over `system/apps.toml`, the switcher,
+the pointer and click to focus). Departures in `docs/plans/M6.md`.
+
+Fixed on the way: the kernel could give one interrupt vector to two
+drivers binding at the same moment (a vector whose interrupt object was
+still being built counted as free), so one driver never saw its
+interrupts. This was the "QEMU dropped the keys" flake seen since M4
+(about one run in three locally before the fix, none in nine since).
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
@@ -373,7 +413,8 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   DMA" mode for machines without an IOMMU (bus mastering is refused
   there); a DMA buffer stays mapped in its domain until the domain goes
   (a closed block connection's 1 MiB data area is freed when its driver
-  ends); one request queue per block device; keyboards only (no mouse);
+  ends); one request queue per block device; keyboards and an absolute
+  pointer (the virtio tablet) only, no relative mouse;
   drivers match by vendor and device ID, not by class.
 - **`account_move`** moves a process's threads, handle and process counts;
   memory objects stay charged to the account that created them.
