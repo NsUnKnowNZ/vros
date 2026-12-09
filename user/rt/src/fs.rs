@@ -5,13 +5,27 @@ use crate::fsproto::{PATH_MAX, Stat, normalize, op, reply_status};
 use crate::sys::{self, Handle};
 use crate::{Error, env};
 
+/// A namespace set at run time ([`set_namespace`]); 0: none.
+static NAMESPACE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// The namespace channel; `AccessDenied` if the spawner gave none (a
 /// process given no directories has no filesystem).
 pub fn namespace() -> Result<Handle, Error> {
+    match NAMESPACE.load(core::sync::atomic::Ordering::Relaxed) {
+        0 => {}
+        h => return Ok(h),
+    }
     match env::handles().namespace {
         0 => Err(Error::AccessDenied),
         h => Ok(h),
     }
+}
+
+/// Uses `channel` as this process's namespace from now on (0: back to the
+/// one it was given), for a process that connects to `fs` itself (the
+/// supervisor, which starts it). Returns the one set before.
+pub fn set_namespace(channel: Handle) -> Handle {
+    NAMESPACE.swap(channel, core::sync::atomic::Ordering::Relaxed)
 }
 
 /// Sends request `op` for `path` with `buf` as request and reply buffer;
@@ -246,7 +260,9 @@ pub fn list<'b>(path: &[u8], start: u32, buf: &'b mut [u8]) -> Result<(&'b [u8],
     buf[1..5].copy_from_slice(&start.to_le_bytes());
     let len = normalize(path, &mut buf[5..5 + PATH_MAX]).ok_or(Error::InvalidArgument)?;
     let (body, _) = call(buf, 5 + len, &mut [])?;
-    let (next, entries) = body.split_first_chunk::<4>().ok_or(Error::InvalidArgument)?;
+    let (next, entries) = body
+        .split_first_chunk::<4>()
+        .ok_or(Error::InvalidArgument)?;
     Ok((entries, u32::from_le_bytes(*next)))
 }
 

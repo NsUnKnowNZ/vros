@@ -83,7 +83,8 @@ pub fn mkfs(path: &Path, mib: Option<u64>) -> Result<()> {
     seed.update(&now.to_le_bytes());
     let mut uuid = [0u8; 16];
     uuid.copy_from_slice(&seed.finalize()[..16]);
-    let fs = Fs::format(dev, uuid, 0).map_err(|e| format!("cannot format {}: {e:?}", path.display()))?;
+    let fs =
+        Fs::format(dev, uuid, 0).map_err(|e| format!("cannot format {}: {e:?}", path.display()))?;
     println!(
         "mkfs: {}: {} blocks of {BLOCK} bytes, {} free",
         path.display(),
@@ -127,4 +128,88 @@ pub fn interactive() -> Result<PathBuf> {
         mkfs(&path, Some(512))?;
     }
     Ok(path)
+}
+
+/// Bytes at `offset` (a multiple of 8) of the test file made from `seed`
+/// (the same generator as `m8check`).
+pub fn content(seed: u64, offset: u64, buf: &mut [u8]) {
+    for (i, chunk) in buf.chunks_mut(8).enumerate() {
+        let mut s = seed ^ (offset / 8 + i as u64).wrapping_mul(0x2545_f491_4f6c_dd1d);
+        s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = s;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        let v = (z ^ (z >> 31)).to_le_bytes();
+        chunk.copy_from_slice(&v[..chunk.len()]);
+    }
+}
+
+/// Makes a FAT32 image of `mib` MiB at `path` labelled `label`, holding
+/// `files` (paths with `/`; directories made as needed).
+pub fn fat_media(path: &Path, mib: u64, label: &[u8; 11], files: &[(&str, Vec<u8>)]) -> Result<()> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)
+        .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+    file.set_len(mib << 20)
+        .map_err(|e| format!("cannot size {}: {e}", path.display()))?;
+    let mut file = file;
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    fatfs::format_volume(
+        &mut file,
+        fatfs::FormatVolumeOptions::new()
+            .fat_type(fatfs::FatType::Fat32)
+            .volume_label(*label),
+    )
+    .map_err(err)?;
+    let fs = fatfs::FileSystem::new(&mut file, fatfs::FsOptions::new()).map_err(err)?;
+    for (name, data) in files {
+        let mut dir = fs.root_dir();
+        let parts: Vec<&str> = name.split('/').collect();
+        for d in &parts[..parts.len() - 1] {
+            dir = match dir.open_dir(d) {
+                Ok(x) => x,
+                Err(_) => dir.create_dir(d).map_err(err)?,
+            };
+        }
+        let mut f = dir.create_file(parts[parts.len() - 1]).map_err(err)?;
+        f.truncate().map_err(err)?;
+        f.write_all(data).map_err(err)?;
+    }
+    fs.unmount().map_err(err)?;
+    Ok(())
+}
+
+/// Every file of the FAT image at `path`: its path (with `/`) and bytes.
+pub fn fat_files(path: &Path) -> Result<std::collections::BTreeMap<String, Vec<u8>>> {
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = std::fs::File::open(path).map_err(err)?;
+    let fs = fatfs::FileSystem::new(file, fatfs::FsOptions::new()).map_err(err)?;
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![(String::new(), fs.root_dir())];
+    while let Some((prefix, dir)) = stack.pop() {
+        for e in dir.iter() {
+            let e = e.map_err(err)?;
+            let name = e.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let full = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            if e.is_dir() {
+                stack.push((full, e.to_dir()));
+            } else {
+                let mut data = Vec::new();
+                e.to_file().read_to_end(&mut data).map_err(err)?;
+                out.insert(full, data);
+            }
+        }
+    }
+    Ok(out)
 }

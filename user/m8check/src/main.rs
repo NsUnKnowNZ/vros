@@ -63,7 +63,10 @@ fn write_file(path: &Path, seed: u64, len: u64) -> std::io::Result<()> {
 /// a description of the first difference if not.
 fn verify_file(path: &Path, seed: u64, len: u64) -> Result<(), String> {
     let mut f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let size = f.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
+    let size = f
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .len();
     if size != len {
         return Err(format!("{}: {size} bytes, not {len}", path.display()));
     }
@@ -72,11 +75,16 @@ fn verify_file(path: &Path, seed: u64, len: u64) -> Result<(), String> {
     let mut at = 0u64;
     while at < len {
         let n = (len - at).min(buf.len() as u64) as usize;
-        f.read_exact(&mut buf[..n]).map_err(|e| format!("{}: {e} at {at}", path.display()))?;
+        f.read_exact(&mut buf[..n])
+            .map_err(|e| format!("{}: {e} at {at}", path.display()))?;
         content(seed, at, &mut want[..n]);
         if buf[..n] != want[..n] {
             let i = (0..n).find(|&i| buf[i] != want[i]).unwrap_or(0);
-            return Err(format!("{}: differs at byte {}", path.display(), at + i as u64));
+            return Err(format!(
+                "{}: differs at byte {}",
+                path.display(),
+                at + i as u64
+            ));
         }
         at += n as u64;
     }
@@ -92,7 +100,10 @@ fn check() -> Result<String, String> {
 }
 
 fn clean(report: &str) -> bool {
-    report.lines().next().is_some_and(|l| l.ends_with(" problems 0"))
+    report
+        .lines()
+        .next()
+        .is_some_and(|l| l.ends_with(" problems 0"))
 }
 
 /// Sizes: mostly small, some up to 1 MiB, a few up to 8 MiB.
@@ -217,7 +228,9 @@ fn stress(mib: u64, threads: usize) -> bool {
     for (t, model) in &models {
         let dir = PathBuf::from(format!("{ROOT}/stress/t{t}"));
         let mut names: Vec<String> = match fs::read_dir(&dir) {
-            Ok(rd) => rd.filter_map(|e| e.ok()?.file_name().into_string().ok()).collect(),
+            Ok(rd) => rd
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .collect(),
             Err(e) => {
                 println!("m8check: stress FAILED: {}: {e}", dir.display());
                 ok = false;
@@ -244,10 +257,16 @@ fn stress(mib: u64, threads: usize) -> bool {
             bytes += len;
         }
     }
-    println!("m8check: stress verified {files} files, {} MiB", bytes >> 20);
+    println!(
+        "m8check: stress verified {files} files, {} MiB",
+        bytes >> 20
+    );
     match check() {
         Ok(r) => {
-            println!("m8check: stress check: {}", r.trim_end().replace('\n', " | "));
+            println!(
+                "m8check: stress check: {}",
+                r.trim_end().replace('\n', " | ")
+            );
             ok &= clean(&r);
         }
         Err(e) => {
@@ -259,13 +278,66 @@ fn stress(mib: u64, threads: usize) -> bool {
     ok
 }
 
+/// FAT32 media the harness attached (`media/m8media`): the host's files
+/// read, ours written for the host to read.
+fn fat() -> bool {
+    let root = PathBuf::from("/media/m8media");
+    let mut problems = Vec::new();
+    match fs::read(root.join("hello.txt")) {
+        Ok(b) if b == b"hello from the host\n" => {}
+        other => problems.push(format!("hello.txt: {other:?}")),
+    }
+    if let Err(e) = verify_file(
+        &root.join("long name folder/data from the host.bin"),
+        77,
+        300_000,
+    ) {
+        problems.push(e);
+    }
+    let dir = root.join("from vros");
+    let step = fs::create_dir(&dir)
+        .and_then(|()| fs::write(dir.join("report.txt"), b"written by VROS\n"))
+        .and_then(|()| write_file(&dir.join("big.bin"), 78, 2_500_000))
+        .and_then(|()| fs::rename(root.join("hello.txt"), root.join("hello renamed.txt")))
+        .and_then(|()| File::open(&root)?.sync_all());
+    if let Err(e) = step {
+        problems.push(format!("writing: {e}"));
+    }
+    if let Err(e) = verify_file(&dir.join("big.bin"), 78, 2_500_000) {
+        problems.push(e);
+    }
+    let names: Vec<String> = fs::read_dir(&root)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    println!(
+        "m8check: fat {} (media/m8media holds {names:?}){}",
+        if problems.is_empty() {
+            "PASSED"
+        } else {
+            "FAILED"
+        },
+        if problems.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", problems.join("; "))
+        }
+    );
+    problems.is_empty()
+}
+
 /// The crash log: round -> (seed, len), from complete lines.
 fn read_log(path: &Path) -> BTreeMap<u64, (u64, u64)> {
     let text = fs::read(path).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
     let mut out = BTreeMap::new();
     for line in text.split_inclusive('\n').filter(|l| l.ends_with('\n')) {
-        let v: Vec<u64> = line.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        let v: Vec<u64> = line
+            .split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect();
         if let [i, seed, len] = v[..] {
             out.insert(i, (seed, len));
         }
@@ -274,12 +346,16 @@ fn read_log(path: &Path) -> BTreeMap<u64, (u64, u64)> {
 }
 
 fn crash() -> ! {
+    turn_sleeper_off();
     let dir = PathBuf::from(format!("{ROOT}/crash"));
     let log = dir.join("log");
     // What the last boot left.
     let report = check().unwrap_or_else(|e| e);
     let mut ok = clean(&report);
-    println!("m8check: crash check: {}", report.trim_end().replace('\n', " | "));
+    println!(
+        "m8check: crash check: {}",
+        report.trim_end().replace('\n', " | ")
+    );
     let _ = fs::create_dir_all(&dir);
     let rounds = read_log(&log);
     let last = rounds.keys().next_back().copied();
@@ -324,7 +400,10 @@ fn crash() -> ! {
     let mut i = last.map_or(0, |l| l + 1);
     println!("m8check: crash writing from round {i}");
     loop {
-        let (seed, len) = (splitmix(&mut rng), size(splitmix(&mut rng)) % (512 << 10) + 1);
+        let (seed, len) = (
+            splitmix(&mut rng),
+            size(splitmix(&mut rng)) % (512 << 10) + 1,
+        );
         let tmp = dir.join("tmp");
         let file = dir.join(format!("r{i}"));
         let step = write_file(&tmp, seed, len)
@@ -356,14 +435,55 @@ fn wait_volume() {
     }
 }
 
+/// A request to the supervisor; its answer.
+fn supervisor(request: &str) -> Result<String, String> {
+    use std::os::vros::rt::{env, fsproto, sys};
+    let ch = env::capability("supervisor").ok_or("no supervisor capability")?;
+    let mut buf = vec![0u8; 16384];
+    buf[..request.len()].copy_from_slice(request.as_bytes());
+    let got = sys::channel_call(ch, &mut buf, request.len(), &mut [], 0, 0)
+        .map_err(|e| format!("{e:?}"))?;
+    fsproto::reply_status(&buf[..got.bytes])
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .map_err(|e| format!("{request}: {e:?}"))
+}
+
+/// First boot of the crash test: turns `sleeper` off (the supervisor
+/// saves that on the volume).
+fn turn_sleeper_off() {
+    match supervisor("services") {
+        Ok(list) if list.lines().any(|l| l.starts_with("sleeper running")) => {
+            match supervisor("off sleeper") {
+                Ok(a) => println!("m8check: turned sleeper off ({a})"),
+                Err(e) => println!("m8check: FAILED: off sleeper: {e}"),
+            }
+        }
+        Ok(list) => println!(
+            "m8check: sleeper is {}",
+            list.lines()
+                .find(|l| l.starts_with("sleeper "))
+                .and_then(|l| l.split(' ').nth(1))
+                .unwrap_or("missing")
+        ),
+        Err(e) => println!("m8check: FAILED: services: {e}"),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("sleep") {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
     wait_volume();
     match args.first().map(String::as_str) {
         Some("stress") => {
             let mib = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(1024);
             let threads = args.get(2).and_then(|a| a.parse().ok()).unwrap_or(4);
-            std::process::exit(if stress(mib, threads) { 0 } else { 1 })
+            let stress = stress(mib, threads);
+            let fat = fs::metadata("/media/m8media").is_err() || fat();
+            std::process::exit(if stress && fat { 0 } else { 1 })
         }
         Some("crash") => crash(),
         _ => {

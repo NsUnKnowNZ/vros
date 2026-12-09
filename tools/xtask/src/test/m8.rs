@@ -5,18 +5,29 @@
 //!    `fs` mounts it, and `m8check stress` writes 1 GiB in parallel
 //!    (create, rewrite, rename, delete), compares every file with its
 //!    model and runs the volume check. The harness then checks the volume
-//!    file itself (`vros-vrfs` on the host, reading every block).
+//!    file itself (`vros-vrfs` on the host, reading every block). A FAT32
+//!    image the host made (with the `fatfs` crate) is attached too:
+//!    `m8check` reads the host's files and writes, renames and makes
+//!    directories, and the host reads the result back.
 //! 2. Crash: a blank disk, then boot after boot of `m8check crash`, each
 //!    killed at a random moment while it writes (QEMU's process is
 //!    killed: no warning to the guest, requests in flight never complete). Every boot checks the volume and every round its
 //!    log records as synced; the harness also checks that no round a boot
 //!    reported synced is missing at the next boot, and checks the volume
-//!    file between boots. 50 kills with hardware acceleration, fewer
+//!    file between boots. The first boot turns the service `sleeper` off;
+//!    every later boot must leave it off (the supervisor's state on the
+//!    volume). 50 kills with hardware acceleration, fewer
 //!    under TCG (`VROS_M8_KILLS` sets the number).
 
 use super::{Check, Session, accel_label, boot_with, print_report, session_report};
 use crate::{Result, build, qemu, root, volume};
 use std::time::Duration;
+
+/// The FAT media files (`m8check fat` knows them too).
+const MEDIA_HELLO: &[u8] = b"hello from the host\n";
+const MEDIA_LONG: usize = 300_000;
+const MEDIA_REPORT: &[u8] = b"written by VROS\n";
+const MEDIA_BIG: usize = 2_500_000;
 
 fn env_u64(name: &str, default: u64) -> u64 {
     std::env::var(name)
@@ -64,26 +75,50 @@ fn stress() -> Result<bool> {
     println!("M8 stress image: {}", image.summary());
     let disk = root().join("build").join("m8-stress.img");
     volume::blank(&disk, 2048)?;
-    qemu::set_volume(Some(disk.clone()));
+    // FAT media the host fills, and reads back after the run.
+    let media = root().join("build").join("m8-media.img");
+    let mut long = vec![0u8; MEDIA_LONG];
+    volume::content(77, 0, &mut long);
+    volume::fat_media(
+        &media,
+        64,
+        b"M8MEDIA    ",
+        &[
+            ("hello.txt", MEDIA_HELLO.to_vec()),
+            ("Long Name Folder/data from the host.bin", long),
+        ],
+    )?;
+    qemu::set_disks(vec![disk.clone(), media.clone()]);
     let extra = Duration::from_secs(env_u64("VROS_M8_STRESS_S", 1800));
     let session = boot_with(&image.path, 4, false, extra, &mut |_| Vec::new());
-    qemu::set_volume(None);
+    qemu::set_disks(Vec::new());
     let session = session?;
     let mut checks = Vec::new();
     checks.push(Check {
         name: "mkfs formats the blank disk at boot",
         ok: has(&session, "mkfs: blk-virtio@"),
-        detail: line(&session, "mkfs: ").unwrap_or("no mkfs line").to_string(),
+        detail: line(&session, "mkfs: ")
+            .unwrap_or("no mkfs line")
+            .to_string(),
     });
     checks.push(Check {
         name: "fs mounts the volume",
         ok: has(&session, "fs: volume on blk-virtio@"),
-        detail: line(&session, "fs: volume on").unwrap_or("no mount line").to_string(),
+        detail: line(&session, "fs: volume on")
+            .unwrap_or("no mount line")
+            .to_string(),
     });
     checks.push(Check {
         name: "1 GiB of parallel create/write/rename/delete",
         ok: line(&session, "m8check: stress wrote ")
-            .and_then(|l| l.split("stress wrote ").nth(1)?.split(' ').next()?.parse::<u64>().ok())
+            .and_then(|l| {
+                l.split("stress wrote ")
+                    .nth(1)?
+                    .split(' ')
+                    .next()?
+                    .parse::<u64>()
+                    .ok()
+            })
             .is_some_and(|mib| mib >= 1024),
         detail: line(&session, "m8check: stress wrote")
             .unwrap_or("no stress line")
@@ -110,6 +145,37 @@ fn stress() -> Result<bool> {
             .failure
             .clone()
             .unwrap_or_else(|| format!("{:.0} s", session.elapsed)),
+    });
+    checks.push(Check {
+        name: "FAT32 media: VROS reads the host's files and writes its own",
+        ok: has(&session, "m8check: fat PASSED"),
+        detail: line(&session, "m8check: fat ")
+            .unwrap_or("no fat line")
+            .to_string(),
+    });
+    let mut big = vec![0u8; MEDIA_BIG];
+    volume::content(78, 0, &mut big);
+    let found = volume::fat_files(&media);
+    let media_ok = found.as_ref().is_ok_and(|f| {
+        f.get("hello renamed.txt").map(Vec::as_slice) == Some(MEDIA_HELLO)
+            && !f.contains_key("hello.txt")
+            && f.get("from vros/report.txt").map(Vec::as_slice) == Some(MEDIA_REPORT)
+            && f.get("from vros/big.bin") == Some(&big)
+            && f.get("Long Name Folder/data from the host.bin")
+                .map(Vec::len)
+                == Some(MEDIA_LONG)
+    });
+    checks.push(Check {
+        name: "the host reads what VROS wrote on the FAT media",
+        ok: media_ok,
+        detail: match &found {
+            Ok(f) => f
+                .iter()
+                .map(|(k, v)| format!("{k} ({} bytes)", v.len()))
+                .collect::<Vec<_>>()
+                .join(", "),
+            Err(e) => e.clone(),
+        },
     });
     let (text, clean) = volume::fsck(&disk).unwrap_or_else(|e| (e, false));
     checks.push(Check {
@@ -152,10 +218,7 @@ fn verified_last(session: &Session) -> Option<Option<u64>> {
 fn crash() -> Result<bool> {
     let image = build::image(build::Kind::M8Crash, None)?;
     println!("M8 crash image: {}", image.summary());
-    let kills = env_u64(
-        "VROS_M8_KILLS",
-        if qemu::accelerated() { 50 } else { 10 },
-    );
+    let kills = env_u64("VROS_M8_KILLS", if qemu::accelerated() { 50 } else { 10 });
     let seed = env_u64(
         "VROS_M8_SEED",
         std::time::SystemTime::now()
@@ -165,7 +228,7 @@ fn crash() -> Result<bool> {
     let mut rng = seed;
     let disk = root().join("build").join("m8-crash.img");
     volume::blank(&disk, 512)?;
-    qemu::set_volume(Some(disk.clone()));
+    qemu::set_disks(vec![disk.clone()]);
     let mut checks: Vec<Check> = Vec::new();
     let mut log = format!(
         "VROS M8 crash test: {kills} kills ({}), seed {seed}\nimage sha256 {}\n",
@@ -224,8 +287,23 @@ fn crash() -> Result<bool> {
                 }
             }
         }
+        // The service turned off on the first boot stays off.
+        if boot == 0 && !has(&session, "m8check: turned sleeper off") {
+            trouble.push("sleeper was not turned off".into());
+        }
+        if boot > 0
+            && (!has(
+                &session,
+                "supervisor: sleeper is off (saved state); not started",
+            ) || has(&session, "supervisor: started sleeper"))
+        {
+            trouble.push("sleeper did not stay off".into());
+        }
         if session.failure.is_some() {
-            trouble.push(format!("run: {}", session.failure.clone().unwrap_or_default()));
+            trouble.push(format!(
+                "run: {}",
+                session.failure.clone().unwrap_or_default()
+            ));
         }
         let (fsck, clean) = volume::fsck(&disk).unwrap_or_else(|e| (e, false));
         if !clean {
@@ -253,11 +331,15 @@ fn crash() -> Result<bool> {
         previous = synced.or(verified.flatten()).or(previous);
         println!(
             "m8 crash: boot {boot}/{kills} done{}",
-            if problems.is_empty() { "" } else { " (problems)" }
+            if problems.is_empty() {
+                ""
+            } else {
+                " (problems)"
+            }
         );
         last_session = Some(session);
     }
-    qemu::set_volume(None);
+    qemu::set_disks(Vec::new());
     checks.push(Check {
         name: "random kills during writes",
         ok: problems.is_empty(),

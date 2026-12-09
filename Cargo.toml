@@ -13,6 +13,7 @@ members = [
     "shared/archive",
     "shared/command",
     "shared/vrfs",
+    "shared/fat",
     "user/rt",
     "user/init",
     "user/suite",

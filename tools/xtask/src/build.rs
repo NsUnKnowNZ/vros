@@ -313,7 +313,13 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     if let Some(role) = role {
         manifest = String::from_utf8_lossy(&manifest)
             .replace("ROLE", role)
-            .replace("\"MIB\"", &format!("\"{}\"", std::env::var("VROS_M8_STRESS_MIB").unwrap_or_else(|_| "1024".into())))
+            .replace(
+                "\"MIB\"",
+                &format!(
+                    "\"{}\"",
+                    std::env::var("VROS_M8_STRESS_MIB").unwrap_or_else(|_| "1024".into())
+                ),
+            )
             .into_bytes();
     }
     let mut owned: Vec<(String, u16, Vec<u8>)> = vec![

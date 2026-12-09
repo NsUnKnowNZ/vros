@@ -125,17 +125,18 @@ pub fn accelerated() -> bool {
     accelerators().first().is_some_and(|a| a != "tcg")
 }
 
-static VOLUME: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+static DISKS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
-/// Sets the writable volume disk the next machines get (`None`: none).
-pub fn set_volume(path: Option<PathBuf>) {
-    if let Ok(mut v) = VOLUME.lock() {
-        *v = path;
+/// Sets the writable disks the next machines get (the first is where
+/// `fs` looks for the root volume first).
+pub fn set_disks(paths: Vec<PathBuf>) {
+    if let Ok(mut d) = DISKS.lock() {
+        *d = paths;
     }
 }
 
-fn volume() -> Option<PathBuf> {
-    VOLUME.lock().ok().and_then(|v| v.clone())
+fn disks() -> Vec<PathBuf> {
+    DISKS.lock().map(|d| d.clone()).unwrap_or_default()
 }
 
 /// How QEMU should present the machine.
@@ -224,19 +225,20 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         "-device",
         "virtio-tablet-pci,bus=rp3,disable-legacy=on,iommu_platform=on",
     ]);
-    // M8: a writable disk for the root volume (docs/plans/M8.md), when
-    // one is set, behind a fifth root port.
-    if let Some(volume) = volume() {
+    // M8: writable disks (the root volume, FAT media), when set, behind
+    // root ports of their own (buses 4, 5, ...).
+    for (i, disk) in disks().iter().enumerate() {
+        let port = 4 + i;
         cmd.arg("-drive").arg(format!(
-            "if=none,id=volume,format=raw,file={}",
-            volume.display()
+            "if=none,id=disk{port},format=raw,file={}",
+            disk.display()
         ));
-        cmd.args([
-            "-device",
-            "pcie-root-port,id=rp4,chassis=4,slot=4",
-            "-device",
-            "virtio-blk-pci,drive=volume,bus=rp4,disable-legacy=on,iommu_platform=on",
-        ]);
+        cmd.arg("-device").arg(format!(
+            "pcie-root-port,id=rp{port},chassis={port},slot={port}"
+        ));
+        cmd.arg("-device").arg(format!(
+            "virtio-blk-pci,drive=disk{port},bus=rp{port},disable-legacy=on,iommu_platform=on"
+        ));
     }
     match mode {
         Mode::Interactive => {

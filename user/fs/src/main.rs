@@ -11,7 +11,8 @@
 //!
 //! With `--volume` (and a `devmgr` capability), a thread looks for a
 //! writable block device holding a VRFS volume and mounts it; it then
-//! appears as the directory `volume`. Volume files are used through
+//! appears as the directory `volume`. FAT32 volumes found on block devices
+//! appear under `media` (`media/<label>`). Volume files are used through
 //! sessions (`OPEN_FILE`, `READ`, `WRITE`, ...). All requests are served
 //! by one thread, in order, so each one sees every earlier one.
 #![forbid(unsafe_code)]
@@ -29,7 +30,7 @@ use std::os::vros::rt::fsproto::{
 use std::os::vros::rt::sys::{self, Handle};
 use std::os::vros::rt::{Error, MESSAGE_BYTES_MAX, WaitResult, clock_ns, perm, rights, signal};
 use std::sync::{Arc, Mutex};
-use volume::{Volume, error, walk};
+use volume::{Media, Volume, error, fat_error, walk};
 use vros_archive::{Archive, EXECUTABLE, Node};
 use vros_vrfs::{Id, Kind, ROOT};
 
@@ -43,6 +44,9 @@ const FILE_RIGHTS: u32 =
 /// Most open sessions per client.
 const SESSIONS_MAX: usize = 1024;
 
+/// The directory under which FAT media appear.
+const MEDIA: &[u8] = b"media";
+
 /// Largest volume file `OPEN` copies into a memory object.
 const OPEN_COPY_MAX: u64 = 256 << 20;
 
@@ -54,11 +58,20 @@ enum Root {
     Archive(Vec<u8>),
     /// A directory of the volume.
     Volume(Id),
+    /// A directory of FAT media: its name and the path in it.
+    Media(String, Vec<String>),
 }
 
-#[derive(Clone, Copy, Debug)]
+/// What a session reads and writes.
+#[derive(Clone, Debug)]
+enum Target {
+    Volume(Id),
+    Media(String, Vec<String>),
+}
+
+#[derive(Clone, Debug)]
 struct Session {
-    id: Id,
+    target: Target,
     write: bool,
 }
 
@@ -73,6 +86,10 @@ enum Place {
     Archive(Vec<u8>),
     /// Names to walk from a volume directory.
     Volume(Id, Vec<String>),
+    /// The `media` directory.
+    MediaList,
+    /// A path in FAT media.
+    Media(String, Vec<String>),
 }
 
 struct Server<'a> {
@@ -165,18 +182,34 @@ impl<'a> Server<'a> {
     }
 
     fn mounted(&self) -> bool {
-        self.volume.lock().is_ok_and(|v| v.is_some())
+        self.volume.lock().is_ok_and(|m| m.root.is_some())
+    }
+
+    fn has_media(&self) -> bool {
+        self.volume.lock().is_ok_and(|m| !m.media.is_empty())
     }
 
     /// Runs `f` on the mounted volume.
-    fn with_volume<T>(
-        &self,
-        f: impl FnOnce(&mut Volume) -> Result<T, Error>,
-    ) -> Result<T, Error> {
+    fn with_volume<T>(&self, f: impl FnOnce(&mut Volume) -> Result<T, Error>) -> Result<T, Error> {
         let mut guard = self.volume.lock().map_err(|_| Error::IoError)?;
-        let v = guard.as_mut().ok_or(Error::NotFound)?;
+        let v = guard.root.as_mut().ok_or(Error::NotFound)?;
         v.fs.set_time(clock_ns());
         f(v)
+    }
+
+    /// Runs `f` on media `name`.
+    fn with_media<T>(
+        &self,
+        name: &str,
+        f: impl FnOnce(&mut Media) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut guard = self.volume.lock().map_err(|_| Error::IoError)?;
+        let m = guard
+            .media
+            .iter_mut()
+            .find(|m| m.name == name)
+            .ok_or(Error::NotFound)?;
+        f(m)
     }
 
     /// Resolves `path` (any form) against `root`.
@@ -192,6 +225,11 @@ impl<'a> Server<'a> {
         };
         match root {
             Root::Volume(id) => Ok(Place::Volume(*id, names(&norm)?)),
+            Root::Media(name, prefix) => {
+                let mut all = prefix.clone();
+                all.extend(names(&norm)?);
+                Ok(Place::Media(name.clone(), all))
+            }
             Root::Archive(prefix) => {
                 let mut full = prefix.clone();
                 if !full.is_empty() && !norm.is_empty() {
@@ -199,9 +237,17 @@ impl<'a> Server<'a> {
                 }
                 full.extend_from_slice(&norm);
                 let mut parts = full.splitn(2, |&c| c == b'/');
-                if parts.next() == Some(VOLUME) && self.mounted() {
-                    let rest = parts.next().unwrap_or(&[]);
+                let first = parts.next();
+                let rest = parts.next().unwrap_or(&[]);
+                if first == Some(VOLUME) && self.mounted() {
                     Ok(Place::Volume(ROOT, names(rest)?))
+                } else if first == Some(MEDIA) && self.has_media() {
+                    let mut all = names(rest)?;
+                    if all.is_empty() {
+                        return Ok(Place::MediaList);
+                    }
+                    let media = all.remove(0);
+                    Ok(Place::Media(media, all))
                 } else {
                     Ok(Place::Archive(full))
                 }
@@ -280,18 +326,36 @@ impl<'a> Server<'a> {
                 let mut out: Vec<(u8, Vec<u8>)> = self
                     .archive
                     .list(&p)
-                    .map(|e| {
-                        (
-                            if e.dir { kind::DIR } else { kind::FILE },
-                            e.name.to_vec(),
-                        )
-                    })
+                    .map(|e| (if e.dir { kind::DIR } else { kind::FILE }, e.name.to_vec()))
                     .collect();
                 if p.is_empty() && self.mounted() {
                     out.push((kind::DIR, VOLUME.to_vec()));
                 }
+                if p.is_empty() && self.has_media() {
+                    out.push((kind::DIR, MEDIA.to_vec()));
+                }
                 Ok(out)
             }
+            Place::MediaList => {
+                let m = self.volume.lock().map_err(|_| Error::IoError)?;
+                Ok(m.media
+                    .iter()
+                    .map(|m| (kind::DIR, m.name.as_bytes().to_vec()))
+                    .collect())
+            }
+            Place::Media(name, path) => self.with_media(&name, |m| {
+                Ok(m.fat
+                    .readdir(&strs(&path))
+                    .map_err(fat_error)?
+                    .into_iter()
+                    .map(|e| {
+                        (
+                            if e.dir { kind::DIR } else { kind::FILE },
+                            e.name.into_bytes(),
+                        )
+                    })
+                    .collect())
+            }),
             Place::Volume(at, names) => self.with_volume(|v| {
                 let dir = walk(&mut v.fs, at, &strs(&names))?;
                 Ok(v.fs
@@ -299,7 +363,11 @@ impl<'a> Server<'a> {
                     .map_err(error)?
                     .into_iter()
                     .map(|e| {
-                        let k = if e.kind == Kind::Dir { kind::DIR } else { kind::FILE };
+                        let k = if e.kind == Kind::Dir {
+                            kind::DIR
+                        } else {
+                            kind::FILE
+                        };
                         (k, e.name.into_bytes())
                     })
                     .collect())
@@ -312,10 +380,249 @@ impl<'a> Server<'a> {
         let c = self.clients.get(&client).ok_or(Error::BadHandle)?;
         c.sessions
             .get(n as usize)
-            .copied()
+            .cloned()
             .flatten()
             .map(|s| (n, s))
             .ok_or(Error::BadHandle)
+    }
+
+    /// The volume id of a session (`InvalidArgument` for media, which
+    /// [`Self::media_request`] serves).
+    fn volume_session(&self, client: Handle, request: &[u8]) -> Result<(u32, Id, bool), Error> {
+        let (n, s) = self.session(client, request)?;
+        match s.target {
+            Target::Volume(id) => Ok((n, id, s.write)),
+            Target::Media(..) => Err(Error::InvalidArgument),
+        }
+    }
+
+    /// Adds a session for `client`; its number.
+    fn add_session(&mut self, client: Handle, s: Session) -> Result<u32, Error> {
+        let c = self.clients.get_mut(&client).ok_or(Error::BadHandle)?;
+        if c.sessions.iter().flatten().count() >= SESSIONS_MAX {
+            return Err(Error::LimitReached);
+        }
+        let n = match c.sessions.iter().position(Option::is_none) {
+            Some(n) => {
+                c.sessions[n] = Some(s);
+                n
+            }
+            None => {
+                c.sessions.push(Some(s));
+                c.sessions.len() - 1
+            }
+        };
+        Ok(n as u32)
+    }
+
+    /// Serves a request about FAT media (`media/...` paths and their
+    /// sessions); `None` if it is about something else.
+    fn media_request(
+        &mut self,
+        client: Handle,
+        root: &Root,
+        code: u8,
+        body: &[u8],
+        reply: &mut Vec<u8>,
+    ) -> Result<Option<Vec<Handle>>, Error> {
+        let media_stat = |st: vros_fat::Stat| Stat {
+            kind: if st.dir { kind::DIR } else { kind::FILE },
+            executable: false,
+            writable: !st.read_only,
+            size: st.size,
+        };
+        // Session requests.
+        if matches!(code, op::READ | op::WRITE | op::TRUNCATE | op::FILE_STAT) {
+            let (_, s) = self.session(client, body)?;
+            let Target::Media(name, path) = s.target else {
+                return Ok(None);
+            };
+            let path = strs(&path);
+            match code {
+                op::READ => {
+                    let offset = u64_at(body, 4)?;
+                    let len = (u32_at(body, 12)? as usize).min(DATA_MAX);
+                    let at = reply.len();
+                    reply.resize(at + len, 0);
+                    let n = self.with_media(&name, |m| {
+                        m.fat
+                            .read(&path, offset, &mut reply[at..])
+                            .map_err(fat_error)
+                    })?;
+                    reply.truncate(at + n);
+                }
+                op::WRITE | op::TRUNCATE => {
+                    if !s.write {
+                        return Err(Error::AccessDenied);
+                    }
+                    let offset = u64_at(body, 4)?;
+                    let data = &body[12..];
+                    if data.len() > DATA_MAX {
+                        return Err(Error::InvalidArgument);
+                    }
+                    self.with_media(&name, |m| {
+                        m.changed();
+                        if code == op::WRITE {
+                            m.fat.write(&path, offset, data)
+                        } else {
+                            m.fat.truncate(&path, offset)
+                        }
+                        .map_err(fat_error)
+                    })?;
+                    if code == op::WRITE {
+                        reply.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                    }
+                }
+                _ => {
+                    let st = self.with_media(&name, |m| m.fat.stat(&path).map_err(fat_error))?;
+                    put_stat(reply, media_stat(st));
+                }
+            }
+            return Ok(Some(Vec::new()));
+        }
+        // Path requests: only those naming media.
+        let path = match code {
+            op::STAT | op::OPEN | op::READ_DIR | op::MKDIR => body,
+            op::LIST => body.get(4..).ok_or(Error::InvalidArgument)?,
+            op::OPEN_FILE | op::REMOVE => body.get(1..).ok_or(Error::InvalidArgument)?,
+            op::RENAME => {
+                let len = body
+                    .first_chunk::<2>()
+                    .map(|b| u16::from_le_bytes(*b) as usize)
+                    .ok_or(Error::InvalidArgument)?;
+                body.get(2..2 + len).ok_or(Error::InvalidArgument)?
+            }
+            _ => return Ok(None),
+        };
+        let place = self.place(root, path)?;
+        let (name, names) = match place {
+            Place::Media(n, p) => (n, p),
+            Place::MediaList => match code {
+                op::STAT | op::OPEN => {
+                    put_stat(
+                        reply,
+                        Stat {
+                            kind: kind::DIR,
+                            executable: false,
+                            writable: false,
+                            size: 0,
+                        },
+                    );
+                    return Ok(Some(Vec::new()));
+                }
+                // Listing is served with the rest; nothing else applies.
+                op::READ_DIR | op::LIST => return Ok(None),
+                _ => return Err(Error::InvalidArgument),
+            },
+            _ => return Ok(None),
+        };
+        let p = strs(&names);
+        match code {
+            op::STAT | op::OPEN => {
+                let st = self.with_media(&name, |m| m.fat.stat(&p).map_err(fat_error))?;
+                put_stat(reply, media_stat(st));
+                if code == op::OPEN && !st.dir {
+                    if st.size > OPEN_COPY_MAX {
+                        return Err(Error::LimitReached);
+                    }
+                    let mo = sys::mo_create(st.size.max(1))?;
+                    let mut buf = vec![0u8; DATA_MAX];
+                    let mut at = 0u64;
+                    while at < st.size {
+                        let n = self.with_media(&name, |m| {
+                            m.fat.read(&p, at, &mut buf).map_err(fat_error)
+                        })?;
+                        if n == 0 {
+                            break;
+                        }
+                        sys::mo_write(mo, at, &buf[..n])?;
+                        at += n as u64;
+                    }
+                    let h = sys::handle_duplicate(mo, FILE_RIGHTS);
+                    let _ = sys::handle_close(mo);
+                    return Ok(Some(vec![h?]));
+                }
+                Ok(Some(Vec::new()))
+            }
+            op::READ_DIR | op::LIST => Ok(None),
+            op::OPEN_FILE => {
+                let flags = body[0];
+                let write = flags & open::WRITE != 0;
+                let create = flags & open::CREATE != 0;
+                let st = self.with_media(&name, |m| {
+                    let st = match m.fat.stat(&p) {
+                        Ok(_) if create && flags & open::EXCLUSIVE != 0 => {
+                            return Err(Error::AlreadyExists);
+                        }
+                        Ok(st) => st,
+                        Err(vros_fat::Error::NotFound) if create => {
+                            if !write {
+                                return Err(Error::InvalidArgument);
+                            }
+                            m.changed();
+                            m.fat.create(&p, false).map_err(fat_error)?;
+                            m.fat.stat(&p).map_err(fat_error)?
+                        }
+                        Err(e) => return Err(fat_error(e)),
+                    };
+                    if st.dir && write {
+                        return Err(Error::IsADirectory);
+                    }
+                    if !st.dir && write && flags & open::TRUNCATE != 0 && st.size != 0 {
+                        m.changed();
+                        m.fat.truncate(&p, 0).map_err(fat_error)?;
+                        return m.fat.stat(&p).map_err(fat_error);
+                    }
+                    Ok(st)
+                })?;
+                put_stat(reply, media_stat(st));
+                let n = self.add_session(
+                    client,
+                    Session {
+                        target: Target::Media(name, names),
+                        write,
+                    },
+                )?;
+                reply.extend_from_slice(&n.to_le_bytes());
+                Ok(Some(Vec::new()))
+            }
+            op::MKDIR => {
+                self.with_media(&name, |m| {
+                    m.changed();
+                    m.fat.create(&p, true).map_err(fat_error)
+                })?;
+                Ok(Some(Vec::new()))
+            }
+            op::REMOVE => {
+                let want_dir = body[0] != 0;
+                self.with_media(&name, |m| {
+                    match (m.fat.stat(&p).map_err(fat_error)?.dir, want_dir) {
+                        (true, false) => return Err(Error::IsADirectory),
+                        (false, true) => return Err(Error::NotADirectory),
+                        _ => {}
+                    }
+                    m.changed();
+                    m.fat.remove(&p).map_err(fat_error)
+                })?;
+                Ok(Some(Vec::new()))
+            }
+            op::RENAME => {
+                let len = path.len();
+                let to = &body[2 + len..];
+                match self.place(root, to)? {
+                    Place::Media(to_name, to_names) if to_name == name => {
+                        self.with_media(&name, |m| {
+                            m.changed();
+                            m.fat.rename(&p, &strs(&to_names)).map_err(fat_error)
+                        })?;
+                        Ok(Some(Vec::new()))
+                    }
+                    // Across volumes: not a rename.
+                    _ => Err(Error::InvalidArgument),
+                }
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Answers one request; returns the reply bytes and handles.
@@ -332,6 +639,9 @@ impl<'a> Server<'a> {
             .map(|c| c.root.clone())
             .ok_or(Error::BadHandle)?;
         status(reply, Ok(()));
+        if let Some(handles) = self.media_request(client, &root, code, body, reply)? {
+            return Ok(handles);
+        }
         match code {
             op::STAT | op::OPEN => match self.place(&root, body)? {
                 Place::Archive(p) => {
@@ -354,6 +664,7 @@ impl<'a> Server<'a> {
                         Ok(Vec::new())
                     }
                 }),
+                _ => Err(Error::InvalidArgument),
             },
             op::READ_DIR => {
                 let entries = self.list(&root, body)?;
@@ -406,6 +717,16 @@ impl<'a> Server<'a> {
                                 Kind::File => Err(Error::NotADirectory),
                             }
                         })?,
+                        Place::Media(name, path) => {
+                            if !self
+                                .with_media(&name, |m| m.fat.stat(&strs(&path)).map_err(fat_error))?
+                                .dir
+                            {
+                                return Err(Error::NotADirectory);
+                            }
+                            Root::Media(name, path)
+                        }
+                        Place::MediaList => return Err(Error::InvalidArgument),
                     }
                 };
                 let (mine, theirs) = sys::channel_create()?;
@@ -429,18 +750,14 @@ impl<'a> Server<'a> {
                         Ok(handles)
                     }
                     Place::Volume(at, names) => {
-                        let full = self
-                            .clients
-                            .get(&client)
-                            .is_some_and(|c| c.sessions.iter().flatten().count() >= SESSIONS_MAX);
-                        if full {
-                            return Err(Error::LimitReached);
-                        }
                         let id = self.with_volume(|v| {
                             let (parent, name) = split_last(&names)?;
                             let dir = walk(&mut v.fs, at, &strs(parent))?;
                             let id = match v.fs.lookup(dir, name) {
-                                Ok(_) if flags & open::CREATE != 0 && flags & open::EXCLUSIVE != 0 => {
+                                Ok(_)
+                                    if flags & open::CREATE != 0
+                                        && flags & open::EXCLUSIVE != 0 =>
+                                {
                                     return Err(Error::AlreadyExists);
                                 }
                                 Ok(id) => id,
@@ -467,36 +784,33 @@ impl<'a> Server<'a> {
                             put_stat(reply, volume_stat(&st));
                             Ok(id)
                         })?;
-                        let c = self.clients.get_mut(&client).ok_or(Error::BadHandle)?;
-                        let s = Some(Session { id, write });
-                        let n = match c.sessions.iter().position(Option::is_none) {
-                            Some(n) => {
-                                c.sessions[n] = s;
-                                n
-                            }
-                            None => {
-                                c.sessions.push(s);
-                                c.sessions.len() - 1
-                            }
-                        };
-                        reply.extend_from_slice(&(n as u32).to_le_bytes());
+                        let n = self.add_session(
+                            client,
+                            Session {
+                                target: Target::Volume(id),
+                                write,
+                            },
+                        )?;
+                        reply.extend_from_slice(&n.to_le_bytes());
                         Ok(Vec::new())
                     }
+                    _ => Err(Error::InvalidArgument),
                 }
             }
             op::READ => {
-                let (_, s) = self.session(client, body)?;
+                let (_, id, _) = self.volume_session(client, body)?;
                 let offset = u64_at(body, 4)?;
                 let len = (u32_at(body, 12)? as usize).min(DATA_MAX);
                 let at = reply.len();
                 reply.resize(at + len, 0);
-                let n = self.with_volume(|v| v.fs.read(s.id, offset, &mut reply[at..]).map_err(error))?;
+                let n =
+                    self.with_volume(|v| v.fs.read(id, offset, &mut reply[at..]).map_err(error))?;
                 reply.truncate(at + n);
                 Ok(Vec::new())
             }
             op::WRITE => {
-                let (_, s) = self.session(client, body)?;
-                if !s.write {
+                let (_, id, write) = self.volume_session(client, body)?;
+                if !write {
                     return Err(Error::AccessDenied);
                 }
                 let offset = u64_at(body, 4)?;
@@ -505,27 +819,27 @@ impl<'a> Server<'a> {
                     return Err(Error::InvalidArgument);
                 }
                 self.with_volume(|v| {
-                    v.fs.write(s.id, offset, data).map_err(error)?;
+                    v.fs.write(id, offset, data).map_err(error)?;
                     v.changed()
                 })?;
                 reply.extend_from_slice(&(data.len() as u32).to_le_bytes());
                 Ok(Vec::new())
             }
             op::TRUNCATE => {
-                let (_, s) = self.session(client, body)?;
-                if !s.write {
+                let (_, id, write) = self.volume_session(client, body)?;
+                if !write {
                     return Err(Error::AccessDenied);
                 }
                 let size = u64_at(body, 4)?;
                 self.with_volume(|v| {
-                    v.fs.truncate(s.id, size).map_err(error)?;
+                    v.fs.truncate(id, size).map_err(error)?;
                     v.changed()
                 })?;
                 Ok(Vec::new())
             }
             op::FILE_STAT => {
-                let (_, s) = self.session(client, body)?;
-                let st = self.with_volume(|v| v.fs.stat(s.id).map_err(error))?;
+                let (_, id, _) = self.volume_session(client, body)?;
+                let st = self.with_volume(|v| v.fs.stat(id).map_err(error))?;
                 put_stat(reply, volume_stat(&st));
                 Ok(Vec::new())
             }
@@ -533,7 +847,11 @@ impl<'a> Server<'a> {
                 if u32_at(body, 0)? != NO_SESSION {
                     self.session(client, body)?;
                 }
-                self.with_volume(Volume::commit)?;
+                let mut m = self.volume.lock().map_err(|_| Error::IoError)?;
+                if m.root.is_none() && m.media.is_empty() {
+                    return Err(Error::NotFound);
+                }
+                m.tick(true)?;
                 Ok(Vec::new())
             }
             op::CLOSE => {
@@ -558,6 +876,7 @@ impl<'a> Server<'a> {
                     v.changed()?;
                     Ok(Vec::new())
                 }),
+                _ => Err(Error::InvalidArgument),
             },
             op::REMOVE => {
                 let (&want_dir, path) = body.split_first().ok_or(Error::InvalidArgument)?;
@@ -579,6 +898,7 @@ impl<'a> Server<'a> {
                         v.changed()?;
                         Ok(Vec::new())
                     }),
+                    _ => Err(Error::InvalidArgument),
                 }
             }
             op::RENAME => {
@@ -687,26 +1007,22 @@ impl<'a> Server<'a> {
         let mut handles = [0; 1];
         if let Ok(got) = sys::channel_recv(control, &mut name, &mut handles, 1)
             && got.handles == 1
-            && self.add_client(handles[0], Root::Archive(Vec::new())).is_err()
+            && self
+                .add_client(handles[0], Root::Archive(Vec::new()))
+                .is_err()
         {
             let _ = sys::handle_close(handles[0]);
         }
     }
 
-    /// Commits the volume if its timed commit is due; the next deadline.
+    /// Commits the volume and flushes media whose time has come; the
+    /// next deadline (0: none).
     fn tick(&self) -> u64 {
-        let Ok(mut guard) = self.volume.lock() else {
+        let Ok(mut m) = self.volume.lock() else {
             return 0;
         };
-        let Some(v) = guard.as_mut() else {
-            return 0;
-        };
-        let due = v.deadline();
-        if due != 0 && clock_ns() >= due {
-            let _ = v.commit();
-            return 0;
-        }
-        due
+        // A failure is logged; the next change sets a new deadline.
+        m.tick(false).unwrap_or(0)
     }
 }
 
@@ -747,7 +1063,7 @@ fn main() {
         std::process::exit(1)
     }
     println!("fs: serving {} files from the boot archive", archive.len());
-    let shared: volume::Shared = Arc::new(Mutex::new(None));
+    let shared: volume::Shared = Arc::new(Mutex::new(volume::Mounts::default()));
     if want_volume {
         match std::os::vros::rt::env::capability("connect:devmgr") {
             Some(devmgr) => {

@@ -12,12 +12,14 @@
 #               control       a connection to the shell's command executor
 #                             (the vros CLI)
 #               spawn         an account below its own to start programs in
+#               home          its namespace: the home directory on the root
+#                             volume (volume/home; std::fs paths start there)
 
 [[app]]
 name = "term"
 description = "Terminal: ps, why and other commands"
 image = "bin/term"
-capabilities = ["display", "app", "boot-archive", "inspect", "control", "spawn"]
+capabilities = ["display", "app", "boot-archive", "inspect", "control", "spawn", "home"]
 
 [[app]]
 name = "monitor"

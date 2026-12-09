@@ -237,6 +237,7 @@ impl Apps {
         let (log, log_theirs) = sys::channel_create().map_err(|_| "no channel")?;
         let mut control = None;
         let mut programs = None;
+        let mut home = None;
         let mut caps: Vec<(&str, Handle)> = Vec::new();
         for c in &app.capabilities {
             let h = match c.as_str() {
@@ -258,6 +259,14 @@ impl Apps {
                 // so its limits cover them.
                 "spawn" => {
                     programs = sys::account_create(account, "programs").ok();
+                    continue;
+                }
+                // Its namespace: the home directory on the root volume.
+                "home" => {
+                    home = home_directory();
+                    if home.is_none() {
+                        println!("shell: {}: no home directory (no root volume)", app.name);
+                    }
                     continue;
                 }
                 _ => None,
@@ -285,7 +294,7 @@ impl Apps {
                 Stdio::Channel(log_theirs),
                 Stdio::Channel(log_theirs),
             ],
-            namespace: None,
+            namespace: home,
             spawn_account: programs,
             extra: &[],
             intent: self.intent,
@@ -298,6 +307,7 @@ impl Apps {
             Some(log_theirs),
             control,
             programs,
+            home,
         ]
         .into_iter()
         .flatten()
@@ -1220,4 +1230,16 @@ fn run() -> Result<(), &'static str> {
             );
         }
     }
+}
+
+/// A channel rooted at the home directory (`volume/home`, made if
+/// missing) through the shell's own namespace; `None` without a root
+/// volume.
+fn home_directory() -> Option<Handle> {
+    match vros_rt::fs::mkdir(b"volume/home") {
+        Ok(()) => println!("shell: made the home directory volume/home"),
+        Err(Error::AlreadyExists) => {}
+        Err(_) => return None,
+    }
+    vros_rt::fs::connect_at(b"volume/home").ok()
 }

@@ -37,7 +37,8 @@ name = "m8check"
 image = "bin/m8check"
 reason = "the M8 exit criterion: stress or crash ROLE"
 args = ["ROLE", "MIB"]
-capabilities = ["namespace:fs"]
+capabilities = ["namespace:fs", "supervisor"]
+depends = ["sleeper"]
 restart = "never"
 memory_mib = 64
 threads = 8
@@ -49,3 +50,13 @@ image = "bin/blk-virtio"
 pci = { vendor = 0x1af4, device = 0x1042 }
 provides = "block"
 memory_mib = 32
+
+# Turned off by `m8check crash` on the first boot: the supervisor saves
+# that on the root volume, and later boots must not start it.
+[[service]]
+name = "sleeper"
+image = "bin/m8check"
+reason = "does nothing; shows that a service turned off stays off"
+args = ["sleep"]
+restart = "always"
+memory_mib = 8

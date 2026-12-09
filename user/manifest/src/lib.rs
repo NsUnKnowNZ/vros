@@ -297,11 +297,11 @@ impl Manifest {
             }
             state[i] = 1;
             let s = &m.service[i];
-            let before = s.depends.iter().map(String::as_str).chain(
-                s.capabilities
-                    .iter()
-                    .filter_map(|c| connect_target(c)),
-            );
+            let before = s
+                .depends
+                .iter()
+                .map(String::as_str)
+                .chain(s.capabilities.iter().filter_map(|c| connect_target(c)));
             for name in before {
                 let j = index(name).ok_or_else(|| ManifestError::UnknownService(name.into()))?;
                 visit(m, j, state, order, index)?;

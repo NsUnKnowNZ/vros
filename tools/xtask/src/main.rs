@@ -116,7 +116,7 @@ fn main() -> ExitCode {
             build::image(kind, None).map(|img| println!("{}", img.summary()))
         }
         Some("run") => build::image(build::Kind::Normal, None).and_then(|img| {
-            qemu::set_volume(Some(volume::interactive()?));
+            qemu::set_disks(vec![volume::interactive()?]);
             qemu::run_interactive(&img.path)
         }),
         Some("mkfs") => match args.get(1) {
@@ -133,7 +133,11 @@ fn main() -> ExitCode {
         Some("fsck") => match args.get(1) {
             Some(path) => volume::fsck(Path::new(path)).and_then(|(text, clean)| {
                 println!("{text}");
-                if clean { Ok(()) } else { Err("the volume has problems".into()) }
+                if clean {
+                    Ok(())
+                } else {
+                    Err("the volume has problems".into())
+                }
             }),
             None => Err("usage: cargo xtask fsck <file>".into()),
         },

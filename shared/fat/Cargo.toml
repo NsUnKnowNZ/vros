@@ -1,0 +1,15 @@
+[package]
+name = "vros-fat"
+description = "FAT32 read and write (docs/plans/M8.md step 6) over any disk of 512-byte sectors: long names, path-based calls."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+fatfs = { version = "0.3.6", default-features = false, features = ["std", "alloc"] }
+
+[lints]
+workspace = true

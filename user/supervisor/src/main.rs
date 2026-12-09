@@ -16,12 +16,16 @@
 //! A service given the `supervisor` capability (the shell) gets a channel
 //! to the supervisor itself (`vros_abi::superproto`): it can list the
 //! services, read their logs, and turn them off (stopped and not restarted
-//! until turned on again; this boot only) and on.
+//! until turned on again) and on. When `fs` has the root volume (M8), the
+//! services turned off are saved there (`state.rs`) and stay off after a
+//! reboot; without one, only for this boot.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
 extern crate alloc;
+
+mod state;
 
 use alloc::collections::VecDeque;
 use alloc::format;
@@ -151,9 +155,68 @@ fn main() -> i32 {
         manifest.driver.len()
     );
     for &i in &order {
+        if svcs[i].off {
+            println!(
+                "supervisor: {} is off (saved state); not started",
+                svcs[i].spec.name
+            );
+            continue;
+        }
         start(&given, &mut svcs, i, waitset);
+        if svcs[i].spec.name == "fs" && svcs[i].spec.args.iter().any(|a| a == "--volume") {
+            load_state(&mut svcs);
+        }
     }
     run(&given, &mut svcs, waitset)
+}
+
+/// `fs`'s accept channel, if it is running.
+fn fs_accept(svcs: &[Svc]) -> Option<Handle> {
+    svcs.iter()
+        .find(|s| s.spec.name == "fs")
+        .and_then(|s| s.instance.as_ref()?.accept)
+}
+
+/// Marks the services saved as off (waiting a little for `fs` to find
+/// the root volume).
+fn load_state(svcs: &mut [Svc]) {
+    let Some(accept) = fs_accept(svcs) else {
+        return;
+    };
+    if !state::wait_volume(accept, 3000) {
+        println!("supervisor: no root volume; services turned off last only this boot");
+        return;
+    }
+    match state::load(accept) {
+        Ok(names) => {
+            for name in names {
+                match svcs.iter_mut().find(|s| s.spec.name == name) {
+                    Some(s) if s.instance.is_none() => s.off = true,
+                    Some(_) => println!("supervisor: {name} is saved as off but already running"),
+                    None => {}
+                }
+            }
+        }
+        Err(e) => println!("supervisor: cannot read the saved state: {e:?}"),
+    }
+}
+
+/// Saves which services are off, if `fs` has the root volume.
+fn save_state(svcs: &[Svc]) {
+    let Some(accept) = fs_accept(svcs) else {
+        return;
+    };
+    let off: Vec<&str> = svcs
+        .iter()
+        .filter(|s| s.off)
+        .map(|s| s.spec.name.as_str())
+        .collect();
+    match state::save(accept, &off) {
+        Ok(()) => println!("supervisor: saved: off = {off:?}"),
+        // No volume: off lasts this boot.
+        Err(Error::NotFound) => {}
+        Err(e) => println!("supervisor: cannot save the state: {e:?}"),
+    }
 }
 
 fn given() -> Result<Given, &'static str> {
@@ -653,6 +716,7 @@ fn answer(
             let _ = process::kill(inst.process);
         }
         println!("supervisor: {name} turned off");
+        save_state(svcs);
         return Ok(format!("{name}: off"));
     }
     if let Some(name) = arg(superproto::ON) {
@@ -660,6 +724,10 @@ fn answer(
         let s = &mut svcs[i];
         let was_off = core::mem::replace(&mut s.off, false);
         s.backoff_ms = 0;
+        if was_off {
+            save_state(svcs);
+        }
+        let s = &mut svcs[i];
         if s.instance.is_none() {
             s.restart_at = None;
             println!("supervisor: {name} turned on");

@@ -14,6 +14,7 @@ bench = false
 [dependencies]
 vros-archive = { path = "../../shared/archive" }
 vros-vrfs = { path = "../../shared/vrfs" }
+vros-fat = { path = "../../shared/fat" }
 
 [lints]
 workspace = true

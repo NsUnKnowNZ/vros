@@ -562,6 +562,7 @@ name = "fs"
 version = "0.1.0"
 dependencies = [
  "vros-archive",
+ "vros-fat",
  "vros-vrfs",
 ]
 
@@ -900,6 +901,7 @@ dependencies = [
 name = "mkfs"
 version = "0.1.0"
 dependencies = [
+ "vros-fat",
  "vros-vrfs",
 ]
 
@@ -2145,6 +2147,13 @@ version = "0.1.0"
 [[package]]
 name = "vros-elf"
 version = "0.1.0"
+
+[[package]]
+name = "vros-fat"
+version = "0.1.0"
+dependencies = [
+ "fatfs",
+]
 
 [[package]]
 name = "vros-input"

@@ -208,9 +208,10 @@ impl<D: BlockDevice> Fs<D> {
                 ));
             }
             if let Some(&n) = inline.get(&id)
-                && (n as u64 != st.size || blocks_end != 0) {
-                    p.push(alloc::format!("object {id}: inline data does not match"));
-                }
+                && (n as u64 != st.size || blocks_end != 0)
+            {
+                p.push(alloc::format!("object {id}: inline data does not match"));
+            }
             if st.kind == Kind::Dir && (blocks_end != 0 || inline.contains_key(&id)) {
                 p.push(alloc::format!("directory {id} has data"));
             }

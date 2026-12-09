@@ -31,7 +31,12 @@ pub(crate) struct Blk {
 }
 
 fn map(h: Handle, len: usize) -> Result<Registers, Error> {
-    Ok(Registers::from_mapping(sys::vm_map(h, 0, len, perm::READ | perm::WRITE)?))
+    Ok(Registers::from_mapping(sys::vm_map(
+        h,
+        0,
+        len,
+        perm::READ | perm::WRITE,
+    )?))
 }
 
 impl Blk {
@@ -106,7 +111,11 @@ impl Blk {
                 let at = CQ + (head % ENTRIES) as usize * CQ_ENTRY;
                 let status = self.ring().read::<u32>(at + 4).unwrap_or(1) as i32;
                 self.ring().write::<u32>(CQ_HEAD, head.wrapping_add(1));
-                return if status == 0 { Ok(()) } else { Err(vros_vrfs::Error::Io) };
+                return if status == 0 {
+                    Ok(())
+                } else {
+                    Err(vros_vrfs::Error::Io)
+                };
             }
             sys::object_signal(self.complete, signal::SIGNALED, 0).map_err(io)?;
             if self.get(CQ_HEAD) != self.get(CQ_TAIL) {
@@ -121,40 +130,79 @@ impl Blk {
     }
 }
 
+impl Blk {
+    /// Moves `buf` to or from the device from sector `lba`, in pieces
+    /// the data area holds.
+    fn transfer(&mut self, write: bool, lba: u64, buf: &mut [u8]) -> Result<(), vros_vrfs::Error> {
+        let sector = self.info.sector_size as usize;
+        if write && self.info.read_only || !buf.len().is_multiple_of(sector) {
+            return Err(vros_vrfs::Error::Io);
+        }
+        let piece = self.chunk * BLOCK;
+        for (i, part) in buf.chunks_mut(piece).enumerate() {
+            let at = lba + (i * piece / sector) as u64;
+            let n = (part.len() / sector) as u32;
+            if write {
+                if !self.data().copy_in(0, part) {
+                    return Err(vros_vrfs::Error::Io);
+                }
+                self.request(op::WRITE, at, n)?;
+            } else {
+                self.request(op::READ, at, n)?;
+                if !self.data().copy_out(0, part) {
+                    return Err(vros_vrfs::Error::Io);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 impl BlockDevice for Blk {
     fn blocks(&self) -> u64 {
         self.info.sectors / self.per_block
     }
 
     fn read(&mut self, start: u64, buf: &mut [u8]) -> Result<(), vros_vrfs::Error> {
-        for (i, part) in buf.chunks_mut(self.chunk * BLOCK).enumerate() {
-            let b = start + (i * self.chunk) as u64;
-            let n = (part.len() / BLOCK) as u64;
-            self.request(op::READ, b * self.per_block, (n * self.per_block) as u32)?;
-            if !self.data().copy_out(0, part) {
-                return Err(vros_vrfs::Error::Io);
-            }
-        }
-        Ok(())
+        self.transfer(false, start * self.per_block, buf)
     }
 
     fn write(&mut self, start: u64, buf: &[u8]) -> Result<(), vros_vrfs::Error> {
-        if self.info.read_only {
-            return Err(vros_vrfs::Error::Io);
-        }
-        for (i, part) in buf.chunks(self.chunk * BLOCK).enumerate() {
-            let b = start + (i * self.chunk) as u64;
-            let n = (part.len() / BLOCK) as u64;
-            if !self.data().copy_in(0, part) {
-                return Err(vros_vrfs::Error::Io);
-            }
-            self.request(op::WRITE, b * self.per_block, (n * self.per_block) as u32)?;
-        }
-        Ok(())
+        // The data area takes a copy; `transfer` needs a mutable buffer
+        // only for reads.
+        let mut copy = buf.to_vec();
+        self.transfer(true, start * self.per_block, &mut copy)
     }
 
     fn flush(&mut self) -> Result<(), vros_vrfs::Error> {
         self.request(op::FLUSH, 0, 0)
+    }
+}
+
+/// FAT volumes (512-byte sectors only).
+impl vros_fat::Disk for Blk {
+    fn sectors(&self) -> u64 {
+        if self.info.sector_size as usize == vros_fat::SECTOR {
+            self.info.sectors
+        } else {
+            0
+        }
+    }
+
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), vros_fat::Error> {
+        self.transfer(false, lba, buf)
+            .map_err(|_| vros_fat::Error::Io)
+    }
+
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), vros_fat::Error> {
+        let mut copy = buf.to_vec();
+        self.transfer(true, lba, &mut copy)
+            .map_err(|_| vros_fat::Error::Io)
+    }
+
+    fn flush(&mut self) -> Result<(), vros_fat::Error> {
+        self.request(op::FLUSH, 0, 0)
+            .map_err(|_| vros_fat::Error::Io)
     }
 }
 

@@ -1,19 +1,21 @@
-//! The root volume (docs/plans/M8.md): found among `devmgr`'s block
-//! devices, mounted with `vros-vrfs`, and committed every few seconds,
-//! after much writing, and on `SYNC`.
+//! Volumes on block devices (docs/plans/M8.md): the root volume (VRFS,
+//! committed every few seconds, after much writing, and on `SYNC`) and
+//! FAT32 media (under `media/<name>`, flushed on the same schedule), found
+//! among `devmgr`'s block devices by a thread of their own.
 
 use crate::blk::Blk;
 use std::os::vros::rt::sys::Handle;
 use std::os::vros::rt::{Error, clock_ns, process};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use vros_fat::Fat;
 use vros_vrfs::{Fs, Id};
 
 /// How long after the first change a commit happens at the latest.
 pub(crate) const COMMIT_NS: u64 = 5_000_000_000;
 /// Data written since the last commit that makes one happen at once.
 pub(crate) const COMMIT_BYTES: u64 = 64 << 20;
-/// How long to look for a block device at start.
+/// How long to look for block devices at start.
 const FIND_NS: u64 = 10_000_000_000;
 
 pub(crate) struct Volume {
@@ -22,8 +24,22 @@ pub(crate) struct Volume {
     pub(crate) dirty_since: Option<u64>,
 }
 
-/// The volume, once the mounting thread has found it.
-pub(crate) type Shared = Arc<Mutex<Option<Volume>>>;
+/// A FAT32 volume.
+pub(crate) struct Media {
+    pub(crate) name: String,
+    pub(crate) fat: Fat<Blk>,
+    pub(crate) dirty_since: Option<u64>,
+}
+
+/// What is mounted.
+#[derive(Default)]
+pub(crate) struct Mounts {
+    pub(crate) root: Option<Volume>,
+    pub(crate) media: Vec<Media>,
+}
+
+/// The mounts, filled in by the finding thread.
+pub(crate) type Shared = Arc<Mutex<Mounts>>;
 
 impl Volume {
     /// Commits, logging a failure (the mount then refuses changes).
@@ -46,14 +62,59 @@ impl Volume {
         }
         Ok(())
     }
+}
 
-    /// When the next timed commit is due (0: none).
-    pub(crate) fn deadline(&self) -> u64 {
-        self.dirty_since.map_or(0, |t| t + COMMIT_NS)
+impl Media {
+    pub(crate) fn flush(&mut self) -> Result<(), Error> {
+        self.dirty_since = None;
+        self.fat.flush().map_err(|e| {
+            println!("fs: media/{}: flush failed: {e:?}", self.name);
+            fat_error(e)
+        })
+    }
+
+    pub(crate) fn changed(&mut self) {
+        if self.dirty_since.is_none() {
+            self.dirty_since = Some(clock_ns());
+        }
     }
 }
 
-/// The `Error` for a volume error.
+impl Mounts {
+    /// Commits and flushes everything whose time has come (all if
+    /// `all`); the next deadline (0: none).
+    pub(crate) fn tick(&mut self, all: bool) -> Result<u64, Error> {
+        let now = clock_ns();
+        let due = |since: Option<u64>| since.is_some_and(|t| all || now >= t + COMMIT_NS);
+        let mut result = Ok(());
+        if let Some(v) = self.root.as_mut()
+            && due(v.dirty_since)
+            && let Err(e) = v.commit()
+        {
+            result = Err(e);
+        }
+        for m in &mut self.media {
+            if due(m.dirty_since)
+                && let Err(e) = m.flush()
+            {
+                result = Err(e);
+            }
+        }
+        result?;
+        let next = self
+            .root
+            .iter()
+            .map(|v| v.dirty_since)
+            .chain(self.media.iter().map(|m| m.dirty_since))
+            .flatten()
+            .map(|t| t + COMMIT_NS)
+            .min()
+            .unwrap_or(0);
+        Ok(next)
+    }
+}
+
+/// The `Error` for a VRFS error.
 pub(crate) fn error(e: vros_vrfs::Error) -> Error {
     use vros_vrfs::Error as V;
     match e {
@@ -69,6 +130,22 @@ pub(crate) fn error(e: vros_vrfs::Error) -> Error {
     }
 }
 
+/// The `Error` for a FAT error.
+pub(crate) fn fat_error(e: vros_fat::Error) -> Error {
+    use vros_fat::Error as F;
+    match e {
+        F::Io => Error::IoError,
+        F::NotFat | F::Corrupt => Error::Corrupt,
+        F::NoSpace => Error::NoSpace,
+        F::NotFound => Error::NotFound,
+        F::Exists => Error::AlreadyExists,
+        F::NotDir => Error::NotADirectory,
+        F::IsDir => Error::IsADirectory,
+        F::NotEmpty => Error::DirectoryNotEmpty,
+        F::BadName | F::Invalid => Error::InvalidArgument,
+    }
+}
+
 /// Walks `names` from directory `at`.
 pub(crate) fn walk(fs: &mut Fs<Blk>, mut at: Id, names: &[&str]) -> Result<Id, Error> {
     for name in names {
@@ -77,63 +154,122 @@ pub(crate) fn walk(fs: &mut Fs<Blk>, mut at: Id, names: &[&str]) -> Result<Id, E
     Ok(at)
 }
 
-/// Finds the first writable block device holding a volume and mounts it
-/// into `shared` (the body of a thread: the boot archive is served
-/// meanwhile). Gives up after a few seconds without one.
+/// A name for media: its label in lower case if it makes a good one and
+/// is free, else `disk<N>`.
+fn media_name(label: &str, taken: &[Media]) -> String {
+    let label = label.to_ascii_lowercase();
+    let good = !label.is_empty()
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if good && !taken.iter().any(|m| m.name == label) {
+        return label;
+    }
+    (1..)
+        .map(|n| format!("disk{n}"))
+        .find(|n| !taken.iter().any(|m| &m.name == n))
+        .unwrap_or_default()
+}
+
+/// Looks at `devmgr`'s block devices: the first writable one holding a
+/// VRFS volume becomes the root; FAT32 volumes become media. A device
+/// holding neither is looked at again (perhaps `mkfs` is about to format
+/// it) until a few seconds have passed. The body of a thread: the boot
+/// archive is served meanwhile.
 pub(crate) fn find(devmgr: Handle, shared: Shared) {
     let give_up = clock_ns() + FIND_NS;
-    let mut tried: Vec<String> = Vec::new();
-    let mut blank: Vec<String> = Vec::new();
+    // Devices settled (mounted, or of no use).
+    let mut settled: Vec<String> = Vec::new();
+    let mut noted: Vec<String> = Vec::new();
     loop {
         let mut list = [0u8; 1024];
         let n = process::list_devices(devmgr, "block", &mut list).unwrap_or(0);
         let names = String::from_utf8_lossy(&list[..n]).into_owned();
+        let mut open = 0;
         for name in names.lines().filter(|l| !l.is_empty()) {
-            if tried.iter().any(|t| t == name) {
+            if settled.iter().any(|t| t == name) {
                 continue;
             }
-            tried.push(name.to_string());
             let blk = match process::open_device(devmgr, name).and_then(Blk::connect) {
                 Ok(b) => b,
                 Err(e) => {
                     println!("fs: cannot use {name}: {e:?}");
+                    settled.push(name.to_string());
                     continue;
                 }
             };
-            if blk.info.read_only {
-                continue;
-            }
-            match Fs::mount(blk) {
-                Ok(mut fs) => {
-                    fs.set_time(clock_ns());
-                    println!(
-                        "fs: volume on {name}: {} blocks, {} free, generation {}",
-                        fs.blocks(),
-                        fs.free_blocks(),
-                        fs.generation()
-                    );
-                    if let Ok(mut v) = shared.lock() {
-                        *v = Some(Volume {
-                            fs,
+            let read_only = blk.info.read_only;
+            let have_root = shared.lock().is_ok_and(|m| m.root.is_some());
+            let blk = if read_only || have_root {
+                blk
+            } else {
+                match Fs::mount(blk) {
+                    Ok(mut fs) => {
+                        fs.set_time(clock_ns());
+                        println!(
+                            "fs: volume on {name}: {} blocks, {} free, generation {}",
+                            fs.blocks(),
+                            fs.free_blocks(),
+                            fs.generation()
+                        );
+                        if let Ok(mut m) = shared.lock() {
+                            m.root = Some(Volume {
+                                fs,
+                                dirty_since: None,
+                            });
+                        }
+                        settled.push(name.to_string());
+                        continue;
+                    }
+                    Err(vros_vrfs::Error::NotVrfs) => {
+                        match process::open_device(devmgr, name).and_then(Blk::connect) {
+                            Ok(b) => b,
+                            Err(_) => continue,
+                        }
+                    }
+                    Err(e) => {
+                        println!("fs: {name} holds a damaged volume: {e:?}");
+                        settled.push(name.to_string());
+                        continue;
+                    }
+                }
+            };
+            match Fat::mount(blk) {
+                Ok(fat) => {
+                    if let Ok(mut m) = shared.lock() {
+                        let media = media_name(fat.label(), &m.media);
+                        let (clusters, free) = fat.clusters();
+                        println!(
+                            "fs: FAT32 on {name}{}: media/{media}, {clusters} clusters of {} bytes, {free} free",
+                            if read_only { " (read-only)" } else { "" },
+                            fat.cluster_bytes()
+                        );
+                        m.media.push(Media {
+                            name: media,
+                            fat,
                             dirty_since: None,
                         });
                     }
-                    return;
+                    settled.push(name.to_string());
                 }
-                Err(vros_vrfs::Error::NotVrfs) => {
-                    // Perhaps blank, and `mkfs` about to format it: look
-                    // again until giving up.
-                    tried.pop();
-                    if !blank.iter().any(|t| t == name) {
+                Err(_) if read_only => settled.push(name.to_string()),
+                Err(_) => {
+                    open += 1;
+                    if !noted.iter().any(|t| t == name) {
                         println!("fs: {name} holds no volume (yet)");
-                        blank.push(name.to_string());
+                        noted.push(name.to_string());
                     }
                 }
-                Err(e) => println!("fs: {name} holds a damaged volume: {e:?}"),
             }
         }
+        let have_root = shared.lock().is_ok_and(|m| m.root.is_some());
+        if open == 0 && have_root {
+            return;
+        }
         if clock_ns() > give_up {
-            println!("fs: no volume found; serving the boot archive only");
+            if !have_root {
+                println!("fs: no root volume found; serving the boot archive only");
+            }
             return;
         }
         std::thread::sleep(Duration::from_millis(200));

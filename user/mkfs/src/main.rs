@@ -84,6 +84,9 @@ fn main() {
             }
         }
     }
-    eprintln!("mkfs: no writable block device{}", wanted.map_or(String::new(), |w| format!(" named {w}")));
+    eprintln!(
+        "mkfs: no writable block device{}",
+        wanted.map_or(String::new(), |w| format!(" named {w}"))
+    );
     std::process::exit(1)
 }
