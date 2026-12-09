@@ -5,11 +5,12 @@
 [[service]]
 name = "fs"
 image = "bin/fs"
-reason = "file service for the boot archive"
-args = ["{boot-archive}", "{accept}"]
-capabilities = ["boot-archive", "accept"]
+reason = "file service for the boot archive and the root volume"
+args = ["{boot-archive}", "{accept}", "--volume"]
+capabilities = ["boot-archive", "accept", "connect:devmgr"]
 restart = "always"
 threads = 4
+memory_mib = 192
 
 [[service]]
 name = "devmgr"

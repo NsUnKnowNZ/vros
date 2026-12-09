@@ -13,7 +13,37 @@
 //! - [`op::READ_DIR`]: after the status, a `u32` count, then per entry
 //!   one kind byte, a `u16` name length and the name.
 //! - [`op::CONNECT`]: the reply carries a new channel to the same
-//!   namespace (for a child process).
+//!   namespace (for a child process); with a path, a channel whose root
+//!   is that directory (a directory capability: `..` cannot leave it).
+//!
+//! Writable volumes (M8, docs/plans/M8.md): the root volume appears as
+//! the directory [`VOLUME`] at the root of the boot archive's namespace.
+//! Files there are used through sessions, numbered per channel:
+//!
+//! - [`op::OPEN_FILE`]: one [`open`] flags byte, then the path. Reply: a
+//!   [`Stat`] and a `u32` session (or, for a boot archive file opened
+//!   read-only, a memory object as with [`op::OPEN`] and session
+//!   `u32::MAX`). [`op::OPEN`] of a volume file answers with a memory
+//!   object holding a copy of its bytes (taken then).
+//! - [`op::LIST`]: `u32` index to start at, then the path. Reply: a `u32`
+//!   index to ask for next (0: the listing is complete), then a `u32`
+//!   count and the entries as in [`op::READ_DIR`] (whose reply must fit
+//!   one message).
+//! - [`op::READ`]: `u32` session, `u64` offset, `u32` length. Reply: the
+//!   bytes (fewer at the end of the file; at most [`DATA_MAX`]).
+//! - [`op::WRITE`]: `u32` session, `u64` offset, the bytes (at most
+//!   [`DATA_MAX`]). Reply: `u32` bytes written.
+//! - [`op::TRUNCATE`]: `u32` session, `u64` size.
+//! - [`op::FILE_STAT`]: `u32` session. Reply: a [`Stat`].
+//! - [`op::SYNC`]: `u32` session (or `u32::MAX`: the whole volume).
+//!   Returns once everything written before it is durable.
+//! - [`op::CLOSE`]: `u32` session.
+//! - [`op::MKDIR`], [`op::REMOVE`] (one byte: 1 for a directory, which
+//!   must be empty, 0 for a file; then the path), [`op::RENAME`] (`u16`
+//!   length of the old path, the old path, the new path; it replaces a
+//!   file of the new name): paths as above.
+//! - [`op::CHECK`]: checks the whole volume (reading every block); the
+//!   reply is a text report, empty of problems on a clean volume.
 
 use crate::Error;
 
@@ -25,9 +55,44 @@ pub mod op {
     pub const STAT: u8 = 2;
     /// List a directory.
     pub const READ_DIR: u8 = 3;
-    /// A new channel to this namespace.
+    /// A new channel to this namespace (or to a directory in it).
     pub const CONNECT: u8 = 4;
+    /// Open a file through a session, with [`super::open`] flags.
+    pub const OPEN_FILE: u8 = 5;
+    pub const READ: u8 = 6;
+    pub const WRITE: u8 = 7;
+    pub const TRUNCATE: u8 = 8;
+    pub const FILE_STAT: u8 = 9;
+    pub const SYNC: u8 = 10;
+    pub const CLOSE: u8 = 11;
+    pub const MKDIR: u8 = 12;
+    pub const REMOVE: u8 = 13;
+    pub const RENAME: u8 = 14;
+    pub const CHECK: u8 = 15;
+    /// List a directory in parts.
+    pub const LIST: u8 = 16;
 }
+
+/// [`op::OPEN_FILE`] flags.
+pub mod open {
+    pub const WRITE: u8 = 1;
+    /// Create the file if it does not exist.
+    pub const CREATE: u8 = 2;
+    /// Fail if it exists (with `CREATE`).
+    pub const EXCLUSIVE: u8 = 4;
+    /// Cut it to 0 bytes.
+    pub const TRUNCATE: u8 = 8;
+}
+
+/// The directory under which the root volume appears.
+pub const VOLUME: &[u8] = b"volume";
+
+/// Most bytes one [`op::READ`] returns or one [`op::WRITE`] carries.
+pub const DATA_MAX: usize = 60 * 1024;
+
+/// Session number meaning "no session" (a memory object was given) or
+/// "the whole volume" ([`op::SYNC`]).
+pub const NO_SESSION: u32 = u32::MAX;
 
 /// Node kinds.
 pub mod kind {
@@ -47,6 +112,8 @@ pub struct Stat {
     pub kind: u8,
     /// Whether the file is a program.
     pub executable: bool,
+    /// Whether it can be changed (on a volume, not in the boot archive).
+    pub writable: bool,
     /// Bytes (0 for directories).
     pub size: u64,
 }
@@ -59,7 +126,8 @@ impl Stat {
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
         out[0] = self.kind;
         out[1] = u8::from(self.executable);
-        out[2..4].fill(0);
+        out[2] = u8::from(self.writable);
+        out[3] = 0;
         out[4..12].copy_from_slice(&self.size.to_le_bytes());
     }
 
@@ -70,6 +138,7 @@ impl Stat {
         Self {
             kind: bytes[0],
             executable: bytes[1] & 1 != 0,
+            writable: bytes[2] & 1 != 0,
             size: u64::from_le_bytes(size),
         }
     }

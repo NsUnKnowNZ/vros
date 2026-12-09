@@ -46,6 +46,8 @@ members = [
     "user/vros",
     "user/monitor",
     "user/hog",
+    "user/mkfs",
+    "user/m8check",
     "ui/platform-vros",
     "ui/platform-host",
     "tools/shell-host",

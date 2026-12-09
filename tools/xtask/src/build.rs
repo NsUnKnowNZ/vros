@@ -295,6 +295,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         Kind::M6 => root().join("tools").join("m6").join("manifest.toml"),
         Kind::M6Shell => root().join("tools").join("m6").join("shell.toml"),
         Kind::M7 => root().join("tools").join("m7").join("manifest.toml"),
+        Kind::M8Stress | Kind::M8Crash => root().join("tools").join("m8").join("manifest.toml"),
         _ => root().join("system").join("manifest.toml"),
     };
     let mut manifest = read(&manifest)?;
@@ -304,11 +305,27 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             .replace("\"SCALE\"", &scale)
             .into_bytes();
     }
+    let role = match kind {
+        Kind::M8Stress => Some("stress"),
+        Kind::M8Crash => Some("crash"),
+        _ => None,
+    };
+    if let Some(role) = role {
+        manifest = String::from_utf8_lossy(&manifest)
+            .replace("ROLE", role)
+            .replace("\"MIB\"", &format!("\"{}\"", std::env::var("VROS_M8_STRESS_MIB").unwrap_or_else(|_| "1024".into())))
+            .into_bytes();
+    }
     let mut owned: Vec<(String, u16, Vec<u8>)> = vec![
         (
             "bin/fs".into(),
             vros_archive::EXECUTABLE,
             read(&std_program("fs", target_dir)?)?,
+        ),
+        (
+            "bin/mkfs".into(),
+            vros_archive::EXECUTABLE,
+            read(&std_program("mkfs", target_dir)?)?,
         ),
         (
             "bin/blk-virtio".into(),
@@ -439,6 +456,13 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     if kind != Kind::M7 {
         owned.retain(|(path, _, _)| path != "bin/hog");
     }
+    if role.is_some() {
+        owned.push((
+            "bin/m8check".into(),
+            vros_archive::EXECUTABLE,
+            read(&std_program("m8check", target_dir)?)?,
+        ));
+    }
     owned.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<(&str, u16, &[u8])> = owned
         .iter()
@@ -487,6 +511,11 @@ pub enum Kind {
     /// hog app, driven by the harness (`tools/m7/manifest.toml`, the M7
     /// exit criterion).
     M7,
+    /// `build/vros-m8-stress.img` and `build/vros-m8-crash.img`: the root
+    /// volume with `m8check` in that role (`tools/m8/manifest.toml`, the M8
+    /// exit criterion).
+    M8Stress,
+    M8Crash,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -528,7 +557,9 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M5Shell(_)
         | Kind::M6
         | Kind::M6Shell
-        | Kind::M7 => Some(system_archive(&target_dir, kind)?),
+        | Kind::M7
+        | Kind::M8Stress
+        | Kind::M8Crash => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -585,6 +616,8 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M6 => "vros-m6.img".into(),
         Kind::M6Shell => "vros-m6-shell.img".into(),
         Kind::M7 => "vros-m7.img".into(),
+        Kind::M8Stress => "vros-m8-stress.img".into(),
+        Kind::M8Crash => "vros-m8-crash.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

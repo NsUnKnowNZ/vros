@@ -26,6 +26,14 @@ pub fn decode_error_kind(code: io::RawOsError) -> io::ErrorKind {
         Some(Error::PeerClosed) => K::BrokenPipe,
         Some(Error::BufferTooSmall) => K::InvalidInput,
         Some(Error::NotFound) => K::NotFound,
+        Some(Error::AlreadyExists) => K::AlreadyExists,
+        Some(Error::NotADirectory) => K::NotADirectory,
+        Some(Error::IsADirectory) => K::IsADirectory,
+        Some(Error::DirectoryNotEmpty) => K::DirectoryNotEmpty,
+        Some(Error::NoSpace) => K::StorageFull,
+        Some(Error::ReadOnly) => K::ReadOnlyFilesystem,
+        Some(Error::Corrupt) => K::InvalidData,
+        Some(Error::IoError) => K::Other,
         None => K::Uncategorized,
     }
 }

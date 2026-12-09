@@ -24,6 +24,7 @@ mod qemu;
 mod screen;
 mod sysroot;
 mod test;
+mod volume;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -105,20 +106,44 @@ fn main() -> ExitCode {
                 build::Kind::M6
             } else if flag("--m7") {
                 build::Kind::M7
+            } else if flag("--m8") {
+                build::Kind::M8Stress
+            } else if flag("--m8-crash") {
+                build::Kind::M8Crash
             } else {
                 build::Kind::Normal
             };
             build::image(kind, None).map(|img| println!("{}", img.summary()))
         }
-        Some("run") => {
-            build::image(build::Kind::Normal, None).and_then(|img| qemu::run_interactive(&img.path))
-        }
+        Some("run") => build::image(build::Kind::Normal, None).and_then(|img| {
+            qemu::set_volume(Some(volume::interactive()?));
+            qemu::run_interactive(&img.path)
+        }),
+        Some("mkfs") => match args.get(1) {
+            Some(path) => {
+                let mib = args
+                    .iter()
+                    .position(|a| a == "--size")
+                    .and_then(|i| args.get(i + 1))
+                    .and_then(|s| s.parse().ok());
+                volume::mkfs(Path::new(path), mib)
+            }
+            None => Err("usage: cargo xtask mkfs <file> [--size MiB]".into()),
+        },
+        Some("fsck") => match args.get(1) {
+            Some(path) => volume::fsck(Path::new(path)).and_then(|(text, clean)| {
+                println!("{text}");
+                if clean { Ok(()) } else { Err("the volume has problems".into()) }
+            }),
+            None => Err("usage: cargo xtask fsck <file>".into()),
+        },
         Some("test") if flag("--std") => test::run_std(),
         Some("test") if flag("--m3") => test::run_m3(),
         Some("test") if flag("--m4") => test::run_m4(),
         Some("test") if flag("--m5") => test::run_m5(flag("--bless")),
         Some("test") if flag("--m6") => test::run_m6(flag("--bless")),
         Some("test") if flag("--m7") => test::run_m7(flag("--bless")),
+        Some("test") if flag("--m8") => test::run_m8(),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
@@ -127,7 +152,7 @@ fn main() -> ExitCode {
         Some("sysroot") => sysroot::prepare().map(|_| ()),
         _ => {
             println!(
-                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5 | --m6 | --m7] | run | test [--bless | --std | --m3 | --m4 | --m5 | --m6 | --m7] | repro | lint | sysroot | theme-check [DIR] | shell-host [--scale S] [--size WxH]>"
+                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m8-crash] | run | mkfs <file> [--size MiB] | fsck <file> | test [--bless | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8] | repro | lint | sysroot | theme-check [DIR] | shell-host [--scale S] [--size WxH]>"
             );
             Ok(())
         }

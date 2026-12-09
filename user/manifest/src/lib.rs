@@ -114,7 +114,9 @@ pub struct Service {
     /// `intent-mint` (the right to mint intents: the input service),
     /// `supervisor` (a channel to the supervisor: list services, read
     /// their logs, turn them on and off; `vros_abi::superproto`),
-    /// `connect:<service>` (a client connection).
+    /// `connect:<service>` (a client connection), `namespace:<service>`
+    /// (a client connection given as the process's namespace, so std's
+    /// `std::fs` uses it: `namespace:fs`).
     #[serde(default)]
     pub capabilities: Vec<String>,
     /// Services started before this one.
@@ -207,7 +209,16 @@ pub enum ManifestError {
     BadReserve(String),
 }
 
-/// Capabilities a service may ask for (besides `connect:<service>`).
+/// The service a `connect:<service>` or `namespace:<service>` capability
+/// names.
+pub fn connect_target(capability: &str) -> Option<&str> {
+    capability
+        .strip_prefix("connect:")
+        .or_else(|| capability.strip_prefix("namespace:"))
+}
+
+/// Capabilities a service may ask for (besides `connect:<service>` and
+/// `namespace:<service>`).
 pub const CAPABILITIES: [&str; 8] = [
     "pci-root",
     "boot-archive",
@@ -243,7 +254,7 @@ impl Manifest {
                 }
             }
             for c in &s.capabilities {
-                match c.strip_prefix("connect:") {
+                match connect_target(c) {
                     Some(target) if services.contains(target) => {}
                     Some(target) => return Err(ManifestError::UnknownService(target.into())),
                     None if CAPABILITIES.contains(&c.as_str()) => {}
@@ -289,7 +300,7 @@ impl Manifest {
             let before = s.depends.iter().map(String::as_str).chain(
                 s.capabilities
                     .iter()
-                    .filter_map(|c| c.strip_prefix("connect:")),
+                    .filter_map(|c| connect_target(c)),
             );
             for name in before {
                 let j = index(name).ok_or_else(|| ManifestError::UnknownService(name.into()))?;

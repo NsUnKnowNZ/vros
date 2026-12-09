@@ -576,10 +576,27 @@ pub enum Error {
     BufferTooSmall = 13,
     /// The object or entry does not exist.
     NotFound = 14,
+    // Services' errors (the kernel never returns these).
+    /// The name is taken.
+    AlreadyExists = 15,
+    /// A path component, or the target, is not a directory.
+    NotADirectory = 16,
+    /// The target is a directory.
+    IsADirectory = 17,
+    /// The directory is not empty.
+    DirectoryNotEmpty = 18,
+    /// No space left on the volume.
+    NoSpace = 19,
+    /// The filesystem is read-only.
+    ReadOnly = 20,
+    /// Stored data failed its checksum.
+    Corrupt = 21,
+    /// The device failed.
+    IoError = 22,
 }
 
 impl Error {
-    const ALL: [Error; 14] = [
+    const ALL: [Error; 22] = [
         Error::UnknownCall,
         Error::BadAddress,
         Error::InvalidArgument,
@@ -594,9 +611,17 @@ impl Error {
         Error::PeerClosed,
         Error::BufferTooSmall,
         Error::NotFound,
+        Error::AlreadyExists,
+        Error::NotADirectory,
+        Error::IsADirectory,
+        Error::DirectoryNotEmpty,
+        Error::NoSpace,
+        Error::ReadOnly,
+        Error::Corrupt,
+        Error::IoError,
     ];
 
-    /// The error's number (1..=14), as std's raw OS error code.
+    /// The error's number (1..=22), as std's raw OS error code.
     pub fn code(self) -> i32 {
         self as i32
     }
@@ -623,6 +648,14 @@ impl Error {
             Error::PeerClosed => "peer closed",
             Error::BufferTooSmall => "buffer too small",
             Error::NotFound => "not found",
+            Error::AlreadyExists => "already exists",
+            Error::NotADirectory => "not a directory",
+            Error::IsADirectory => "is a directory",
+            Error::DirectoryNotEmpty => "directory not empty",
+            Error::NoSpace => "no space left on the volume",
+            Error::ReadOnly => "read-only filesystem",
+            Error::Corrupt => "stored data failed its checksum",
+            Error::IoError => "device error",
         }
     }
 

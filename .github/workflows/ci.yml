@@ -41,6 +41,8 @@ jobs:
         run: cargo xtask test --m6
       - name: M7 checks (Lens, limits, log drawer, vros CLI replay)
         run: cargo xtask test --m7
+      - name: M8 checks (1 GiB volume stress, 50 random kills)
+        run: cargo xtask test --m8
       - name: Reproducibility (two clean builds)
         run: cargo xtask repro
       - name: Rebuild the test image for comparison
@@ -116,6 +118,13 @@ jobs:
       - name: M7 checks (TCG)
         timeout-minutes: 20
         run: cargo xtask test --m7
+        env:
+          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
+          VROS_ACCEL: tcg
+          VROS_TEST_TIMEOUT: "90"
+      - name: M8 checks (TCG)
+        timeout-minutes: 45
+        run: cargo xtask test --m8
         env:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg

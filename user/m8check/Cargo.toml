@@ -1,0 +1,17 @@
+[package]
+name = "m8check"
+description = "M8 exit criterion in the guest: the parallel stress test and the crash writer and verifier on the root volume."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "m8check"
+test = false
+bench = false
+
+[dependencies]
+
+[lints]
+workspace = true

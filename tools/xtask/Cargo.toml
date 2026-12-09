@@ -15,6 +15,7 @@ vros-blake3 = { path = "../../shared/blake3" }
 vros-manifest = { path = "../../user/manifest" }
 vros-tokens = { path = "../../ui/tokens" }
 vros-ui = { path = "../../ui/ui" }
+vros-vrfs = { path = "../../shared/vrfs" }
 
 [lints]
 workspace = true

@@ -125,6 +125,19 @@ pub fn accelerated() -> bool {
     accelerators().first().is_some_and(|a| a != "tcg")
 }
 
+static VOLUME: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Sets the writable volume disk the next machines get (`None`: none).
+pub fn set_volume(path: Option<PathBuf>) {
+    if let Ok(mut v) = VOLUME.lock() {
+        *v = path;
+    }
+}
+
+fn volume() -> Option<PathBuf> {
+    VOLUME.lock().ok().and_then(|v| v.clone())
+}
+
 /// How QEMU should present the machine.
 pub enum Mode {
     /// A window, for people.
@@ -211,6 +224,20 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         "-device",
         "virtio-tablet-pci,bus=rp3,disable-legacy=on,iommu_platform=on",
     ]);
+    // M8: a writable disk for the root volume (docs/plans/M8.md), when
+    // one is set, behind a fifth root port.
+    if let Some(volume) = volume() {
+        cmd.arg("-drive").arg(format!(
+            "if=none,id=volume,format=raw,file={}",
+            volume.display()
+        ));
+        cmd.args([
+            "-device",
+            "pcie-root-port,id=rp4,chassis=4,slot=4",
+            "-device",
+            "virtio-blk-pci,drive=volume,bus=rp4,disable-legacy=on,iommu_platform=on",
+        ]);
+    }
     match mode {
         Mode::Interactive => {
             cmd.args(["-serial", "stdio"]);

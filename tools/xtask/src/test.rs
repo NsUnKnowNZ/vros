@@ -16,6 +16,7 @@
 //! 5. QEMU exits through `isa-debug-exit` with the success status.
 
 mod m7;
+mod m8;
 
 use crate::screen::{Rgb, screendump};
 use crate::{Result, build, qemu, root};
@@ -108,7 +109,8 @@ fn boot(image: &std::path::Path, smp: u32, screenshot: bool, extra: Duration) ->
 }
 
 /// [`boot`], and for each serial line, runs the QMP commands `hook`
-/// returns for it (to type keys when the guest asks for them).
+/// returns for it (to type keys when the guest asks for them), with the
+/// pseudo-commands `sleep:<ms>` and `kill` (ends QEMU's process).
 fn boot_with(
     image: &std::path::Path,
     smp: u32,
@@ -200,6 +202,12 @@ fn boot_with(
                 // QMP commands, in batches split by "sleep:<ms>" pauses.
                 let mut batch: Vec<String> = Vec::new();
                 for c in hook(&entry.1).into_iter().chain([String::from("sleep:0")]) {
+                    if c == "kill" {
+                        // Ends QEMU at once (SIGKILL / TerminateProcess):
+                        // requests in flight never complete.
+                        let _ = child.kill();
+                        continue;
+                    }
                     let Some(ms) = c.strip_prefix("sleep:") else {
                         batch.push(c);
                         continue;
@@ -1683,6 +1691,12 @@ pub fn run_m6(bless: bool) -> Result<()> {
 /// 10). `bless` replaces its golden image.
 pub fn run_m7(bless: bool) -> Result<()> {
     m7::run(bless)
+}
+
+/// `cargo xtask test --m8`: the M8 exit criterion (docs/plans/M8.md step
+/// 8): the 1 GiB stress test and the crash test.
+pub fn run_m8() -> Result<()> {
+    m8::run()
 }
 
 /// The input service: keymap and modifiers, auto-repeat, intents (m6check).

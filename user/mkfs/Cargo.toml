@@ -1,0 +1,18 @@
+[package]
+name = "mkfs"
+description = "Makes a VRFS volume on a writable block device (docs/plans/M8.md step 4)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "mkfs"
+test = false
+bench = false
+
+[dependencies]
+vros-vrfs = { path = "../../shared/vrfs" }
+
+[lints]
+workspace = true

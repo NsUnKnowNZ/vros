@@ -1,9 +1,13 @@
-//! `std::fs` on VROS (M3): the read-only boot archive, served by `fs`
-//! through the process's namespace (`vros_rt::fs`). Paths resolve from the
-//! namespace's root whether or not they start with `/`; `..` stops at the
-//! root. A file is a read-only memory object holding its bytes, so reads
-//! are `mo_read` calls with no round trip to `fs`. Anything that writes
-//! fails with `ReadOnlyFilesystem`.
+//! `std::fs` on VROS, served by `fs` through the process's namespace
+//! (`vros_rt::fs`). Paths resolve from the namespace's root whether or not
+//! they start with `/`; `..` stops at the root.
+//!
+//! Two kinds of file (docs/plans/M8.md): a file of the read-only boot
+//! archive is a memory object holding its bytes, so reads are `mo_read`
+//! calls with no round trip to `fs`; a file on a volume (M8) is a session
+//! on the `fs` side, read and written with calls. Writes to the archive
+//! fail with `ReadOnlyFilesystem`. Writes become durable at the volume's
+//! next commit (within seconds), or when `sync_all`/`sync_data` return.
 
 use crate::ffi::OsString;
 use crate::fmt;
@@ -17,7 +21,8 @@ pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs};
 use crate::sys::map_vros_error;
 use crate::sys::time::SystemTime;
 use crate::sys::unsupported;
-use vros_rt::fsproto::{self, Stat, kind};
+use vros_rt::fs::Opened;
+use vros_rt::fsproto::{self, DATA_MAX, Stat, kind, open};
 use vros_rt::sys::{self, Handle};
 
 fn bytes(p: &Path) -> &[u8] {
@@ -28,10 +33,17 @@ fn read_only() -> io::Error {
     io::const_error!(io::ErrorKind::ReadOnlyFilesystem, "the VROS boot filesystem is read-only")
 }
 
+enum Inner {
+    /// A boot archive file: its bytes and size.
+    Object { mo: Handle, size: u64 },
+    /// A volume file: a session of the namespace.
+    Session(u32),
+}
+
 pub struct File {
-    mo: Handle,
-    size: u64,
+    inner: Inner,
     executable: bool,
+    append: bool,
     pos: AtomicU64,
 }
 
@@ -54,7 +66,12 @@ pub struct DirEntry {
 #[derive(Clone, Debug)]
 pub struct OpenOptions {
     pub(super) nofollow: bool,
+    read: bool,
     write: bool,
+    append: bool,
+    truncate: bool,
+    create: bool,
+    create_new: bool,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -63,6 +80,7 @@ pub struct FileTimes {}
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FilePermissions {
     executable: bool,
+    readonly: bool,
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
@@ -75,7 +93,14 @@ pub struct DirBuilder {}
 
 impl Drop for File {
     fn drop(&mut self) {
-        let _ = sys::handle_close(self.mo);
+        match self.inner {
+            Inner::Object { mo, .. } => {
+                let _ = sys::handle_close(mo);
+            }
+            Inner::Session(s) => {
+                let _ = vros_rt::fs::close(s);
+            }
+        }
     }
 }
 
@@ -85,7 +110,7 @@ impl FileAttr {
     }
 
     pub fn perm(&self) -> FilePermissions {
-        FilePermissions { executable: self.stat.executable }
+        FilePermissions { executable: self.stat.executable, readonly: !self.stat.writable }
     }
 
     pub fn file_type(&self) -> FileType {
@@ -107,10 +132,12 @@ impl FileAttr {
 
 impl FilePermissions {
     pub fn readonly(&self) -> bool {
-        true
+        self.readonly
     }
 
-    pub fn set_readonly(&mut self, _readonly: bool) {}
+    pub fn set_readonly(&mut self, readonly: bool) {
+        self.readonly = readonly;
+    }
 
     /// Whether the file is a program (VROS has no mode bits; the archive
     /// marks programs).
@@ -178,57 +205,106 @@ impl DirEntry {
 
 impl OpenOptions {
     pub fn new() -> OpenOptions {
-        OpenOptions { nofollow: false, write: false }
+        OpenOptions {
+            nofollow: false,
+            read: false,
+            write: false,
+            append: false,
+            truncate: false,
+            create: false,
+            create_new: false,
+        }
     }
 
-    pub fn read(&mut self, _read: bool) {}
+    pub fn read(&mut self, read: bool) {
+        self.read = read;
+    }
     pub fn write(&mut self, write: bool) {
-        self.write |= write;
+        self.write = write;
     }
     pub fn append(&mut self, append: bool) {
-        self.write |= append;
+        self.append = append;
     }
     pub fn truncate(&mut self, truncate: bool) {
-        self.write |= truncate;
+        self.truncate = truncate;
     }
     pub fn create(&mut self, create: bool) {
-        self.write |= create;
+        self.create = create;
     }
     pub fn create_new(&mut self, create_new: bool) {
-        self.write |= create_new;
+        self.create_new = create_new;
     }
     pub fn nofollow(&mut self, nofollow: bool) {
         self.nofollow = nofollow;
+    }
+
+    /// The `fsproto::open` flags (the same rules as on Unix).
+    fn flags(&self) -> io::Result<u8> {
+        let write = self.write || self.append;
+        if !self.read && !write {
+            return Err(io::const_error!(io::ErrorKind::InvalidInput, "neither read nor write access asked for"));
+        }
+        if (self.truncate || self.create || self.create_new) && !write {
+            return Err(io::const_error!(io::ErrorKind::InvalidInput, "creating or truncating needs write access"));
+        }
+        if self.truncate && self.append && !self.create_new {
+            return Err(io::const_error!(io::ErrorKind::InvalidInput, "truncate and append together"));
+        }
+        let mut f = 0;
+        if write {
+            f |= open::WRITE;
+        }
+        if self.create || self.create_new {
+            f |= open::CREATE;
+        }
+        if self.create_new {
+            f |= open::EXCLUSIVE;
+        }
+        if self.truncate {
+            f |= open::TRUNCATE;
+        }
+        Ok(f)
     }
 }
 
 impl File {
     pub fn open(path: &Path, opts: &OpenOptions) -> io::Result<File> {
-        if opts.write {
-            return Err(read_only());
-        }
-        let (stat, mo) = vros_rt::fs::open(bytes(path)).map_err(map_vros_error)?;
-        match mo {
-            Some(mo) => Ok(File { mo, size: stat.size, executable: stat.executable, pos: AtomicU64::new(0) }),
-            None => Err(io::const_error!(io::ErrorKind::IsADirectory, "is a directory")),
+        let flags = opts.flags()?;
+        let (stat, opened) = vros_rt::fs::open_file(bytes(path), flags).map_err(map_vros_error)?;
+        let inner = match opened {
+            Opened::Object(mo) => Inner::Object { mo, size: stat.size },
+            Opened::Session(s) => Inner::Session(s),
+        };
+        Ok(File { inner, executable: stat.executable, append: opts.append, pos: AtomicU64::new(0) })
+    }
+
+    fn stat_now(&self) -> io::Result<Stat> {
+        match self.inner {
+            Inner::Object { size, .. } => Ok(Stat { kind: kind::FILE, executable: self.executable, writable: false, size }),
+            Inner::Session(s) => vros_rt::fs::file_stat(s).map_err(map_vros_error),
         }
     }
 
-    /// The memory object holding the file's bytes (for spawning programs).
-    pub(crate) fn memory_object(&self) -> Handle {
-        self.mo
+    fn session(&self) -> io::Result<u32> {
+        match self.inner {
+            Inner::Session(s) => Ok(s),
+            Inner::Object { .. } => Err(read_only()),
+        }
     }
 
     pub fn file_attr(&self) -> io::Result<FileAttr> {
-        Ok(FileAttr { stat: Stat { kind: kind::FILE, executable: self.executable, size: self.size } })
+        self.stat_now().map(|stat| FileAttr { stat })
     }
 
     pub fn fsync(&self) -> io::Result<()> {
-        Ok(())
+        match self.inner {
+            Inner::Object { .. } => Ok(()),
+            Inner::Session(s) => vros_rt::fs::sync(s).map_err(map_vros_error),
+        }
     }
 
     pub fn datasync(&self) -> io::Result<()> {
-        Ok(())
+        self.fsync()
     }
 
     pub fn lock(&self) -> io::Result<()> {
@@ -251,31 +327,78 @@ impl File {
         unsupported()
     }
 
-    pub fn truncate(&self, _size: u64) -> io::Result<()> {
-        Err(read_only())
+    pub fn truncate(&self, size: u64) -> io::Result<()> {
+        vros_rt::fs::truncate(self.session()?, size).map_err(map_vros_error)
     }
 
     /// Reads at `offset`, without moving the position.
     pub fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        let left = self.size.saturating_sub(offset);
-        // At most 64 KiB per call (the kernel's copy limit).
-        let n = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX)).min(64 << 10);
+        match self.inner {
+            Inner::Object { mo, size } => {
+                let left = size.saturating_sub(offset);
+                // At most 64 KiB per call (the kernel's copy limit).
+                let n = buf.len().min(usize::try_from(left).unwrap_or(usize::MAX)).min(64 << 10);
+                if n == 0 {
+                    return Ok(0);
+                }
+                sys::mo_read(mo, offset, &mut buf[..n]).map_err(map_vros_error)?;
+                Ok(n)
+            }
+            Inner::Session(s) => {
+                let want = buf.len().min(DATA_MAX);
+                if want == 0 {
+                    return Ok(0);
+                }
+                let mut msg = crate::vec![0u8; want + 32];
+                msg.truncate(want + 4);
+                let n = vros_rt::fs::read_at(s, offset, &mut msg).map_err(map_vros_error)?.min(want);
+                buf[..n].copy_from_slice(&msg[..n]);
+                Ok(n)
+            }
+        }
+    }
+
+    /// Writes at `offset`, without moving the position.
+    pub fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<usize> {
+        let s = self.session()?;
+        let n = buf.len().min(DATA_MAX);
         if n == 0 {
             return Ok(0);
         }
-        sys::mo_read(self.mo, offset, &mut buf[..n]).map_err(map_vros_error)?;
-        Ok(n)
+        let mut msg = crate::vec![0u8; 13 + n];
+        msg[13..].copy_from_slice(&buf[..n]);
+        vros_rt::fs::write_at(s, offset, &mut msg, n).map_err(map_vros_error)
+    }
+
+    /// Claims `n` bytes at the position (concurrent calls through one
+    /// `File`, via `&File`, each get a distinct range, as with a shared
+    /// file offset elsewhere); `limit` caps it at a size.
+    fn claim(&self, n: usize, limit: Option<u64>) -> (u64, usize) {
+        let mut pos = self.pos.load(Ordering::Relaxed);
+        loop {
+            let n = match limit {
+                Some(size) => n.min(usize::try_from(size.saturating_sub(pos)).unwrap_or(usize::MAX)),
+                None => n,
+            };
+            match self.pos.compare_exchange_weak(pos, pos + n as u64, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return (pos, n),
+                Err(now) => pos = now,
+            }
+        }
     }
 
     pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
-        // Concurrent reads through one `File` (via `&File`) each get a
-        // distinct range, as with a shared file offset elsewhere.
-        let mut pos = self.pos.load(Ordering::Relaxed);
-        loop {
-            let n = buf.len().min(usize::try_from(self.size.saturating_sub(pos)).unwrap_or(usize::MAX)).min(64 << 10);
-            match self.pos.compare_exchange_weak(pos, pos + n as u64, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => return self.read_at(&mut buf[..n], pos),
-                Err(now) => pos = now,
+        match self.inner {
+            Inner::Object { size, .. } => {
+                let (pos, n) = self.claim(buf.len().min(64 << 10), Some(size));
+                self.read_at(&mut buf[..n], pos)
+            }
+            Inner::Session(_) => {
+                // The size is not known here: read, then move by what came.
+                let pos = self.pos.load(Ordering::Relaxed);
+                let n = self.read_at(buf, pos)?;
+                self.pos.fetch_add(n as u64, Ordering::Relaxed);
+                Ok(n)
             }
         }
     }
@@ -292,12 +415,25 @@ impl File {
         crate::io::default_read_buf(|buf| self.read(buf), cursor)
     }
 
-    pub fn write(&self, _buf: &[u8]) -> io::Result<usize> {
-        Err(read_only())
+    pub fn write(&self, buf: &[u8]) -> io::Result<usize> {
+        self.session()?;
+        if self.append {
+            let end = self.stat_now()?.size;
+            let n = self.write_at(buf, end)?;
+            self.pos.store(end + n as u64, Ordering::Relaxed);
+            return Ok(n);
+        }
+        let (pos, n) = self.claim(buf.len().min(DATA_MAX), None);
+        let wrote = self.write_at(&buf[..n], pos)?;
+        if wrote < n {
+            // Give back what was not written (only if nothing moved since).
+            let _ = self.pos.compare_exchange(pos + n as u64, pos + wrote as u64, Ordering::Relaxed, Ordering::Relaxed);
+        }
+        Ok(wrote)
     }
 
-    pub fn write_vectored(&self, _bufs: &[IoSlice<'_>]) -> io::Result<usize> {
-        Err(read_only())
+    pub fn write_vectored(&self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        crate::io::default_write_vectored(|buf| self.write(buf), bufs)
     }
 
     pub fn is_write_vectored(&self) -> bool {
@@ -314,7 +450,7 @@ impl File {
                 self.pos.store(n, Ordering::Relaxed);
                 return Ok(n);
             }
-            SeekFrom::End(_) => self.size,
+            SeekFrom::End(_) => self.stat_now()?.size,
             SeekFrom::Current(_) => self.pos.load(Ordering::Relaxed),
         };
         let delta = match pos {
@@ -331,7 +467,7 @@ impl File {
     }
 
     pub fn size(&self) -> Option<io::Result<u64>> {
-        Some(Ok(self.size))
+        Some(self.stat_now().map(|s| s.size))
     }
 
     pub fn tell(&self) -> io::Result<u64> {
@@ -339,17 +475,27 @@ impl File {
     }
 
     pub fn duplicate(&self) -> io::Result<File> {
-        let (_, rights) = sys::handle_info(self.mo).map_err(map_vros_error)?;
-        let mo = sys::handle_duplicate(self.mo, rights).map_err(map_vros_error)?;
-        Ok(File { mo, size: self.size, executable: self.executable, pos: AtomicU64::new(self.pos.load(Ordering::Relaxed)) })
+        match self.inner {
+            Inner::Object { mo, size } => {
+                let (_, rights) = sys::handle_info(mo).map_err(map_vros_error)?;
+                let mo = sys::handle_duplicate(mo, rights).map_err(map_vros_error)?;
+                Ok(File {
+                    inner: Inner::Object { mo, size },
+                    executable: self.executable,
+                    append: self.append,
+                    pos: AtomicU64::new(self.pos.load(Ordering::Relaxed)),
+                })
+            }
+            Inner::Session(_) => unsupported(),
+        }
     }
 
     pub fn set_permissions(&self, _perm: FilePermissions) -> io::Result<()> {
-        Err(read_only())
+        unsupported()
     }
 
     pub fn set_times(&self, _times: FileTimes) -> io::Result<()> {
-        Err(read_only())
+        unsupported()
     }
 }
 
@@ -358,61 +504,89 @@ impl DirBuilder {
         DirBuilder {}
     }
 
-    pub fn mkdir(&self, _p: &Path) -> io::Result<()> {
-        Err(read_only())
+    pub fn mkdir(&self, p: &Path) -> io::Result<()> {
+        vros_rt::fs::mkdir(bytes(p)).map_err(map_vros_error)
     }
 }
 
 impl fmt::Debug for File {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("File").field("handle", &self.mo).field("size", &self.size).finish()
+        match self.inner {
+            Inner::Object { mo, size } => f.debug_struct("File").field("handle", &mo).field("size", &size).finish(),
+            Inner::Session(s) => f.debug_struct("File").field("session", &s).finish(),
+        }
     }
 }
 
 pub fn readdir(p: &Path) -> io::Result<ReadDir> {
     let mut buf = crate::vec![0u8; vros_rt::MESSAGE_BYTES_MAX];
-    let body = vros_rt::fs::read_dir(bytes(p), &mut buf).map_err(map_vros_error)?;
     let root = p.to_path_buf();
-    let entries: Vec<DirEntry> = fsproto::dir_entries(body)
-        .map(|e| DirEntry { root: root.clone(), name: OsString::from_vec(e.name.to_vec()), kind: e.kind })
-        .collect();
+    let mut entries: Vec<DirEntry> = Vec::new();
+    let mut start = 0;
+    loop {
+        let (body, next) = vros_rt::fs::list(bytes(p), start, &mut buf).map_err(map_vros_error)?;
+        entries.extend(
+            fsproto::dir_entries(body)
+                .map(|e| DirEntry { root: root.clone(), name: OsString::from_vec(e.name.to_vec()), kind: e.kind }),
+        );
+        if next == 0 || next <= start {
+            break;
+        }
+        start = next;
+    }
     Ok(ReadDir { root, entries: entries.into_iter() })
 }
 
-pub fn unlink(_p: &Path) -> io::Result<()> {
-    Err(read_only())
+pub fn unlink(p: &Path) -> io::Result<()> {
+    vros_rt::fs::remove(bytes(p), false).map_err(map_vros_error)
 }
 
-pub fn rename(_old: &Path, _new: &Path) -> io::Result<()> {
-    Err(read_only())
+pub fn rename(old: &Path, new: &Path) -> io::Result<()> {
+    vros_rt::fs::rename(bytes(old), bytes(new)).map_err(map_vros_error)
 }
 
-pub fn rename_noreplace(_old: &Path, _new: &Path) -> io::Result<()> {
-    Err(read_only())
+pub fn rename_noreplace(old: &Path, new: &Path) -> io::Result<()> {
+    // Not atomic: requests are served in order, but another client may
+    // create `new` between the two.
+    if exists(new)? {
+        return Err(io::const_error!(io::ErrorKind::AlreadyExists, "the new name exists"));
+    }
+    rename(old, new)
 }
 
 pub fn set_perm(_p: &Path, _perm: FilePermissions) -> io::Result<()> {
-    Err(read_only())
+    unsupported()
 }
 
 pub fn set_perm_nofollow(_p: &Path, _perm: FilePermissions) -> io::Result<()> {
-    Err(read_only())
+    unsupported()
 }
 
 pub fn set_times(_p: &Path, _times: FileTimes) -> io::Result<()> {
-    Err(read_only())
+    unsupported()
 }
 
 pub fn set_times_nofollow(_p: &Path, _times: FileTimes) -> io::Result<()> {
-    Err(read_only())
+    unsupported()
 }
 
-pub fn rmdir(_p: &Path) -> io::Result<()> {
-    Err(read_only())
+pub fn rmdir(p: &Path) -> io::Result<()> {
+    vros_rt::fs::remove(bytes(p), true).map_err(map_vros_error)
 }
 
-pub fn remove_dir_all(_path: &Path) -> io::Result<()> {
-    Err(read_only())
+pub fn remove_dir_all(path: &Path) -> io::Result<()> {
+    if !stat(path)?.file_type().is_dir() {
+        return Err(io::const_error!(io::ErrorKind::NotADirectory, "not a directory"));
+    }
+    for e in readdir(path)? {
+        let e = e?;
+        if e.kind == kind::DIR {
+            remove_dir_all(&e.path())?;
+        } else {
+            unlink(&e.path())?;
+        }
+    }
+    rmdir(path)
 }
 
 pub fn exists(path: &Path) -> io::Result<bool> {
@@ -428,11 +602,11 @@ pub fn readlink(_p: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn symlink(_original: &Path, _link: &Path) -> io::Result<()> {
-    Err(read_only())
+    unsupported()
 }
 
 pub fn link(_src: &Path, _dst: &Path) -> io::Result<()> {
-    Err(read_only())
+    unsupported()
 }
 
 pub fn stat(p: &Path) -> io::Result<FileAttr> {
@@ -454,6 +628,26 @@ pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(out)))
 }
 
-pub fn copy(_from: &Path, _to: &Path) -> io::Result<u64> {
-    Err(read_only())
+pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
+    let mut read = OpenOptions::new();
+    read.read(true);
+    let src = File::open(from, &read)?;
+    let mut write = OpenOptions::new();
+    write.write(true);
+    write.create(true);
+    write.truncate(true);
+    let dst = File::open(to, &write)?;
+    let mut buf = crate::vec![0u8; DATA_MAX];
+    let mut total = 0u64;
+    loop {
+        let n = src.read_at(&mut buf, total)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        let mut at = 0;
+        while at < n {
+            at += dst.write_at(&buf[at..n], total + at as u64)?;
+        }
+        total += n as u64;
+    }
 }

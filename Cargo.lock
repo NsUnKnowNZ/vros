@@ -562,6 +562,7 @@ name = "fs"
 version = "0.1.0"
 dependencies = [
  "vros-archive",
+ "vros-vrfs",
 ]
 
 [[package]]
@@ -857,6 +858,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "m8check"
+version = "0.1.0"
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -889,6 +894,13 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
+]
+
+[[package]]
+name = "mkfs"
+version = "0.1.0"
+dependencies = [
+ "vros-vrfs",
 ]
 
 [[package]]
@@ -2696,6 +2708,7 @@ dependencies = [
  "vros-manifest",
  "vros-tokens",
  "vros-ui",
+ "vros-vrfs",
 ]
 
 [[package]]

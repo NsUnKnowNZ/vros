@@ -1,0 +1,51 @@
+# Manifest of the M8 exit images (`cargo xtask test --m8`, docs/plans/M8.md
+# step 8): `fs` with the root volume, `mkfs` formatting the volume disk if
+# it is blank (first boot), and `m8check` in the role ROLE (`stress` ends
+# the run after writing MIB MiB; `crash` writes until the harness kills the
+# machine).
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept"]
+restart = "always"
+memory_mib = 128
+processes = 8
+
+[[service]]
+name = "mkfs"
+image = "bin/mkfs"
+reason = "formats the volume disk when it is blank"
+args = ["--blank-only"]
+capabilities = ["connect:devmgr"]
+restart = "never"
+memory_mib = 16
+
+[[service]]
+name = "fs"
+image = "bin/fs"
+reason = "file service for the boot archive and the root volume"
+args = ["{boot-archive}", "{accept}", "--volume"]
+capabilities = ["boot-archive", "accept", "connect:devmgr"]
+restart = "always"
+threads = 4
+memory_mib = 192
+
+[[service]]
+name = "m8check"
+image = "bin/m8check"
+reason = "the M8 exit criterion: stress or crash ROLE"
+args = ["ROLE", "MIB"]
+capabilities = ["namespace:fs"]
+restart = "never"
+memory_mib = 64
+threads = 8
+shutdown_on_exit = true
+
+[[driver]]
+name = "blk-virtio"
+image = "bin/blk-virtio"
+pci = { vendor = 0x1af4, device = 0x1042 }
+provides = "block"
+memory_mib = 32

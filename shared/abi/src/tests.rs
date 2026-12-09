@@ -67,6 +67,7 @@ fn stat_and_dir_entries() {
     let s = Stat {
         kind: kind::FILE,
         executable: true,
+        writable: true,
         size: 1 << 40,
     };
     let mut b = [0u8; Stat::SIZE];

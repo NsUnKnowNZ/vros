@@ -272,6 +272,7 @@ fn spawn_with(
     let mut accept = None;
     let mut control = None;
     let mut spawn_account = None;
+    let mut namespace = None;
     for cap in &s.spec.capabilities {
         match cap.as_str() {
             "pci-root" => {
@@ -310,7 +311,10 @@ fn spawn_with(
                 extra.push((cap.clone(), theirs));
             }
             other => {
-                let target = other.strip_prefix("connect:").unwrap_or(other);
+                let as_namespace = other.strip_prefix("namespace:");
+                let target = as_namespace
+                    .or_else(|| other.strip_prefix("connect:"))
+                    .unwrap_or(other);
                 let server = svcs
                     .iter()
                     .find(|t| t.spec.name == target)
@@ -320,7 +324,11 @@ fn spawn_with(
                 to_close.push(client);
                 sys::channel_send(server, s.spec.name.as_bytes(), &[theirs])
                     .map_err(|e| format!("{target} takes no clients: {e:?}"))?;
-                extra.push((cap.clone(), client));
+                if as_namespace.is_some() {
+                    namespace = Some(client);
+                } else {
+                    extra.push((cap.clone(), client));
+                }
             }
         }
     }
@@ -338,7 +346,7 @@ fn spawn_with(
             Stdio::Channel(log_theirs),
             Stdio::Channel(log_theirs),
         ],
-        namespace: None,
+        namespace,
         spawn_account,
         extra: &handles,
         intent: None,
