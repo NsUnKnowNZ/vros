@@ -361,6 +361,53 @@ provenance, services with on/off, work done for others and billed);
 `display` bills frames made for one client to that client's charge.
 Departures in `docs/plans/M7.md`.
 
+### Milestone 8: persistent storage
+
+Exit criterion run by `cargo xtask test --m8` on CI with KVM (run
+48258038701, commit `d9a09da`, AMD EPYC 9V45), 4 vCPUs, branch
+`m8-storage`, each part on a fresh disk the harness owns:
+
+| Exit criterion (ROADMAP.md M8, docs/plans/M8.md step 8) | Result |
+|---|---|
+| A filesystem stress test (parallel create/write/rename/delete, 1 GiB total) passes | PASS: 4 threads wrote 1034 MiB in 5179 operations in 12.2 s (84.5 MiB/s; TCG locally 20.5 MiB/s); all 641 surviving files (234 MiB) and every directory listing equal the model; the volume check (every block read and its checksum verified) finds no problem, in the guest and again on the host |
+| A crash test kills QEMU at 50 random points during writes | PASS: 50 boots, each killed (QEMU's process, no warning) 0.3-4.3 s after the writer started; 28305 rounds written and synced in all |
+| After each reboot the filesystem mounts clean | PASS: every boot mounts the volume; the guest's check and the host's check of the volume file between boots find no problem |
+| Every file synced before the kill is intact | PASS: every round the log records as synced (the last 16 kept) has its exact bytes, and no round a boot reported synced is missing at the next |
+
+Also checked by the same run: `mkfs --blank-only` formats the blank disk
+at boot; a FAT32 disk made on the host (by the `fatfs` crate) is mounted
+as `media/m8media`, VROS reads the host's files (a long name, 300 KB)
+and writes a directory, 2.5 MB and a rename, and the host reads them
+back exactly; a service turned off on the first boot (`sleeper`) is
+saved on the volume and not started by any later boot.
+
+Windows CI (TCG, QEMU 11.1.3) passes the same checks with 10 kills
+(1 GiB at 20.4 MiB/s; 1352 rounds intact). Locally under TCG (QEMU 8.2):
+all pass (10 kills, 1251 rounds). One Windows run of the commit before
+failed the M5 shell screenshot under TCG and passed on the next commit
+(nothing in the shell's drawing changed between them).
+
+Host tests (`cargo xtask lint`): `vros-vrfs` (a crash at every write of
+a commit sequence with random subsets of unflushed writes lost, random
+operations against a model, corruption detection, a full volume, 128 MiB
+of churn) and `vros-fat` (volumes made by `fatfs` read, volumes written
+here read by `fatfs`, random operations against a model, a full volume,
+FAT16 refused).
+
+Built (steps of `docs/plans/M8.md`): VRFS (`shared/vrfs`: copy-on-write
+B+tree, two superblocks switched atomically, 24-byte block references
+with BLAKE3-128 checksums, a space map, inline data and extents, a
+checker); `fs` serves the root volume as `volume` (sessions, write,
+truncate, rename, remove, mkdir, sync, check, paged listing, directory
+capabilities; a commit every 5 s, after 64 MiB, and on sync) and FAT32
+media as `media/<label>` (`shared/fat`, long names); `std::fs` writes;
+`mkfs` (`cargo xtask mkfs`, `fsck`, and `bin/mkfs`); `cargo xtask run`
+attaches `build/volume.img`; the `namespace:<service>` capability; apps
+given `home` get `volume/home` as their namespace; services turned off
+stay off. Departures, and what is not done from the design's §6
+(per-account disk I/O, a data cache charged to clients), in
+`docs/plans/M8.md`.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
@@ -464,7 +511,8 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
 - **A fault** in a thread ends that thread only (there is no user-level
   exception handling yet); the process ends when its last thread does.
 - **IPC round trip** was 2.5–3.3 µs on KVM at M2 and has grown to
-  3.7–4.1 µs by M7 (AMD EPYC 7763, Xeon 6975P-C), against the 2 µs target
+  3.7–4.1 µs by M7 (AMD EPYC 7763, Xeon 6975P-C); 2.9-3.0 µs at M8 on an
+  AMD EPYC 9V45 host; against the 2 µs target
   (ARCHITECTURE.md §12). One run on a Xeon Platinum 8573C host measured
   5.1–5.2 µs, over the 5 µs ceiling, and passed on re-run. PCIDs and a
   direct call path are the next steps if the target is to be met.
@@ -477,8 +525,13 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   surface's search come with the input service); output changes (size,
   scale) need a restart.
 - **Transparency tools** (M7): turning a service off lasts until reboot
-  (the manifest is not written back until M8 storage); the Lens's `i`
+  unless there is a root volume (M8 saves it there); the Lens's `i`
   opens `monitor` without selecting the item; `display` bills a frame to
   a client only when that client alone made it.
+- **Storage** (M8): no per-account disk I/O counts and no data cache
+  charged to clients (`fs` does not know the caller's account); VRFS
+  times count from boot (no wall clock); programs cannot run from the
+  volume; FAT media are looked for only when `fs` starts; one shared home
+  directory.
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).
