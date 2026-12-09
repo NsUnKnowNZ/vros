@@ -1291,6 +1291,7 @@ dependencies = [
 name = "platform-vros"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "vros-rt",
  "vros-ui",
 ]

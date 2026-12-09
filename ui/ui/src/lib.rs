@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod canvas;
 pub mod compose;
+pub mod motion;
 pub mod platform;
 
 pub use canvas::{Canvas, Paint};

@@ -202,3 +202,23 @@ fn canvas_rejects_short_buffers() {
     assert!(Canvas::new(&mut px, 4, 2, 3).is_none());
     assert!(Canvas::new(&mut px, 4, 2, 6).is_some());
 }
+
+#[test]
+fn easing_curves() {
+    use crate::motion::ease;
+    let linear = [0.0, 0.0, 1.0, 1.0];
+    let standard = [0.2, 0.0, 0.0, 1.0];
+    for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        assert!((ease(linear, t) - t).abs() < 1e-4);
+    }
+    assert!(ease(standard, 0.0).abs() < 1e-4);
+    assert!((ease(standard, 1.0) - 1.0).abs() < 1e-4);
+    // Decelerating: ahead of linear in the middle, and monotonic.
+    assert!(ease(standard, 0.5) > 0.7);
+    let mut last = 0.0;
+    for i in 0..=100 {
+        let v = ease(standard, i as f32 / 100.0);
+        assert!(v + 1e-5 >= last);
+        last = v;
+    }
+}

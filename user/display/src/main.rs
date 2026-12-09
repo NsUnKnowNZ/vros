@@ -10,6 +10,10 @@
 //! A frame's time runs from the vblank it starts at to the end of its
 //! present; it is missed if that end comes after the next vblank.
 //!
+//! Window management (M6): a connection from the client `shell` may become
+//! the window manager (`dispproto::op::WM`); it then places every client's
+//! surfaces, and others may no longer place their own.
+//!
 //! Arguments: `--scale <s>` (the output scale clients are told, default 1).
 #![no_std]
 #![no_main]
@@ -22,7 +26,7 @@ mod gpu;
 
 use alloc::vec::Vec;
 use comp::{Animation, Record, Surface};
-use vros_rt::dispproto::{MAX_RECTS, MAX_SIDE, OPAQUE, Output, Reader, Stats, op};
+use vros_rt::dispproto::{MAX_RECTS, MAX_SIDE, OPAQUE, Output, Reader, SurfaceInfo, WM_CLIENT, op};
 use vros_rt::sys::{self, Handle};
 use vros_rt::{Error, WaitResult, env, perm, println, rights, signal};
 use vros_tokens::Tokens;
@@ -45,6 +49,8 @@ const KEY_CONN: u64 = 1;
 struct Conn {
     channel: Handle,
     generation: u64,
+    /// May become the window manager (client name `shell`).
+    may_manage: bool,
 }
 
 struct Display {
@@ -61,6 +67,9 @@ struct Display {
     /// The vblank grid starts here.
     epoch_ns: u64,
     record: Record,
+    /// The window manager's connection (slot, generation) and the event
+    /// it is told about surface changes by.
+    wm: Option<((usize, u64), Handle)>,
 }
 
 fn main() -> i32 {
@@ -112,6 +121,7 @@ fn main() -> i32 {
         damage: Damage::new(),
         epoch_ns: vros_rt::clock_ns(),
         record: Record::default(),
+        wm: None,
     };
     // The first frame: the background everywhere.
     d.damage.add(d.full());
@@ -304,6 +314,7 @@ impl Display {
             self.conns[slot] = Some(Conn {
                 channel: handles[0],
                 generation: self.generation,
+                may_manage: &name[..got.bytes] == WM_CLIENT,
             });
         }
     }
@@ -325,11 +336,11 @@ impl Display {
                 Err(Error::ShouldWait | Error::TimedOut) => return,
                 Err(_) => return self.drop_conn(i),
             };
-            let mut reply = [0u8; 4 + Stats::SIZE];
+            let mut reply = Vec::from([0u8; 4]);
             let mut give = Vec::new();
             let (status, len) =
-                match self.handle(i, generation, &buf[..got.bytes], &mut reply[4..], &mut give) {
-                    Ok(len) => (0, len),
+                match self.handle(i, generation, &buf[..got.bytes], &mut reply, &mut give) {
+                    Ok(()) => (0, reply.len() - 4),
                     Err(e) => (e.code(), 0),
                 };
             reply[..4].copy_from_slice(&status.to_le_bytes());
@@ -341,22 +352,111 @@ impl Display {
         }
     }
 
-    /// One request; writes the reply body into `out` and returns its length.
+    /// Tells the window manager the surface list changed.
+    fn surfaces_changed(&self) {
+        if let Some((_, event)) = self.wm {
+            let _ = sys::object_signal(event, 0, signal::SIGNALED);
+        }
+    }
+
+    /// One request; appends the reply body to `out`.
     fn handle(
         &mut self,
         conn: usize,
         generation: u64,
         req: &[u8],
-        out: &mut [u8],
+        out: &mut Vec<u8>,
         give: &mut Vec<Handle>,
-    ) -> Result<usize, Error> {
+    ) -> Result<(), Error> {
         let mut r = Reader::new(req);
         let bad = Error::InvalidArgument;
         let owner = (conn, generation);
+        let is_wm = self.wm.is_some_and(|(w, _)| w == owner);
+        // While there is a window manager, only it places surfaces.
+        let may_place = is_wm || self.wm.is_none();
         match r.u32().ok_or(bad)? {
             op::OUTPUT => {
-                out[..Output::SIZE].copy_from_slice(&self.output.encode());
-                Ok(Output::SIZE)
+                out.extend_from_slice(&self.output.encode());
+                Ok(())
+            }
+            op::WM => {
+                let may = self
+                    .conns
+                    .get(conn)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|c| c.may_manage);
+                if !may || self.wm.is_some() {
+                    return Err(Error::AccessDenied);
+                }
+                let event = sys::event_create()?;
+                give.push(copy(event)?);
+                self.wm = Some((owner, event));
+                self.surfaces_changed();
+                Ok(())
+            }
+            op::CLIENT => {
+                out.extend_from_slice(&generation.to_le_bytes());
+                Ok(())
+            }
+            op::SURFACES => {
+                if !is_wm {
+                    return Err(Error::AccessDenied);
+                }
+                out.extend_from_slice(&(self.surfaces.len() as u32).to_le_bytes());
+                for s in &self.surfaces {
+                    let info = SurfaceInfo {
+                        id: s.id,
+                        client: s.owner.1,
+                        width: s.width as u32,
+                        height: s.height as u32,
+                    };
+                    out.extend_from_slice(&info.encode());
+                }
+                Ok(())
+            }
+            op::PLACE_ANY => {
+                if !is_wm {
+                    return Err(Error::AccessDenied);
+                }
+                let id = r.u32().ok_or(bad)?;
+                let s = self
+                    .surfaces
+                    .iter()
+                    .position(|s| s.id == id)
+                    .ok_or(Error::NotFound)?;
+                self.place(s, &mut r)
+            }
+            op::MOVE_ANY => {
+                if !is_wm {
+                    return Err(Error::AccessDenied);
+                }
+                let id = r.u32().ok_or(bad)?;
+                let v = [r.i32(), r.i32()];
+                let [Some(x), Some(y)] = v else {
+                    return Err(bad);
+                };
+                let duration_ms = r.u32().ok_or(bad)?;
+                let mut curve = [0f32; 4];
+                for c in &mut curve {
+                    *c = r.i32().ok_or(bad)? as f32 / 1000.0;
+                }
+                let s = self
+                    .surfaces
+                    .iter_mut()
+                    .find(|s| s.id == id)
+                    .ok_or(Error::NotFound)?;
+                if !s.placed {
+                    return Err(bad);
+                }
+                s.animation = Some(Animation {
+                    from: (s.x, s.y),
+                    to: (x, y),
+                    start_ns: vros_rt::clock_ns(),
+                    duration_ns: u64::from(duration_ms) * 1_000_000,
+                    repeat: false,
+                    curve: Some(curve),
+                });
+                Ok(())
             }
             op::SURFACE => {
                 let (w, h, flags) = (
@@ -387,6 +487,7 @@ impl Display {
                 };
                 give.push(copy(mo)?);
                 give.push(copy(event)?);
+                self.surfaces_changed();
                 let id = self.next_id;
                 self.next_id += 1;
                 self.surfaces.push(Surface {
@@ -407,8 +508,8 @@ impl Display {
                     z: 0,
                     animation: None,
                 });
-                out[..4].copy_from_slice(&id.to_le_bytes());
-                Ok(4)
+                out.extend_from_slice(&id.to_le_bytes());
+                Ok(())
             }
             op::COMMIT => {
                 let s = self.find(owner, r.u32().ok_or(bad)?)?;
@@ -432,25 +533,20 @@ impl Display {
                 }
                 let _ = sys::object_signal(s.event, signal::SIGNALED, 0);
                 s.pending = Some((buffer, rects));
-                Ok(0)
+                Ok(())
             }
             op::PLACE => {
                 let s = self.find(owner, r.u32().ok_or(bad)?)?;
-                let (x, y) = (r.i32().ok_or(bad)?, r.i32().ok_or(bad)?);
-                let opacity = r.u32().ok_or(bad)?.min(255) as u8;
-                let z = r.i32().ok_or(bad)?;
-                let s = &mut self.surfaces[s];
-                let before = s.shown();
-                (s.x, s.y, s.opacity, s.z, s.placed) = (x, y, opacity, z, true);
-                s.animation = None;
-                let after = s.shown();
-                for r in [before, after].into_iter().flatten() {
-                    self.damage.add(r);
+                if !may_place {
+                    return Err(Error::AccessDenied);
                 }
-                Ok(0)
+                self.place(s, &mut r)
             }
             op::ANIMATE => {
                 let s = self.find(owner, r.u32().ok_or(bad)?)?;
+                if !may_place {
+                    return Err(Error::AccessDenied);
+                }
                 let v = [r.i32(), r.i32(), r.i32(), r.i32()];
                 let [Some(x0), Some(y0), Some(x1), Some(y1)] = v else {
                     return Err(bad);
@@ -467,24 +563,42 @@ impl Display {
                     start_ns: vros_rt::clock_ns(),
                     duration_ns: u64::from(duration_ms) * 1_000_000,
                     repeat,
+                    curve: None,
                 });
-                Ok(0)
+                Ok(())
             }
             op::DESTROY => {
                 let s = self.find(owner, r.u32().ok_or(bad)?)?;
                 self.remove(s);
-                Ok(0)
+                Ok(())
             }
             op::STATS => {
                 let reset = r.u32().unwrap_or(0) != 0;
-                out[..Stats::SIZE].copy_from_slice(&self.record.stats().encode());
+                out.extend_from_slice(&self.record.stats().encode());
                 if reset {
                     self.record = Record::default();
                 }
-                Ok(Stats::SIZE)
+                Ok(())
             }
             _ => Err(bad),
         }
+    }
+
+    /// `PLACE`'s arguments after the id, for surface `s`.
+    fn place(&mut self, s: usize, r: &mut Reader<'_>) -> Result<(), Error> {
+        let bad = Error::InvalidArgument;
+        let (x, y) = (r.i32().ok_or(bad)?, r.i32().ok_or(bad)?);
+        let opacity = r.u32().ok_or(bad)?.min(255) as u8;
+        let z = r.i32().ok_or(bad)?;
+        let s = &mut self.surfaces[s];
+        let before = s.shown();
+        (s.x, s.y, s.opacity, s.z, s.placed) = (x, y, opacity, z, true);
+        s.animation = None;
+        let after = s.shown();
+        for r in [before, after].into_iter().flatten() {
+            self.damage.add(r);
+        }
+        Ok(())
     }
 
     /// The index of surface `id` if `owner` made it.
@@ -503,6 +617,7 @@ impl Display {
         let _ = s.buffers.unmap();
         let _ = sys::handle_close(s.mo);
         let _ = sys::handle_close(s.event);
+        self.surfaces_changed();
     }
 
     fn drop_conn(&mut self, i: usize) {
@@ -511,6 +626,12 @@ impl Display {
         };
         let _ = sys::waitset_remove(self.waitset, KEY_CONN + i as u64);
         let _ = sys::handle_close(conn.channel);
+        if let Some((owner, event)) = self.wm
+            && owner == (i, conn.generation)
+        {
+            self.wm = None;
+            let _ = sys::handle_close(event);
+        }
         while let Some(s) = self
             .surfaces
             .iter()

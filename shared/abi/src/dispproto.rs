@@ -24,6 +24,26 @@
 //! - [`op::STATS`] `(reset)`: the compositor's frame-time and present
 //!   record ([`Stats`]) since the last reset; a non-zero `reset` starts a
 //!   new record after this one is read.
+//!
+//! Window management (M6, docs/plans/M6.md step 4). One connection may be
+//! the window manager: one whose client name (as `devmgr` passes it) is
+//! `shell`, after it asks with [`op::WM`]. While one exists, other clients'
+//! `PLACE` and `ANIMATE` are refused (`AccessDenied`): the window manager
+//! places their surfaces.
+//!
+//! - [`op::WM`]: become the window manager. Reply: an event whose
+//!   `SIGNALED` the display sets whenever a surface is made or goes
+//!   (clear it before reading [`op::SURFACES`]).
+//! - [`op::CLIENT`]: this connection's client id (`u64`), unique while
+//!   the display runs, as [`SurfaceInfo::client`] gives it.
+//! - [`op::SURFACES`]: window manager only: `count` (`u32`), then that
+//!   many [`SurfaceInfo`].
+//! - [`op::PLACE_ANY`] `(id, x, y, opacity, z)`: window manager only:
+//!   `PLACE` for any surface.
+//! - [`op::MOVE_ANY`] `(id, x, y, duration_ms, curve…)`: window manager
+//!   only: moves a placed surface from where it is to `(x, y)` by the
+//!   clock, along the cubic Bézier `curve` (`x1, y1, x2, y2` as `i32`
+//!   thousandths, the motion tokens' form).
 
 /// Request codes.
 pub mod op {
@@ -34,6 +54,47 @@ pub mod op {
     pub const ANIMATE: u32 = 5;
     pub const DESTROY: u32 = 6;
     pub const STATS: u32 = 7;
+    pub const WM: u32 = 8;
+    pub const CLIENT: u32 = 9;
+    pub const SURFACES: u32 = 10;
+    pub const PLACE_ANY: u32 = 11;
+    pub const MOVE_ANY: u32 = 12;
+}
+
+/// The client name of the one connection that may be the window manager.
+pub const WM_CLIENT: &[u8] = b"shell";
+
+/// One surface in [`op::SURFACES`]'s reply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SurfaceInfo {
+    pub id: u32,
+    /// The connection that made it ([`op::CLIENT`]).
+    pub client: u64,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl SurfaceInfo {
+    pub const SIZE: usize = 20;
+
+    pub fn encode(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        out[0..4].copy_from_slice(&self.id.to_le_bytes());
+        out[4..12].copy_from_slice(&self.client.to_le_bytes());
+        out[12..16].copy_from_slice(&self.width.to_le_bytes());
+        out[16..20].copy_from_slice(&self.height.to_le_bytes());
+        out
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let mut r = Reader::new(b);
+        Some(SurfaceInfo {
+            id: r.u32()?,
+            client: r.u64()?,
+            width: r.u32()?,
+            height: r.u32()?,
+        })
+    }
 }
 
 /// `SURFACE` flag: every pixel will have alpha 255.

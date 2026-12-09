@@ -77,6 +77,8 @@ pub struct Animation {
     pub duration_ns: u64,
     /// Back and forth until replaced.
     pub repeat: bool,
+    /// Easing (cubic Bézier); linear if `None`.
+    pub curve: Option<[f32; 4]>,
 }
 
 impl Animation {
@@ -90,6 +92,9 @@ impl Animation {
         let mut f = (elapsed % self.duration_ns) as f64 / self.duration_ns as f64;
         if self.repeat && leg % 2 == 1 {
             f = 1.0 - f;
+        }
+        if let Some(c) = self.curve {
+            f = f64::from(vros_ui::motion::ease(c, f as f32));
         }
         let lerp = |a: i32, b: i32| a + libm::round(f64::from(b - a) * f) as i32;
         (

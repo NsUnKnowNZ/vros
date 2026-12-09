@@ -1697,6 +1697,10 @@ fn m6_input_check(image: &build::Image, smp: u32) -> Result<bool> {
         "m6check: held b repeated",
     );
     check("a tablet click brings an intent", "m6check: click at");
+    check(
+        "one window manager (client shell) places and moves any surface; apps cannot place",
+        "m6check: window manager: claimed once",
+    );
     check("m6check passes", "m6check: all checks passed");
     exit_checks(&session, &mut checks);
     let ok = checks.iter().all(|c| c.ok);

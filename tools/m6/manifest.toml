@@ -38,6 +38,17 @@ memory_mib = 32
 processes = 2
 shutdown_on_exit = true
 
+# Named `shell` so the display lets it be the window manager.
+[[service]]
+name = "shell"
+image = "bin/m6check"
+reason = "checks the display's window-manager requests"
+args = ["--wm"]
+capabilities = ["connect:devmgr"]
+depends = ["devmgr"]
+restart = "never"
+memory_mib = 32
+
 [[driver]]
 name = "input-virtio"
 image = "bin/input-virtio"
@@ -49,3 +60,11 @@ name = "input-ps2"
 image = "bin/input-ps2"
 legacy = "i8042"
 provides = "input"
+
+[[driver]]
+name = "display"
+image = "bin/display"
+pci = { vendor = 0x1af4, device = 0x1050 }
+provides = "display"
+memory_mib = 96
+reserve = { budget_us = 4000, period_us = 16667 }

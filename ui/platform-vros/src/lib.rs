@@ -2,14 +2,15 @@
 //! service's (`vros_abi::dispproto`), double-buffered. After a commit of
 //! one buffer, the next `draw` first copies what that commit changed into
 //! the other buffer, so a component only ever repaints what it damages.
-//! Keyboard input comes with the input service in a later milestone.
+//! Window-manager requests (M6) are methods of [`VrosPlatform`] outside the
+//! trait: only the shell makes them.
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
 use alloc::vec::Vec;
-use vros_rt::dispproto::{MAX_RECTS, OPAQUE, Reader, Writer, op};
+use vros_rt::dispproto::{MAX_RECTS, OPAQUE, Reader, SurfaceInfo, Writer, op};
 use vros_rt::sys::{self, Handle, Mapping};
 use vros_rt::{clock_ns, fsproto, perm, signal};
 use vros_ui::platform::{Error, Event, Output, Placement, Platform, SurfaceId};
@@ -87,6 +88,71 @@ impl VrosPlatform {
         Ok((out, n))
     }
 
+    /// The display connection.
+    pub fn channel(&self) -> Handle {
+        self.display
+    }
+
+    /// Becomes the window manager; the event the display signals when a
+    /// surface is made or goes.
+    pub fn become_wm(&mut self) -> Result<Handle, Error> {
+        let mut req = Writer::<4>::new();
+        req.u32(op::WM);
+        let mut handles = [0; 1];
+        self.call(req.bytes(), &mut handles)?;
+        Ok(handles[0])
+    }
+
+    /// Every client's surfaces (window manager only).
+    pub fn surfaces(&self) -> Result<Vec<SurfaceInfo>, Error> {
+        let mut req = Writer::<4>::new();
+        req.u32(op::SURFACES);
+        let mut buf = alloc::vec![0u8; 16 * 1024];
+        buf[..4].copy_from_slice(req.bytes());
+        let got = sys::channel_call(self.display, &mut buf, 4, &mut [], 0, 0).map_err(err)?;
+        let body = fsproto::reply_status(&buf[..got.bytes]).map_err(err)?;
+        let mut r = Reader::new(body);
+        let n = r.u32().ok_or(Error::Invalid)? as usize;
+        let list = body.get(4..).ok_or(Error::Invalid)?;
+        Ok(list
+            .as_chunks::<{ SurfaceInfo::SIZE }>()
+            .0
+            .iter()
+            .take(n)
+            .filter_map(|c| SurfaceInfo::decode(c))
+            .collect())
+    }
+
+    /// Places any client's surface (window manager only).
+    pub fn place_any(&mut self, id: u32, p: Placement) -> Result<(), Error> {
+        let mut req = Writer::<24>::new();
+        req.u32(op::PLACE_ANY)
+            .u32(id)
+            .i32(p.x)
+            .i32(p.y)
+            .u32(u32::from(p.opacity))
+            .i32(p.z);
+        self.call(req.bytes(), &mut []).map(|_| ())
+    }
+
+    /// Moves any placed surface to (`x`, `y`) by the clock over
+    /// `duration_ms` along `curve` (window manager only).
+    pub fn move_any(
+        &mut self,
+        id: u32,
+        x: i32,
+        y: i32,
+        duration_ms: u32,
+        curve: [f32; 4],
+    ) -> Result<(), Error> {
+        let mut req = Writer::<40>::new();
+        req.u32(op::MOVE_ANY).u32(id).i32(x).i32(y).u32(duration_ms);
+        for c in curve {
+            req.i32(libm::roundf(c * 1000.0) as i32);
+        }
+        self.call(req.bytes(), &mut []).map(|_| ())
+    }
+
     fn find(&mut self, s: SurfaceId) -> Result<usize, Error> {
         self.surfaces
             .iter()
@@ -106,6 +172,16 @@ impl VrosPlatform {
         }
         Ok(())
     }
+}
+
+/// The client id of display connection `display` (as the window manager
+/// sees its surfaces'), asked before the connection is handed to an app.
+pub fn client_id(display: Handle) -> Result<u64, Error> {
+    let mut buf = [0u8; 16];
+    buf[..4].copy_from_slice(&op::CLIENT.to_le_bytes());
+    let got = sys::channel_call(display, &mut buf, 4, &mut [], 0, 0).map_err(err)?;
+    let body = fsproto::reply_status(&buf[..got.bytes]).map_err(err)?;
+    Reader::new(body).u64().ok_or(Error::Invalid)
 }
 
 impl Platform for VrosPlatform {

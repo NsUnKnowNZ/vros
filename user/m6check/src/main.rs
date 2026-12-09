@@ -6,17 +6,23 @@
 //! intent from the service makes a spawn `UserIntent`.
 //!
 //! Capabilities: `connect:input`, `spawn`, `boot-archive`.
+//!
+//! With `--wm` (run as a service named `shell`, which the display lets be
+//! the window manager) it checks the display's window-manager requests
+//! instead, with capability `connect:devmgr`.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
 extern crate alloc;
 
+use alloc::vec::Vec;
 use vros_archive::{Archive, Node};
+use vros_rt::dispproto::{SurfaceInfo, op};
 use vros_rt::inputproto::{PAGE_BUTTON, PAGE_DESKTOP, PAGE_KEYBOARD, Record, flag, modifier};
 use vros_rt::process::{self, Spawn, Stdio};
 use vros_rt::sys::{self, Handle};
-use vros_rt::{cause, clock_ns, env, object_type, perm, println};
+use vros_rt::{Error, cause, clock_ns, env, fsproto, object_type, perm, println, signal};
 
 #[global_allocator]
 static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
@@ -26,6 +32,15 @@ vros_rt::entry!(main);
 fn main() -> i32 {
     if env::args().any(|a| a == b"--child") {
         return 0;
+    }
+    if env::args().any(|a| a == b"--wm") {
+        return match wm_check() {
+            Ok(()) => 0,
+            Err(why) => {
+                println!("m6check: window manager FAILED: {why}");
+                1
+            }
+        };
     }
     match check() {
         Ok(()) => {
@@ -178,5 +193,84 @@ fn spawn_with(intent: Handle) -> Result<(), &'static str> {
         p.intent
     );
     let _ = sys::handle_close(child);
+    Ok(())
+}
+
+/// One display request of `u32` words; the reply body and the handles.
+fn dcall(ch: Handle, words: &[u32], handles: &mut [Handle]) -> Result<Vec<u8>, Error> {
+    let mut buf = alloc::vec![0u8; 4096];
+    for (i, w) in words.iter().enumerate() {
+        buf[4 * i..4 * i + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    let got = sys::channel_call(ch, &mut buf, 4 * words.len(), handles, 0, 0)?;
+    fsproto::reply_status(&buf[..got.bytes]).map(Vec::from)
+}
+
+/// The display's window-manager rules, from two connections of client
+/// `shell`: the first becomes the window manager, the second acts as an
+/// app.
+fn wm_check() -> Result<(), &'static str> {
+    let devmgr = env::capability("connect:devmgr").ok_or("no devmgr connection")?;
+    let wm = process::open_device(devmgr, "display").map_err(|_| "cannot open the display")?;
+    let app = process::open_device(devmgr, "display").map_err(|_| "cannot open the display")?;
+    let mut h = [0; 2];
+    dcall(wm, &[op::WM], &mut h[..1]).map_err(|_| "the display refused the window manager")?;
+    let event = h[0];
+    if dcall(app, &[op::WM], &mut []) != Err(Error::AccessDenied) {
+        return Err("a second window manager was accepted");
+    }
+    let client = dcall(app, &[op::CLIENT], &mut [])
+        .ok()
+        .and_then(|b| b.first_chunk::<8>().map(|c| u64::from_le_bytes(*c)))
+        .ok_or("no client id")?;
+    let _ = sys::object_signal(event, signal::SIGNALED, 0);
+    let made = dcall(app, &[op::SURFACE, 64, 48, 1], &mut h).map_err(|_| "no surface")?;
+    let id = u32::from_le_bytes(*made.first_chunk::<4>().ok_or("no surface id")?);
+    if dcall(app, &[op::PLACE, id, 10, 10, 255, 0], &mut []) != Err(Error::AccessDenied) {
+        return Err("an app placed its own surface while a window manager exists");
+    }
+    if dcall(app, &[op::PLACE_ANY, id, 10, 10, 255, 0], &mut []) != Err(Error::AccessDenied) {
+        return Err("an app used PLACE_ANY");
+    }
+    sys::object_wait_one(event, signal::SIGNALED, clock_ns() + 2_000_000_000)
+        .map_err(|_| "the window manager was not told of the new surface")?;
+    let list = |ch: Handle| -> Result<Vec<SurfaceInfo>, &'static str> {
+        let body = dcall(ch, &[op::SURFACES], &mut []).map_err(|_| "SURFACES refused")?;
+        Ok(body
+            .get(4..)
+            .unwrap_or(&[])
+            .as_chunks::<{ SurfaceInfo::SIZE }>()
+            .0
+            .iter()
+            .filter_map(|c| SurfaceInfo::decode(c))
+            .collect())
+    };
+    let want = SurfaceInfo {
+        id,
+        client,
+        width: 64,
+        height: 48,
+    };
+    if !list(wm)?.contains(&want) {
+        return Err("SURFACES does not list the app's surface with its client id");
+    }
+    dcall(wm, &[op::PLACE_ANY, id, 100, 100, 255, 3], &mut []).map_err(|_| "PLACE_ANY refused")?;
+    // motion.standard's curve, thousandths.
+    dcall(
+        wm,
+        &[op::MOVE_ANY, id, 300, 100, 140, 200, 0, 0, 1000],
+        &mut [],
+    )
+    .map_err(|_| "MOVE_ANY refused")?;
+    let _ = sys::object_signal(event, signal::SIGNALED, 0);
+    let _ = sys::handle_close(app);
+    sys::object_wait_one(event, signal::SIGNALED, clock_ns() + 2_000_000_000)
+        .map_err(|_| "the window manager was not told the app went")?;
+    if list(wm)?.iter().any(|s| s.client == client) {
+        return Err("the app's surface outlived its connection");
+    }
+    println!(
+        "m6check: window manager: claimed once, sees surface {id} of client {client}, places and moves it; apps cannot place"
+    );
     Ok(())
 }

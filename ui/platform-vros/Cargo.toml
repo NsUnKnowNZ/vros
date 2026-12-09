@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 vros-rt = { path = "../../user/rt" }
 vros-ui = { path = "../ui" }
+libm = "0.2"
 
 [lints]
 workspace = true
