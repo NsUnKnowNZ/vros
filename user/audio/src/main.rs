@@ -48,8 +48,10 @@ const DEVICE_PERIODS: u32 = 8;
 const STREAM_PERIODS: u32 = 8;
 /// How long the device keeps running after the last stream ends.
 const IDLE_STOP_NS: u64 = 1000 * MS;
-/// Retry interval for the driver.
+/// First retry interval for the driver; it doubles up to a minute, so a
+/// machine without sound wakes `audio` rarely.
 const RECONNECT_NS: u64 = 1000 * MS;
+const RECONNECT_MAX_NS: u64 = 64_000 * MS;
 
 const KEY_ACCEPT: u64 = 0;
 const KEY_DRIVER: u64 = 1;
@@ -103,6 +105,7 @@ struct Audio {
     waitset: Handle,
     device: Option<Device>,
     reconnect_at: u64,
+    reconnect_ns: u64,
     playing: Option<Playing>,
     /// When the last stream went (0: streams open, or stopped).
     idle_since: u64,
@@ -163,6 +166,7 @@ fn run() -> Result<(), String> {
         waitset,
         device: None,
         reconnect_at: 0,
+        reconnect_ns: RECONNECT_NS,
         playing: None,
         idle_since: 0,
         clients: BTreeMap::new(),
@@ -283,6 +287,7 @@ impl Audio {
                 sys::waitset_add(self.waitset, channel, signal::PEER_CLOSED, KEY_DRIVER)?;
                 self.device = Some(d);
                 self.reconnect_at = 0;
+                self.reconnect_ns = RECONNECT_NS;
                 Ok(())
             }
             Err(e) => {
@@ -320,7 +325,10 @@ impl Audio {
             if self.reconnect_at != 0 && now >= self.reconnect_at {
                 match self.connect() {
                     Ok(()) => println!("audio: {}", self.device.as_ref().map_or("", |d| &d.name)),
-                    Err(_) => self.reconnect_at = now + RECONNECT_NS,
+                    Err(_) => {
+                        self.reconnect_ns = (self.reconnect_ns * 2).min(RECONNECT_MAX_NS);
+                        self.reconnect_at = now + self.reconnect_ns;
+                    }
                 }
             }
             return;
