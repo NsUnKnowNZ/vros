@@ -1,0 +1,15 @@
+[package]
+name = "notes"
+description = "Example package (M14): one-line notes kept in your home directory."
+version = "0.3.2"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "notes"
+test = false
+bench = false
+
+[lints]
+workspace = true

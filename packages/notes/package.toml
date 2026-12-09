@@ -1,0 +1,12 @@
+[package]
+name = "notes"
+version = "0.3.2"
+description = "One-line notes kept in your home directory"
+license = "MIT OR Apache-2.0"
+source = "https://github.com/NsUnKnowNZ/vros/tree/main/packages/notes"
+
+[[app]]
+name = "notes"
+description = "notes: list them; notes add TEXT: add one; notes clear"
+image = "bin/notes"
+permissions = ["home"]

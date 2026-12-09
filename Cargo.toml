@@ -39,6 +39,8 @@ members = [
     "shared/edid",
     "shared/qoi",
     "shared/pkg",
+    "packages/hello",
+    "packages/notes",
     "user/net",
     "user/input",
     "user/input-virtio",

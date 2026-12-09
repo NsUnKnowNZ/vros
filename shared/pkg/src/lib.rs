@@ -292,6 +292,67 @@ impl Meta {
         if out.is_empty() { Ok(meta) } else { Err(out) }
     }
 
+    /// `package.toml` as written in a source tree: `[package]` without
+    /// `commit` and `toolchain`, which `cargo xtask package` fills in.
+    /// Checked as [`Meta::parse`] checks the result.
+    pub fn from_template(text: &str, commit: &str, toolchain: &str) -> Result<Meta, Vec<Problem>> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct TemplateInfo {
+            name: String,
+            version: String,
+            description: String,
+            license: String,
+            source: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Template {
+            package: TemplateInfo,
+            #[serde(default)]
+            app: Vec<App>,
+        }
+        let t: Template = toml::from_str(text).map_err(|e| alloc::vec![syntax(PACKAGE_TOML, e)])?;
+        let meta = Meta {
+            package: Info {
+                name: t.package.name,
+                version: t.package.version,
+                description: t.package.description,
+                license: t.package.license,
+                source: t.package.source,
+                commit: commit.to_string(),
+                toolchain: toolchain.to_string(),
+            },
+            app: t.app,
+        };
+        Meta::parse(&meta.to_toml())
+    }
+
+    /// As TOML, the form packages carry.
+    pub fn to_toml(&self) -> String {
+        let p = &self.package;
+        let mut out = format!(
+            "[package]\nname = {}\nversion = {}\ndescription = {}\nlicense = {}\nsource = {}\ncommit = {}\ntoolchain = {}\n",
+            quoted(&p.name),
+            quoted(&p.version),
+            quoted(&p.description),
+            quoted(&p.license),
+            quoted(&p.source),
+            quoted(&p.commit),
+            quoted(&p.toolchain)
+        );
+        for a in &self.app {
+            out.push_str(&format!(
+                "\n[[app]]\nname = {}\ndescription = {}\nimage = {}\npermissions = {}\n",
+                quoted(&a.name),
+                quoted(&a.description),
+                quoted(&a.image),
+                list(&a.permissions)
+            ));
+        }
+        out
+    }
+
     /// The version (checked by [`Meta::parse`]).
     pub fn version(&self) -> Version {
         Version::parse(&self.package.version).unwrap_or(Version(0, 0, 0))

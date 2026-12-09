@@ -54,6 +54,8 @@ jobs:
         run: cargo xtask repro
       - name: Rebuild the test image for comparison
         run: cargo xtask build --test
+      - name: Build the M14 test packages for comparison
+        run: cargo xtask package packages/hello packages/notes
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -70,6 +72,7 @@ jobs:
             build/*-actual.png
             build/vros-test.img.sha256
             build/pieces/
+            build/packages/*.vpkg
 
   windows:
     runs-on: windows-2025
@@ -101,6 +104,8 @@ jobs:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg
           VROS_TEST_TIMEOUT: "90"
+      - name: Build the M14 test packages for comparison
+        run: cargo xtask package packages/hello packages/notes
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -117,6 +122,7 @@ jobs:
             build/*-actual.png
             build/vros-test.img.sha256
             build/pieces/
+            build/packages/*.vpkg
 
   linux-checks:
     name: linux ${{ matrix.group.name }}
@@ -272,6 +278,10 @@ jobs:
             diff <(objdump -d --no-show-raw-insn "$l" 2>&1 | sed 1,2d) <(objdump -d --no-show-raw-insn "$w" 2>&1 | sed 1,2d) | head -120 || true
             diff <(strings -n 6 "$l") <(strings -n 6 "$w") | head -40 || true
             echo "::endgroup::"
+          done
+          for l in linux-results/packages/*.vpkg; do
+            w=windows-results/packages/$(basename "$l")
+            if cmp -s "$l" "$w"; then echo "$(basename "$l"): identical package"; else echo "$(basename "$l"): packages differ"; status=1; fi
           done
           a=$(cut -d' ' -f1 linux-results/vros-test.img.sha256)
           b=$(cut -d' ' -f1 windows-results/vros-test.img.sha256)

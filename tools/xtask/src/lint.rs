@@ -224,7 +224,7 @@ fn clippy() -> Result<()> {
     let library = crate::sysroot::prepare()?;
     let std_run: (&[&str], &str, &[&str]) = (
         &[
-            "stdcheck", "fs", "m3exit", "mkfs", "m8check", "m9check", "theme",
+            "stdcheck", "fs", "m3exit", "mkfs", "m8check", "m9check", "theme", "hello", "notes",
         ],
         &user_target,
         &[

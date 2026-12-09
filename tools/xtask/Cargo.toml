@@ -13,6 +13,7 @@ sha2 = "0.10"
 vros-archive = { path = "../../shared/archive", features = ["alloc"] }
 vros-blake3 = { path = "../../shared/blake3" }
 vros-manifest = { path = "../../user/manifest" }
+vros-pkg = { path = "../../shared/pkg" }
 vros-qoi = { path = "../../shared/qoi" }
 vros-theme = { path = "../../ui/theme" }
 vros-tokens = { path = "../../ui/tokens" }

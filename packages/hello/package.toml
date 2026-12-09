@@ -1,0 +1,12 @@
+[package]
+name = "hello"
+version = "1.0.0"
+description = "Prints a greeting and where it runs from"
+license = "MIT OR Apache-2.0"
+source = "https://github.com/NsUnKnowNZ/vros/tree/main/packages/hello"
+
+[[app]]
+name = "hello"
+description = "Prints a greeting and where it runs from"
+image = "bin/hello"
+permissions = []

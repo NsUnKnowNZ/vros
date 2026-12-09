@@ -14,6 +14,9 @@
 //! cargo xtask sysroot            prepare the patched std sources (target/vros-std)
 //! cargo xtask theme-check [DIR]  validate a theme (default system/themes/graphite; DESIGN.md §9.4)
 //! cargo xtask soak [--hours H | --minutes M]  the M13 soak (default 3 hours)
+//! cargo xtask package <dir>...   build a package (packages/<name>) into build/packages
+//! cargo xtask sign-index <dir> [--key F]  write index.toml + index.sig for the packages in <dir>
+//! cargo xtask serve <dir> [--port N]  plain HTTP for a package repository
 //! ```
 #![forbid(unsafe_code)]
 
@@ -22,6 +25,7 @@ mod crates;
 mod disk;
 mod image;
 mod lint;
+mod package;
 mod qemu;
 mod screen;
 mod sysroot;
@@ -174,12 +178,15 @@ fn main() -> ExitCode {
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
+        Some("package") => package::package_cmd(&args[1..]),
+        Some("sign-index") => package::sign_index_cmd(&args[1..]),
+        Some("serve") => package::serve_cmd(&args[1..]),
         Some("shell-host") => shell_host(),
         Some("theme-check") => theme_check(std::env::args().nth(2)),
         Some("sysroot") => sysroot::prepare().map(|_| ()),
         _ => {
             println!(
-                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m8-crash | --m9 | --m10] | run | mkfs <file> [--size MiB] | fsck <file> | test [--bless | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m9 | --m10] | repro | lint | sysroot | theme-check [DIR] | shell-host [--scale S] [--size WxH]>"
+                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m8-crash | --m9 | --m10] | run | mkfs <file> [--size MiB] | fsck <file> | test [--bless | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m9 | --m10] | repro | lint | sysroot | theme-check [DIR] | package <dir>... | sign-index <dir> [--key F] | serve <dir> [--port N] | shell-host [--scale S] [--size WxH]>"
             );
             Ok(())
         }

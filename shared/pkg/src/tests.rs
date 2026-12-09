@@ -105,7 +105,9 @@ image = "x"
     assert!(w.iter().any(|s| s.contains("\"home\" asked for twice")));
     assert!(w.iter().any(|s| s.contains("listed twice")));
     assert!(w.iter().any(|s| s.contains("image \"/abs\" is not a path")));
-    assert!(whats(Meta::parse(HELLO.split("[[app]]").next().unwrap()))[0].starts_with("no [[app]]"));
+    assert!(
+        whats(Meta::parse(HELLO.split("[[app]]").next().unwrap()))[0].starts_with("no [[app]]")
+    );
     // Unknown keys are errors.
     let extra = HELLO.replace("[[app]]", "colour = \"red\"\n[[app]]");
     assert!(whats(Meta::parse(&extra))[0].contains("colour"));
@@ -429,4 +431,23 @@ fn gc_and_current() {
     for bad in ["", "0", "x", "-1"] {
         assert_eq!(parse_current(bad), None);
     }
+}
+
+#[test]
+fn template_gets_commit_and_toolchain() {
+    let template = HELLO
+        .replace("commit = \"abc123\"\n", "")
+        .replace("toolchain = \"nightly-2026-11-01\"\n", "");
+    let m = Meta::from_template(&template, "deadbeef", "nightly-2026-12-01").unwrap();
+    assert_eq!(m.package.commit, "deadbeef");
+    assert_eq!(m.package.toolchain, "nightly-2026-12-01");
+    assert_eq!(Meta::parse(&m.to_toml()).unwrap(), m);
+    // A template naming the commit itself is refused.
+    assert!(Meta::from_template(HELLO, "x", "y").is_err());
+    assert_eq!(
+        Meta::parse(HELLO).unwrap().to_toml(),
+        Meta::parse(&Meta::parse(HELLO).unwrap().to_toml())
+            .unwrap()
+            .to_toml()
+    );
 }
