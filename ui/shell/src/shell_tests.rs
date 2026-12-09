@@ -652,3 +652,28 @@ fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
     assert_eq!(h.saved.len(), 1);
     assert!(s.apply_settings(&mut p, &mut h, "volume = 400").is_err());
 }
+
+#[test]
+fn vros_close_closes_the_focused_window_or_a_named_one() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    let run = |s: &mut Shell<'_>, p: &mut Fake, h: &mut Apps, line: &str| {
+        s.execute(p, h, &Command::parse(line).unwrap())
+    };
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    let (a, b) = (WinId(1), WinId(2));
+    assert_eq!(s.model().focused(), Some(b));
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros close task1/term").unwrap(),
+        "closed task1/term"
+    );
+    assert_eq!(h.closed, [a]);
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros close").unwrap(),
+        "closed task1/term"
+    );
+    assert_eq!(h.closed, [a, b]);
+    assert!(s.model().task().windows.is_empty());
+}

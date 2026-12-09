@@ -188,6 +188,27 @@ fn hda_has_use_timer() -> bool {
     })
 }
 
+/// The window `cargo xtask run` opens: `VROS_DISPLAY` if set, else GTK
+/// with the keyboard grabbed while the pointer is over the window. Without
+/// the grab the host keeps the Windows/Super key combinations VROS uses
+/// (on Windows 11 `Win+W` opens Widgets, so `Super+W` never closed a
+/// window); QEMU's GTK window hooks the keyboard only while grabbed.
+/// `None` (QEMU's default) when this QEMU has no GTK display.
+fn interactive_display() -> Option<String> {
+    if let Ok(d) = std::env::var("VROS_DISPLAY") {
+        return Some(d);
+    }
+    let help = Command::new(qemu_binary())
+        .args(["-display", "help"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let gtk = String::from_utf8_lossy(&help.stdout)
+        .lines()
+        .any(|l| l.trim() == "gtk");
+    gtk.then(|| "gtk,grab-on-hover=on".to_string())
+}
+
 /// A USB machine (docs/plans/M11.md): an xHCI controller with a hub
 /// holding a keyboard and a tablet in place of the virtio input devices,
 /// and `stick` (a raw image) as a drive QMP can plug in as `usb-storage`
@@ -429,6 +450,9 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
     match mode {
         Mode::Interactive => {
             cmd.args(["-serial", "stdio"]);
+            if let Some(d) = interactive_display() {
+                cmd.args(["-display", &d]);
+            }
             cmd.stdin(Stdio::inherit()).stdout(Stdio::inherit());
         }
         Mode::Test { qmp, serial, .. } => {
