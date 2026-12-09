@@ -22,6 +22,7 @@ mod m12;
 mod m7;
 mod m8;
 mod m9;
+mod metrics;
 
 use crate::screen::{Rgb, screendump};
 use crate::{Result, build, qemu, root};
@@ -1747,6 +1748,16 @@ pub fn run_default() -> Result<()> {
         Ok(())
     } else {
         Err("default image check FAILED (reports in build/)".into())
+    }
+}
+
+/// `cargo xtask test --metrics` (docs/plans/M13.md step 1).
+pub fn run_metrics() -> Result<()> {
+    if metrics::run()? {
+        println!("metrics: PASSED (reports in build/)");
+        Ok(())
+    } else {
+        Err("metrics FAILED (reports in build/)".into())
     }
 }
 

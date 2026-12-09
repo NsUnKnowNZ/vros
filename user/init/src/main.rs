@@ -18,11 +18,12 @@ use vros_rt::{
 vros_rt::entry!(main);
 
 fn main() -> i32 {
-    if vros_rt::startup_arg() & init_arg::IDLE_CHECK != 0 {
-        return idle_check();
-    }
-    if let Some(code) = supervisor() {
+    let measure = vros_rt::startup_arg() & init_arg::IDLE_CHECK != 0;
+    if let Some(code) = supervisor(measure) {
         return code;
+    }
+    if measure {
+        return idle_check();
     }
     println!(
         "init: running at CPL {}",
@@ -77,6 +78,29 @@ fn main() -> i32 {
 /// (ROADMAP.md M2: whole-system wake-ups at most 5/s over 60 s with only
 /// `init` running, idle). `init` sleeps on its own 60 s deadline, the only
 /// timer in the system, then reads the kernel's counters.
+/// The metrics image: the desktop is left alone for `SETTLE` seconds after
+/// the supervisor starts (services, drivers and the shell come up and
+/// settle), then measured idle for 60 s like the idle test image, with the
+/// kernel's own memory.
+fn desktop_check() {
+    const SETTLE: u64 = 30;
+    println!("init: desktop check: waiting {SETTLE} s for the desktop to settle");
+    if let Ok(event) = sys::event_create() {
+        let _ = sys::object_wait_one(event, signal::SIGNALED, clock_ns() + SETTLE * 1_000_000_000);
+        let _ = sys::handle_close(event);
+    }
+    let _ = idle_check();
+    if let Ok(s) = sys::system_stats(startup::ACCOUNT) {
+        println!(
+            "measure: footprint::kernel_kib {} ({} processes, {} threads)",
+            s.kernel_bytes / 1024,
+            s.processes,
+            s.threads
+        );
+    }
+    println!("init: desktop check done");
+}
+
 fn idle_check() -> i32 {
     const SECONDS: u64 = 60;
     let stats = || {
@@ -147,13 +171,19 @@ fn archive() -> Option<Archive<'static>> {
 
 /// Starts `bin/supervisor` and waits for it; returns its exit code, or
 /// `None` when the image has no supervisor.
-fn supervisor() -> Option<i32> {
+/// Starts the supervisor and waits for it, if the image has one. With
+/// `measure` (the metrics image: the default desktop with the idle flag),
+/// the desktop is measured idle first (ARCHITECTURE.md §12).
+fn supervisor(measure: bool) -> Option<i32> {
     let archive = archive()?;
     let Some(Node::File(file)) = archive.lookup(b"bin/supervisor") else {
         return None;
     };
     Some(match start_supervisor(&file) {
         Ok(p) => {
+            if measure {
+                desktop_check();
+            }
             let code = process::wait(p).unwrap_or(-1);
             println!("init: supervisor exited with {code}");
             code as i32

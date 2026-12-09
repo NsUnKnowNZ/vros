@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 11;
+pub const ABI_VERSION: u32 = 12;
 
 /// System call numbers.
 pub mod nr {
@@ -1217,11 +1217,14 @@ pub struct SystemStats {
     pub interrupts: u64,
     /// Thread wake-ups from sleep.
     pub wakeups: u64,
+    /// RAM the kernel itself uses, bytes: frames in use that user space
+    /// does not hold, plus the frame allocator's metadata.
+    pub kernel_bytes: u64,
 }
 
 impl SystemStats {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 80;
+    pub const SIZE: usize = 88;
 
     /// Encodes into `out`.
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
@@ -1237,6 +1240,7 @@ impl SystemStats {
             self.threads,
             self.interrupts,
             self.wakeups,
+            self.kernel_bytes,
         ] {
             p.u64(v);
         }
@@ -1256,6 +1260,7 @@ impl SystemStats {
             threads: g.u64(),
             interrupts: g.u64(),
             wakeups: g.u64(),
+            kernel_bytes: g.u64(),
         }
     }
 }

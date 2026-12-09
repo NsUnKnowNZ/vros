@@ -648,6 +648,9 @@ pub enum Kind {
     /// `build/vros-m12-anim.img`: `m5check --outputs`, an animation on
     /// two outputs at once (`tools/m12/anim.toml`).
     M12Anim,
+    /// `build/vros-metrics.img`: the default system with the idle flag:
+    /// `init` measures the settled desktop (ARCHITECTURE.md §12; M13).
+    Metrics,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -696,7 +699,8 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M10
         | Kind::M11
         | Kind::M12
-        | Kind::M12Anim => Some(system_archive(&target_dir, kind)?),
+        | Kind::M12Anim
+        | Kind::Metrics => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -707,7 +711,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     if kind == Kind::Suite {
         config.push_str("kernel_tests = true\n");
     }
-    if kind == Kind::Idle {
+    if kind == Kind::Idle || kind == Kind::Metrics {
         config.push_str("idle_check = true\n");
     }
     let pieces = [
@@ -743,6 +747,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let name: String = match kind {
         Kind::M5Shell(s) => format!("vros-m5-shell-{}.{}.img", s / 1000, s % 1000 / 100),
         Kind::Normal => "vros.img".into(),
+        Kind::Metrics => "vros-metrics.img".into(),
         Kind::Test => "vros-test.img".into(),
         Kind::Suite => "vros-suite.img".into(),
         Kind::Idle => "vros-idle.img".into(),

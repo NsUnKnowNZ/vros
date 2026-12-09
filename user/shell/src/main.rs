@@ -1295,12 +1295,17 @@ fn run() -> Result<(), &'static str> {
             Some(Event::Frame { .. }) if !shown => {
                 shown = true;
                 let o = p.output();
+                // The clock reading lets the harness add up the boot to
+                // the desktop: bootloader, kernel up to init (whose line
+                // gives the clock then), and this.
+                let now = clock_ns();
                 println!(
-                    "shell: ready at {}x{} scale {} ({} ms)",
+                    "shell: ready at {}x{} scale {} ({} ms; clock {} us)",
                     o.width,
                     o.height,
                     o.scale,
-                    (clock_ns() - start) / 1_000_000
+                    (now - start) / 1_000_000,
+                    now / 1000
                 );
             }
             Some(Event::Wake(KEY_WM)) => {

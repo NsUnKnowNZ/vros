@@ -789,6 +789,10 @@ fn system_stats(root: &Account) -> SystemStats {
         threads: stats.threads,
         interrupts: sched::interrupt_count(),
         wakeups: stats.wakeups,
+        kernel_bytes: (frames.total - frames.free)
+            .saturating_sub(vros_keel::user::user_pages())
+            .saturating_add(frames.metadata)
+            * 4096,
     }
 }
 

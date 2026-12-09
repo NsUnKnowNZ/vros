@@ -147,7 +147,8 @@ fn main(boot_info: u64) -> ! {
     let loader_ms = clock::tsc_interval_ms(info.boot_tsc, entry_tsc);
     let kernel_ms = clock::tsc_interval_ms(entry_tsc, now);
     kprintln!(
-        "kernel: init spawned (pid 1); boot timeline: bootloader {loader_ms} ms, kernel {kernel_ms} ms"
+        "kernel: init spawned (pid 1); boot timeline: bootloader {loader_ms} ms, kernel {kernel_ms} ms (clock {} us)",
+        clock::now_ns() / 1000
     );
     if init.start_thread(&thread).is_err() {
         fail(format_args!("kernel: FATAL: cannot start init's thread"));

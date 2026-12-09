@@ -56,10 +56,20 @@ pub struct UserPage {
     device: bool,
 }
 
+/// Memory pages user space holds now (for the kernel's own share of RAM:
+/// what is in use and not here).
+static USER_PAGES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// How many memory pages (not device pages) user space holds.
+pub fn user_pages() -> u64 {
+    USER_PAGES.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 impl UserPage {
     /// A fresh zeroed page.
     pub fn new() -> Option<Arc<Self>> {
         frames::alloc().map(|phys| {
+            USER_PAGES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             Arc::new(Self {
                 phys,
                 device: false,
@@ -120,6 +130,7 @@ impl UserPage {
 impl Drop for UserPage {
     fn drop(&mut self) {
         if !self.device {
+            USER_PAGES.fetch_sub(1, core::sync::atomic::Ordering::Relaxed);
             let _ = frames::free(self.phys);
         }
     }
