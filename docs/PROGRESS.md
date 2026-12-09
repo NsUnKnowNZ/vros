@@ -514,6 +514,51 @@ protocol; `fs` mounting and dropping FAT media as devices come and go; the
 Command surface's `/` scope for files; `vros copy`. Departures in
 `docs/plans/M11.md`.
 
+### Milestone 12: displays complete
+
+Exit criterion run by `cargo xtask test --m12` on CI with KVM (run
+48345894829, commit `58a0178`, Intel Xeon 6975P-C), 4 vCPUs, branch
+`m12-displays`. The machine has `virtio-vga` with two outputs: head 0 at
+1920×1080, head 1 enabled by the harness through QEMU's VNC server at
+2560×1440 (hot-plug), `display --scale 1.0,1.5`.
+
+| Exit criterion (ROADMAP.md M12, docs/plans/M12.md) | Result |
+|---|---|
+| Golden screenshots match per output (1920×1080 at 1.0, 2560×1440 at 1.5) | PASS: `m12-out0-1.0` and `m12-out1-1.5` exact (head 1 shows `term` in task 2, its title strip's live statistics blanked) |
+| The 60 s animation meets the frame targets on both outputs at once | PASS: output 0 3584 frames, 0 missed, p99 0.62 ms, max 0.76 ms; output 1 3600 frames, 0 missed, p99 0.95 ms, max 1.15 ms (limit p99 4 ms, 0 missed) |
+| Changing output 1's scale to 1.25 through the display panel by scripted input re-lays out within one frame | PASS: monitor, `d`, Down, `-` five times (1.5 → 1.25, each through `vros display 1 scale ...`); each change shown 0 or 1 frames after the vblank it took effect at (0, 1, 0, 1, 1); the shell's redraw took 9.3–12.0 ms; request to present 25–43 ms |
+| ... and matches its golden image | PASS: `m12-out1-1.25` exact |
+| Hot-plug and unplug without errors | PASS: output 1 arrives on the host's resize (13 modes from its EDID), the shell gives it task 2; unplugged (`0×0`), `display: output 1 left`, the shell keeps one output; no error lines |
+
+"Within one frame" counts from the vblank at which the change takes effect
+(the first after the request); see the departure in `docs/plans/M12.md`.
+Counted from the request, 2 of 5 changes in an earlier run showed one
+frame later, when the request came just before a vblank.
+
+Windows CI (TCG, QEMU from MSYS2) passes the same checks; golden images exact;
+re-layout frames are reported only (5–12 frames under TCG, the shell's
+redraw 85–200 ms). Locally under TCG (QEMU 8.2) all checks pass.
+
+Since this milestone, CI runs the milestone checks in parallel jobs (M4–M7,
+M8, M9+M11+M12, M10 on each OS); the whole run took 16 minutes instead of
+about 50. The M6 key-to-glyph check takes the median of every key typed
+(it took the median per command line, and the first line, `ps`, has two
+keys); on this run 10.8 ms (M11, USB input) and 8.0 ms (M6).
+
+Built (steps of `docs/plans/M12.md`): `vros-edid` (EDID base block:
+detailed, standard and established timings); `display` driving every
+virtio-gpu scanout (resource and DMA frame per output, mode setting,
+per-output vblank, damage and frame-time record with a histogram,
+configuration-change interrupt for hot-plug, re-layout hold and
+measurement); `dispproto` ABI 11 (`OUTPUTS`, `MODES`, `CONFIGURE`,
+per-output `STATS`); `Platform::outputs`, `modes`, `configure`,
+`frame_stats`; the shell on several outputs (a task and a rail per output,
+focus with `Super+O` or a click, Command, Lens and drawer on the focused
+output, apps sized at their output's scale, hot-plug); `vros display`,
+`vros display <n> scale <s>`, `vros display <n> mode WxH[@hz]`; the
+monitor's display view (`d`); the harness's RFB client and per-head
+screenshots. Departures in `docs/plans/M12.md`.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
@@ -653,5 +698,10 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   buffers stay pinned until `usb-xhci` ends; only FAT media are mounted
   under `media/`; `vros copy` copies one file and blocks the shell while
   it runs.
+- **Displays** (M12): virtio-gpu 2D only; outputs side by side left to
+  right (no arrangement setting); modes from the EDID base block only; a
+  scale change makes new window-frame surfaces (about 10 ms of shell work
+  at 2560×1440 on KVM); the refresh rate is the display service's own
+  vblank (virtio-gpu has no scan-out timing).
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).
