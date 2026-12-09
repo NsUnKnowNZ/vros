@@ -134,6 +134,10 @@ pub struct Service {
     /// The system shuts down when this service ends (test images).
     #[serde(default)]
     pub shutdown_on_exit: bool,
+    /// A CPU reservation granted to it, handed over as capability
+    /// `reservation` (the supervisor makes it from its `sched-control`).
+    #[serde(default)]
+    pub reserve: Option<Reserve>,
 }
 
 /// Which devices a driver is for.
@@ -147,7 +151,7 @@ pub struct PciMatch {
 }
 
 /// A CPU reservation (ARCHITECTURE.md §5.2, the Reserved class) granted to
-/// a driver: `budget_us` of CPU time every `period_us`.
+/// a driver or service: `budget_us` of CPU time every `period_us`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Reserve {
@@ -218,7 +222,7 @@ pub const SPAWN_HANDLES_MAX: usize = 16;
 /// the log channel, and one per capability (`spawn` passes the service's
 /// account; `namespace:` the directory).
 pub fn passed_handles(s: &Service) -> usize {
-    2 + s.capabilities.len()
+    2 + s.capabilities.len() + usize::from(s.reserve.is_some())
 }
 
 /// The service a `connect:<service>` or `namespace:<service>` capability
@@ -270,6 +274,11 @@ impl Manifest {
             }
             if passed_handles(s) > SPAWN_HANDLES_MAX {
                 return Err(ManifestError::TooManyCapabilities(s.name.clone()));
+            }
+            if let Some(r) = s.reserve
+                && (r.budget_us == 0 || r.budget_us > r.period_us)
+            {
+                return Err(ManifestError::BadReserve(s.name.clone()));
             }
             for c in &s.capabilities {
                 match connect_target(c) {

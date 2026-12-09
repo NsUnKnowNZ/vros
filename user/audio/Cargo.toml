@@ -1,0 +1,18 @@
+[package]
+name = "audio"
+description = "The audio service: mixes clients' streams with per-stream and master volume into an audio driver's ring, in a CPU reservation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "audio"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+
+[lints]
+workspace = true

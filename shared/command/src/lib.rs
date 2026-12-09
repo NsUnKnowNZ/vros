@@ -114,6 +114,11 @@ pub enum Command {
     Svc(SvcVerb, String),
     /// The network panel: link, address, and each program's sockets.
     Net,
+    /// The audio panel: device, under-runs, volumes, each stream.
+    Audio,
+    /// Sets the volume (percent, 0-100) of `master` or a stream
+    /// (`client/name`).
+    AudioVolume { target: String, percent: u32 },
 }
 
 /// Why a line is not a command: what was expected, at which word (from 0,
@@ -378,6 +383,25 @@ impl Command {
             }
             "ps" => Command::Ps,
             "net" => Command::Net,
+            "audio" => match w.words.get(w.at) {
+                None => Command::Audio,
+                Some(_) => {
+                    let verb = w.next("volume")?;
+                    if verb != "volume" {
+                        w.at -= 1;
+                        return w.err("expected volume");
+                    }
+                    let target = w.next("master or a stream such as player/music")?.to_string();
+                    let value = w.next("a volume such as 50%")?;
+                    match value.strip_suffix('%').and_then(|v| v.parse::<u32>().ok()) {
+                        Some(percent) if percent <= 100 => Command::AudioVolume { target, percent },
+                        _ => {
+                            w.at -= 1;
+                            return w.err("expected a volume from 0% to 100%");
+                        }
+                    }
+                }
+            },
             "svc" => match w.next("list, on, off or log")? {
                 "list" => Command::SvcList,
                 v @ ("on" | "off" | "log") => {
@@ -396,7 +420,7 @@ impl Command {
             },
             _ => {
                 w.at -= 1;
-                return w.err("expected task, run, proc, ps, svc or net");
+                return w.err("expected task, run, proc, ps, svc, net or audio");
             }
         };
         w.end()?;
@@ -430,6 +454,7 @@ impl Command {
             self,
             Command::Ps
                 | Command::Net
+                | Command::Audio
                 | Command::SvcList
                 | Command::Proc(Verb::Why | Verb::Log, _)
                 | Command::Svc(SvcVerb::Log, _)
@@ -468,6 +493,10 @@ impl fmt::Display for Command {
             Command::Ps => write!(f, "vros ps"),
             Command::SvcList => write!(f, "vros svc list"),
             Command::Net => write!(f, "vros net"),
+            Command::Audio => write!(f, "vros audio"),
+            Command::AudioVolume { target, percent } => {
+                write!(f, "vros audio volume {target} {percent}%")
+            }
             Command::Svc(v, name) => write!(
                 f,
                 "vros svc {} {name}",

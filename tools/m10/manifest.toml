@@ -1,0 +1,53 @@
+# Manifest of the M10 exit image (`cargo xtask test --m10`, docs/plans/M10.md
+# step 6). The harness gives the machine an Intel HDA sound card whose
+# output QEMU writes to a WAV file. `m10tone` plays 1 kHz for TONESECONDS
+# seconds; `shell` (the same program; `audio` lets only the client named
+# shell change another program's volume, as the real shell's `vros audio
+# volume` does) sets the tone to 50% after CHANGESECONDS seconds, then
+# prints the audio panel once the tone has played out.
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept"]
+restart = "always"
+memory_mib = 128
+processes = 8
+
+[[service]]
+name = "audio"
+image = "bin/audio"
+reason = "plays programs' sound: a mixer with per-stream and master volume"
+capabilities = ["connect:devmgr", "accept"]
+depends = ["devmgr"]
+restart = "always"
+memory_mib = 32
+reserve = { budget_us = 2000, period_us = 10000 }
+
+[[service]]
+name = "m10tone"
+image = "bin/m10check"
+reason = "the M10 exit criterion: a 1 kHz tone"
+args = ["tone", "TONESECONDS"]
+capabilities = ["connect:audio"]
+depends = ["audio"]
+restart = "never"
+memory_mib = 16
+
+[[service]]
+name = "shell"
+image = "bin/m10check"
+reason = "the M10 exit criterion: a scripted volume change and the audio panel"
+args = ["volume", "CHANGESECONDS", "m10tone/tone", "50"]
+capabilities = ["connect:audio"]
+depends = ["m10tone"]
+restart = "never"
+memory_mib = 16
+shutdown_on_exit = true
+
+[[driver]]
+name = "audio-hda"
+image = "bin/audio-hda"
+pci = { vendor = 0x8086, device = 0x2668 }
+provides = "audio"

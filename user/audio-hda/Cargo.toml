@@ -1,0 +1,18 @@
+[package]
+name = "audio-hda"
+description = "Intel High Definition Audio driver (one output stream, immediate codec commands) serving the VROS PCM protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "audio-hda"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+
+[lints]
+workspace = true

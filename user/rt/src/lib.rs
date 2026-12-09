@@ -17,11 +17,12 @@ pub use vros_abi::{
     cause, class, init_arg, object_type, perm, rights, signal, startup, state, topic,
 };
 pub use vros_abi::{
-    appproto, blkproto, block, controlproto, devproto, dispproto, fsproto, inputproto, netproto,
+    appproto, audioproto, blkproto, block, controlproto, devproto, dispproto, fsproto, inputproto, netproto,
     nr, pci, superproto,
 };
 
 pub mod alloc;
+pub mod audio;
 pub mod env;
 pub mod fs;
 pub mod futex;

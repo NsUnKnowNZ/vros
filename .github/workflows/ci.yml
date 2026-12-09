@@ -57,6 +57,8 @@ jobs:
         run: cargo xtask test --m8
       - name: M9 checks (DHCP, DNS, 64 MiB HTTP GET, billing, denial)
         run: cargo xtask test --m9
+      - name: M10 checks (10 minutes of 1 kHz to a WAV file, under-runs, volume)
+        run: cargo xtask test --m10
       - name: Reproducibility (two clean builds)
         run: cargo xtask repro
       - name: Rebuild the test image for comparison
@@ -146,6 +148,13 @@ jobs:
       - name: M9 checks (TCG)
         timeout-minutes: 20
         run: cargo xtask test --m9
+        env:
+          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
+          VROS_ACCEL: tcg
+          VROS_TEST_TIMEOUT: "90"
+      - name: M10 checks (TCG)
+        timeout-minutes: 25
+        run: cargo xtask test --m10
         env:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg

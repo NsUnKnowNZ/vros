@@ -297,6 +297,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         Kind::M7 => root().join("tools").join("m7").join("manifest.toml"),
         Kind::M8Stress | Kind::M8Crash => root().join("tools").join("m8").join("manifest.toml"),
         Kind::M9 => root().join("tools").join("m9").join("manifest.toml"),
+        Kind::M10 => root().join("tools").join("m10").join("manifest.toml"),
         _ => root().join("system").join("manifest.toml"),
     };
     let mut manifest = read(&manifest)?;
@@ -318,6 +319,15 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             .replace("HTTPPORT", &http.to_string())
             .replace("DNSPORT", &dns.to_string())
             .replace("UDPPORT", &udp.to_string())
+            .into_bytes();
+    }
+    if kind == Kind::M10 {
+        // How long the tone plays and when its volume changes (the test
+        // sets them; `cargo xtask build --m10` plays 600 s, change at 300).
+        let (seconds, change) = M10_TIMES.lock().ok().and_then(|t| *t).unwrap_or((600, 300));
+        manifest = String::from_utf8_lossy(&manifest)
+            .replace("TONESECONDS", &seconds.to_string())
+            .replace("CHANGESECONDS", &change.to_string())
             .into_bytes();
     }
     let role = match kind {
@@ -357,6 +367,16 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             "bin/net-virtio".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("net-virtio", target_dir)?)?,
+        ),
+        (
+            "bin/audio-hda".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("audio-hda", target_dir)?)?,
+        ),
+        (
+            "bin/audio".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("audio", target_dir)?)?,
         ),
         (
             "bin/input-ps2".into(),
@@ -494,6 +514,13 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&std_program("m9check", target_dir)?)?,
         ));
     }
+    if kind == Kind::M10 {
+        owned.push((
+            "bin/m10check".into(),
+            vros_archive::EXECUTABLE,
+            read(&std_program("m10check", target_dir)?)?,
+        ));
+    }
     if role.is_some() {
         owned.push((
             "bin/m8check".into(),
@@ -516,6 +543,16 @@ static M9_PORTS: std::sync::Mutex<Option<(u16, u16, u16)>> = std::sync::Mutex::n
 pub fn set_m9_ports(http: u16, dns: u16, udp: u16) {
     if let Ok(mut p) = M9_PORTS.lock() {
         *p = Some((http, dns, udp));
+    }
+}
+
+static M10_TIMES: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+
+/// How many seconds the M10 image's tone plays, and after how many its
+/// volume changes.
+pub fn set_m10_times(seconds: u32, change: u32) {
+    if let Ok(mut t) = M10_TIMES.lock() {
+        *t = Some((seconds, change));
     }
 }
 
@@ -568,6 +605,9 @@ pub enum Kind {
     /// harness's HTTP, DNS and UDP servers (`tools/m9/manifest.toml`, the M9
     /// exit criterion).
     M9,
+    /// `build/vros-m10.img`: audio with `m10check` playing a tone
+    /// (`tools/m10/manifest.toml`, the M10 exit criterion).
+    M10,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -612,7 +652,8 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M7
         | Kind::M8Stress
         | Kind::M8Crash
-        | Kind::M9 => Some(system_archive(&target_dir, kind)?),
+        | Kind::M9
+        | Kind::M10 => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -672,6 +713,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M8Stress => "vros-m8-stress.img".into(),
         Kind::M8Crash => "vros-m8-crash.img".into(),
         Kind::M9 => "vros-m9.img".into(),
+        Kind::M10 => "vros-m10.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

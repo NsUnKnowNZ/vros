@@ -105,6 +105,20 @@ fn refuses_mistakes() {
 }
 
 #[test]
+fn service_reservations_are_checked() {
+    let m10 = include_str!("../../../tools/m10/manifest.toml");
+    let bad = m10.replace("budget_us = 2000", "budget_us = 20000");
+    assert_eq!(
+        Manifest::parse(&bad),
+        Err(ManifestError::BadReserve("audio".into()))
+    );
+    // A reservation is one more handle passed at start.
+    let m = Manifest::parse(m10).unwrap();
+    let audio = m.service.iter().find(|s| s.name == "audio").unwrap();
+    assert_eq!(passed_handles(audio), 2 + 2 + 1);
+}
+
+#[test]
 fn driver_reservation_and_args() {
     let text = SAMPLE.replace(
         "provides = \"block\"",
@@ -169,7 +183,7 @@ fn m6_manifest_parses() {
 fn default_manifest_parses() {
     let m = Manifest::parse(include_str!("../../../system/manifest.toml")).unwrap();
     let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["fs", "devmgr", "input", "net", "shell"]);
+    assert_eq!(names, ["fs", "devmgr", "input", "net", "audio", "shell"]);
     let drivers: Vec<&str> = m.driver.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(
         drivers,
@@ -178,10 +192,19 @@ fn default_manifest_parses() {
             "net-virtio",
             "input-virtio",
             "input-ps2",
-            "display"
+            "display",
+            "audio-hda"
         ]
     );
     assert!(m.driver[4].reserve.is_some());
+    let audio = m.service.iter().find(|s| s.name == "audio").unwrap();
+    assert_eq!(
+        audio.reserve,
+        Some(Reserve {
+            budget_us: 2000,
+            period_us: 10000
+        })
+    );
     assert!(m.service.iter().all(|s| !s.shutdown_on_exit));
 }
 
@@ -197,6 +220,7 @@ fn every_manifest_in_the_tree_parses() {
         include_str!("../../../tools/m7/manifest.toml"),
         include_str!("../../../tools/m8/manifest.toml"),
         include_str!("../../../tools/m9/manifest.toml"),
+        include_str!("../../../tools/m10/manifest.toml"),
     ];
     for (i, text) in manifests.iter().enumerate() {
         if let Err(e) = Manifest::parse(text) {

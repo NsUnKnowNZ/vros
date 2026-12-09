@@ -32,6 +32,10 @@ fn every_form_round_trips() {
         "vros svc on net",
         "vros svc off display",
         "vros svc log fs",
+        "vros net",
+        "vros audio",
+        "vros audio volume master 80%",
+        "vros audio volume player/music 0%",
     ] {
         round_trip(line);
     }
@@ -50,6 +54,15 @@ fn values_are_parsed() {
             cpu_permille: 100
         }
     );
+    assert_eq!(
+        round_trip("vros audio volume m10tone/tone 50%"),
+        Command::AudioVolume {
+            target: "m10tone/tone".into(),
+            percent: 50
+        }
+    );
+    assert!(Command::parse("vros audio volume master 101%").is_err());
+    assert!(Command::parse("vros audio loud").is_err());
     assert_eq!(parse_cpus("0-1,3"), Some(0b1011));
     assert_eq!(print_cpus(0b1011), "0-1,3");
     assert_eq!(print_cpus(1 << 63 | 1), "0,63");

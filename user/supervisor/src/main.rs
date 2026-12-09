@@ -404,6 +404,19 @@ fn spawn_with(
             }
         }
     }
+    if let Some(r) = s.spec.reserve {
+        // The user's grant (the manifest is theirs), on the last CPU, as
+        // devmgr places drivers' reservations.
+        let control = given
+            .sched_control
+            .ok_or("a reservation is granted but the supervisor has no sched-control")?;
+        let cpu = vros_rt::thread::cpus().saturating_sub(1) as u32;
+        let reservation =
+            sys::reservation_create(control, cpu, r.budget_us * 1000, r.period_us * 1000)
+                .map_err(|e| format!("no reservation: {e:?}"))?;
+        to_close.push(reservation);
+        extra.push(("reservation".into(), reservation));
+    }
     let handles: Vec<Handle> = extra.iter().map(|(_, h)| *h).collect();
     let mut sp = Spawn {
         image,

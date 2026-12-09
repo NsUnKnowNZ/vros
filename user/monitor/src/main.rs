@@ -11,7 +11,8 @@
 //! Capabilities: `display`, `app` (keys, size, close), `boot-archive`
 //! (fonts), `inspect` (what it shows), `control` (what it does).
 //!
-//! Keys: Up/Down select, `k` `p` `r` act, `s` services, Escape back.
+//! Keys: Up/Down select, `k` `p` `r` act, `s` services, `n` network,
+//! `a` audio, Escape back.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -97,8 +98,9 @@ struct Monitor {
     /// The services view, and the services as `vros svc list` gave them.
     services: Option<Vec<(String, String, String)>>,
     service_at: usize,
-    /// The network view: `vros net`'s lines.
-    network: Option<Vec<String>>,
+    /// A panel view: `n` network (`vros net`) or `a` audio (`vros audio`),
+    /// and its lines.
+    network: Option<(char, Vec<String>)>,
     /// The last command's line and answer.
     said: String,
     /// CPU and wake-ups at the last refresh, by pid, and when.
@@ -317,8 +319,8 @@ impl Monitor {
         if self.services.is_some() {
             self.services = Some(self.service_list());
         }
-        if self.network.is_some() {
-            self.network = Some(self.network_lines());
+        if let Some((key, _)) = self.network {
+            self.network = Some((key, self.panel_lines(key)));
         }
     }
 
@@ -400,9 +402,10 @@ impl Monitor {
         }
     }
 
-    /// The network panel's lines (`vros net`).
-    fn network_lines(&mut self) -> Vec<String> {
-        self.command("vros net").lines().map(String::from).collect()
+    /// A panel's lines: `n` network (`vros net`), `a` audio (`vros audio`).
+    fn panel_lines(&mut self, key: char) -> Vec<String> {
+        let line = if key == 'a' { "vros audio" } else { "vros net" };
+        self.command(line).lines().map(String::from).collect()
     }
 
     /// (name, state, what it needs) of each service.
@@ -432,8 +435,8 @@ impl Monitor {
         if !k.pressed {
             return;
         }
-        if self.network.is_some() {
-            if matches!((k.usage, k.ch), (ESCAPE, _) | (_, Some('n'))) {
+        if let Some((key, _)) = self.network {
+            if k.usage == ESCAPE || k.ch == Some(key) {
                 self.network = None;
             }
             return;
@@ -481,7 +484,7 @@ impl Monitor {
                 self.service_at = 0;
                 self.services = Some(self.service_list());
             }
-            (_, Some('n')) => self.network = Some(self.network_lines()),
+            (_, Some(c @ ('n' | 'a'))) => self.network = Some((c, self.panel_lines(c))),
             _ => {}
         }
     }
@@ -518,7 +521,7 @@ impl Monitor {
                     selected,
                     services.as_deref(),
                     service_at,
-                    network.as_deref(),
+                    network.as_ref().map(|(k, l)| (*k, l.as_slice())),
                     &why,
                     said,
                     billing,
@@ -554,7 +557,7 @@ fn draw(
     selected: Option<u64>,
     services: Option<&[(String, String, String)]>,
     service_at: usize,
-    network: Option<&[String]>,
+    network: Option<(char, &[String])>,
     why: &str,
     said: &str,
     billing: &str,
@@ -584,8 +587,8 @@ fn draw(
     let table_bottom = h - pad - bottom_lines * line;
     c.set_clip(Rect::new(0, 0, w, table_bottom));
     let mut y = pad;
-    if let Some(lines) = network {
-        text(c, pad, y, "NETWORK", muted);
+    if let Some((key, lines)) = network {
+        text(c, pad, y, if key == 'a' { "AUDIO" } else { "NETWORK" }, muted);
         y += line;
         for l in lines {
             let paint = if l.starts_with(' ') {
@@ -665,12 +668,12 @@ fn draw(
     text(c, pad, y, billing, secondary);
     let y = y + line;
     text(c, pad, y, said, primary);
-    let keys = if network.is_some() {
-        "n or Esc back"
+    let keys = if let Some((key, _)) = network {
+        if key == 'a' { "a or Esc back" } else { "n or Esc back" }
     } else if services.is_some() {
         "Up/Down select   Enter turns it off or on   s or Esc back"
     } else {
-        "Up/Down select   k stop   p pause   r resume   s services   n network   ·k kernel-measured"
+        "Up/Down select   k stop   p pause   r resume   s services   n network   a audio   ·k kernel-measured"
     };
     text(c, pad, y + line, keys, muted);
 }

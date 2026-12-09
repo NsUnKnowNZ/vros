@@ -361,6 +361,7 @@ pub mod pci {
 }
 
 pub mod appproto;
+pub mod audioproto;
 pub mod blkproto;
 pub mod block;
 pub mod controlproto;

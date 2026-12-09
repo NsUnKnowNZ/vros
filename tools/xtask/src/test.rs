@@ -17,6 +17,7 @@
 
 mod m7;
 mod m8;
+mod m10;
 mod m9;
 
 use crate::screen::{Rgb, screendump};
@@ -1703,6 +1704,11 @@ pub fn run_m8() -> Result<()> {
 /// `cargo xtask test --m9` (docs/plans/M9.md step 7).
 pub fn run_m9() -> Result<()> {
     m9::run()
+}
+
+/// `cargo xtask test --m10` (docs/plans/M10.md step 6).
+pub fn run_m10() -> Result<()> {
+    m10::run()
 }
 
 /// The input service: keymap and modifiers, auto-repeat, intents (m6check).

@@ -9,7 +9,9 @@
 //! - `spawn`: the account apps start in (one account per task below it);
 //! - `inspect`: passed on to apps that ask for it (`term`'s `ps`, `why`),
 //!   and read for `vros why`;
-//! - `supervisor`: services for `vros svc list|on|off|log`.
+//! - `supervisor`: services for `vros svc list|on|off|log`;
+//! - `network`: the network panel (`vros net`);
+//! - `connect:audio`: the audio panel and volumes (`vros audio`).
 //!
 //! An app gets its own display connection, a channel to the shell
 //! (`vros_abi::appproto`), the capabilities `etc/apps.toml` lists for it,
@@ -646,6 +648,21 @@ impl Apps {
         Ok(out)
     }
 
+    /// Runs `f` on the connection to `audio` (the shell sees every stream
+    /// and sets any volume).
+    fn audio(f: impl FnOnce(Handle) -> Result<String, Error>) -> Answer {
+        let Some(ch) = env::capability("connect:audio") else {
+            return Err((
+                Fail::Denied,
+                "the shell was not given a connection to audio".into(),
+            ));
+        };
+        f(ch).map_err(|e| match e {
+            Error::NotFound => (Fail::Failed, "no such stream".into()),
+            e => (Fail::Failed, format!("audio: {e:?}")),
+        })
+    }
+
     /// The network panel, from `net` (the shell sees every program's
     /// sockets).
     fn net_status(&self) -> Answer {
@@ -967,6 +984,15 @@ impl Host for Apps {
             Command::Ps => self.ps(model),
             Command::SvcList => self.service_table(),
             Command::Net => self.net_status(),
+            Command::Audio => Self::audio(|ch| {
+                let mut out = alloc::vec![0u8; 4096];
+                let n = vros_rt::audio::status(ch, &mut out)?;
+                Ok(String::from_utf8_lossy(&out[..n]).trim_end().into())
+            }),
+            Command::AudioVolume { target, percent } => Self::audio(|ch| {
+                vros_rt::audio::set_volume(ch, target, *percent)?;
+                Ok(format!("{target}: volume {percent}%"))
+            }),
             Command::Svc(verb, name) => {
                 let request = match verb {
                     SvcVerb::On => superproto::ON,

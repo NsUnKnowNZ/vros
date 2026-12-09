@@ -1,0 +1,15 @@
+[package]
+name = "m10check"
+description = "The M10 exit checks run inside VROS: a 1 kHz tone through the audio service, a scripted volume change, the audio panel."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "m10check"
+test = false
+bench = false
+
+[lints]
+workspace = true

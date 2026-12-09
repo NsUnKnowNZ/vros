@@ -135,6 +135,34 @@ pub fn set_disks(paths: Vec<PathBuf>) {
     }
 }
 
+static AUDIO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Gives the next test machines a sound card whose output goes to `wav`
+/// (48 kHz, 16-bit, stereo), or none.
+pub fn set_audio_wav(wav: Option<&Path>) {
+    if let Ok(mut a) = AUDIO.lock() {
+        *a = wav.map(|w| {
+            format!(
+                "wav,id=snd0,path={},out.frequency=48000,out.channels=2,out.format=s16",
+                w.display()
+            )
+        });
+    }
+}
+
+/// The `-audiodev` for the machine: the test's, or for people the host's
+/// sound (`VROS_AUDIO` names a QEMU audio driver; `dsound` on Windows,
+/// none elsewhere by default).
+fn audiodev(interactive: bool) -> Option<String> {
+    if !interactive {
+        return AUDIO.lock().ok().and_then(|a| a.clone());
+    }
+    let driver = std::env::var("VROS_AUDIO").unwrap_or_else(|_| {
+        if cfg!(windows) { "dsound" } else { "none" }.to_string()
+    });
+    Some(format!("{driver},id=snd0"))
+}
+
 fn disks() -> Vec<PathBuf> {
     DISKS.lock().map(|d| d.clone()).unwrap_or_default()
 }
@@ -250,6 +278,21 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         "-device",
         "virtio-net-pci,netdev=net0,bus=rp9,disable-legacy=on,iommu_platform=on",
     ]);
+    // M10: an Intel HDA controller with a duplex codec on the root complex
+    // (volume is the audio service's, so the codec's mixer is off). The
+    // codec moves samples when the audio backend asks for them
+    // (`use-timer=off`): with its own timer QEMU keeps an 8 KiB buffer
+    // between the two and drops it whole when the host stalls for 20 ms
+    // (seen once in a 10-minute TCG run).
+    if let Some(dev) = audiodev(matches!(mode, Mode::Interactive)) {
+        cmd.arg("-audiodev").arg(dev);
+        cmd.args([
+            "-device",
+            "intel-hda,id=hda0",
+            "-device",
+            "hda-duplex,bus=hda0.0,audiodev=snd0,mixer=off,use-timer=off",
+        ]);
+    }
     match mode {
         Mode::Interactive => {
             cmd.args(["-serial", "stdio"]);

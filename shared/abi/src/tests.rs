@@ -262,6 +262,50 @@ fn net_headers_round_trip() {
 }
 
 #[test]
+fn audio_headers_round_trip() {
+    use crate::audioproto::{pcm, stream};
+    let r = pcm::Request {
+        op: pcm::op::OPEN,
+        period_frames: 480,
+        periods: 8,
+    };
+    let mut b = [0u8; pcm::Request::SIZE];
+    r.encode(&mut b);
+    assert_eq!(pcm::Request::decode(&b), Some(r));
+    assert_eq!(pcm::Request::decode(&b[..5]), None);
+    let info = pcm::Info {
+        period_frames: 480,
+        periods: 8,
+        ring_bytes: 15360,
+        position_at: 15392,
+        map_bytes: 16384,
+    };
+    let mut b = [0u8; pcm::Info::SIZE];
+    info.encode(&mut b);
+    assert_eq!(pcm::Info::decode(&b), Some(info));
+    let head = stream::Head {
+        op: stream::op::VOLUME,
+        stream: 3,
+        value: 50,
+        len: 12,
+    };
+    let mut h = [0u8; stream::Head::SIZE];
+    head.encode(&mut h);
+    assert_eq!(stream::Head::decode(&h), Some(head));
+    let opened = stream::Opened {
+        stream: 1,
+        capacity: 3840,
+        period_frames: 480,
+        map_bytes: 16384,
+    };
+    let mut o = [0u8; stream::Opened::SIZE];
+    opened.encode(&mut o);
+    assert_eq!(stream::Opened::decode(&o), Some(opened));
+    // The ring starts after the header; the header's fields fit in it.
+    assert!(stream::VOLUME + 4 <= stream::HEADER);
+}
+
+#[test]
 fn network_errors_have_codes() {
     for code in 23..=27 {
         let e = crate::Error::from_code(code).expect("code");
