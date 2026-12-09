@@ -775,10 +775,11 @@ pub enum Kind {
     Metrics,
 }
 
-/// Builds the bootloader, kernel and init, and assembles the disk image.
-/// The system's files for `kind`: kernel ELF, init, and the boot archive
-/// when the kind has one (also what `vros-base` packs, M15).
-pub fn system_files(kind: Kind, target_dir: &Path) -> Result<(Vec<u8>, Vec<u8>, Option<Vec<u8>>)> {
+/// Kernel ELF, init, and the boot archive when the kind has one.
+pub type SystemFiles = (Vec<u8>, Vec<u8>, Option<Vec<u8>>);
+
+/// The system's files for `kind` (also what `vros-base` packs, M15).
+pub fn system_files(kind: Kind, target_dir: &Path) -> Result<SystemFiles> {
     let kernel = cargo(
         "vros-kernel",
         "x86_64-unknown-none",
@@ -822,6 +823,7 @@ pub fn system_files(kind: Kind, target_dir: &Path) -> Result<(Vec<u8>, Vec<u8>, 
     Ok((read(&kernel)?, read(&init)?, archive))
 }
 
+/// Builds the bootloader, kernel and init, and assembles the disk image.
 pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let target_dir = target_dir.map_or_else(|| root().join("target"), Path::to_path_buf);
     // /Brepro: hash-based PE timestamp instead of the build time; /DEBUG:NONE: no
