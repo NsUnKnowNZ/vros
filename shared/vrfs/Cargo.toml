@@ -1,0 +1,13 @@
+[package]
+name = "vros-vrfs"
+description = "VRFS, the native filesystem (docs/plans/M8.md): a copy-on-write B+tree with checksummed block references and an atomic superblock switch, over any block device."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-blake3 = { path = "../blake3" }
+
+[lints]
+workspace = true

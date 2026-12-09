@@ -12,6 +12,7 @@ members = [
     "shared/chacha20",
     "shared/archive",
     "shared/command",
+    "shared/vrfs",
     "user/rt",
     "user/init",
     "user/suite",
