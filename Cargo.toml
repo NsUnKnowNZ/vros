@@ -51,6 +51,7 @@ members = [
     "user/hog",
     "user/mkfs",
     "user/m8check",
+    "user/m9check",
     "ui/platform-vros",
     "ui/platform-host",
     "tools/shell-host",

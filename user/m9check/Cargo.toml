@@ -1,0 +1,18 @@
+[package]
+name = "m9check"
+description = "The M9 exit checks run inside VROS: an HTTP GET over std::net (checksum, speed, billed bytes) and a program without the network capability."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "m9check"
+test = false
+bench = false
+
+[dependencies]
+vros-blake3 = { path = "../../shared/blake3" }
+
+[lints]
+workspace = true

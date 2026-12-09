@@ -210,7 +210,7 @@ fn clippy() -> Result<()> {
     ];
     let library = crate::sysroot::prepare()?;
     let std_run: (&[&str], &str, &[&str]) = (
-        &["stdcheck", "fs", "m3exit", "mkfs", "m8check"],
+        &["stdcheck", "fs", "m3exit", "mkfs", "m8check", "m9check"],
         &user_target,
         &[
             "-Zbuild-std=std,panic_abort",
@@ -245,7 +245,7 @@ fn clippy() -> Result<()> {
 }
 
 /// Crates that go into VROS images (bootloader, kernel, programs).
-const IMAGE_CRATES: [&str; 31] = [
+const IMAGE_CRATES: [&str; 32] = [
     "vros-boot",
     "vros-kernel",
     "vros-keel",
@@ -277,6 +277,7 @@ const IMAGE_CRATES: [&str; 31] = [
     "platform-vros",
     "mkfs",
     "m8check",
+    "m9check",
 ];
 
 /// Crates for the development machine only (docs/plans/M5.md step 9).

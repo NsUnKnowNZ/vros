@@ -493,6 +493,16 @@ pub fn charge_create(account: Handle) -> Result<Handle, Error> {
     call(nr::CHARGE_CREATE, [account as usize, 0, 0, 0, 0]).map(h)
 }
 
+/// Reports network bytes received (`rx`) and sent (`tx`) for `charge`'s
+/// account (a service that moves them, such as `net`).
+pub fn charge_report(charge: Handle, rx: u64, tx: u64) -> Result<(), Error> {
+    call(
+        nr::CHARGE_REPORT,
+        [charge as usize, rx as usize, tx as usize, 0, 0],
+    )
+    .map(|_| ())
+}
+
 /// Bills the calling thread's CPU time to `charge`'s account from now on
 /// (0: back to its own).
 pub fn thread_bill_to(charge: Handle) -> Result<(), Error> {

@@ -130,6 +130,15 @@ pub mod sock {
         pub const STATUS: u8 = 13;
         /// Flags: an [`super::opt`] option; length: its value.
         pub const SET: u8 = 14;
+        /// With one handle: a `Charge` on the client's account. `net`
+        /// bills its work for this connection to it and reports the bytes
+        /// it moves (`charge_report`). `std` sends one before its first
+        /// request.
+        pub const CHARGE: u8 = 15;
+        /// Data: a name. Reply: one handle, a new connection to `net` (a
+        /// network capability) for a program this client starts; `net`
+        /// shows it as `<this client>/<name>`.
+        pub const OPEN: u8 = 16;
     }
 
     /// Request flags.

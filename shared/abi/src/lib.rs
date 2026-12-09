@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 9;
+pub const ABI_VERSION: u32 = 10;
 
 /// System call numbers.
 pub mod nr {
@@ -151,6 +151,11 @@ pub mod nr {
     /// `charge_create(account) -> h`: a charge for the account (needs
     /// `READ` on it), to pass to a service that works for it.
     pub const CHARGE_CREATE: usize = 86;
+    /// `charge_report(charge, rx, tx)`: a service reports network bytes it
+    /// received (`rx`) and sent (`tx`) for the charge's account (needs
+    /// `READ` on the charge); they add to `AccountStats::net_rx_bytes` and
+    /// `net_tx_bytes` up the account's chain.
+    pub const CHARGE_REPORT: usize = 87;
 
     /// `pci_device_get(root, address) -> h`: the function at
     /// [`pci::address`](super::pci::address) (needs `MANAGE` on the
@@ -367,6 +372,31 @@ pub mod netproto;
 pub mod superproto;
 #[cfg(test)]
 mod tests;
+
+/// Handle values no handle table hands out (real values stay below
+/// 2^31). A program that lacks a capability uses the matching value to
+/// make the call anyway: the kernel refuses it with `AccessDenied` and
+/// records the attempt in the process's denials ring, so the refusal is
+/// visible in the system's own records, not only in the program.
+pub mod absent {
+    /// First reserved value.
+    pub const FIRST: u32 = 0xFFFF_FF00;
+    /// The network capability (a channel to `net`).
+    pub const NETWORK: u32 = 0xFFFF_FF01;
+
+    /// Whether `value` is a reserved value.
+    pub fn contains(value: u32) -> bool {
+        (FIRST..u32::MAX).contains(&value)
+    }
+
+    /// The capability a reserved value stands for.
+    pub fn name(value: u32) -> Option<&'static str> {
+        match value {
+            NETWORK => Some("network"),
+            _ => None,
+        }
+    }
+}
 
 /// Handles every process starts with (all rights on its own process and
 /// account for `init`; spawned processes get what their parent grants).
@@ -1031,11 +1061,16 @@ pub struct AccountStats {
     /// CPU time this subtree's threads spent working for others (billed
     /// to their charges), ns. Not included in `cpu_ns`.
     pub cpu_for_others_ns: u64,
+    /// Network bytes received for this subtree, as reported by the
+    /// service that moved them (`charge_report`).
+    pub net_rx_bytes: u64,
+    /// Network bytes sent for this subtree, likewise.
+    pub net_tx_bytes: u64,
 }
 
 impl AccountStats {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 192;
+    pub const SIZE: usize = 208;
 
     /// Encodes into `out`.
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
@@ -1052,7 +1087,9 @@ impl AccountStats {
         self.limits.put(&mut p);
         p.u64(self.suspended)
             .u64(self.billed_cpu_ns)
-            .u64(self.cpu_for_others_ns);
+            .u64(self.cpu_for_others_ns)
+            .u64(self.net_rx_bytes)
+            .u64(self.net_tx_bytes);
     }
 
     /// Decodes from `bytes`.
@@ -1072,6 +1109,8 @@ impl AccountStats {
             suspended: g.u64(),
             billed_cpu_ns: g.u64(),
             cpu_for_others_ns: g.u64(),
+            net_rx_bytes: g.u64(),
+            net_tx_bytes: g.u64(),
         }
     }
 

@@ -922,6 +922,13 @@ name = "m8check"
 version = "0.1.0"
 
 [[package]]
+name = "m9check"
+version = "0.1.0"
+dependencies = [
+ "vros-blake3",
+]
+
+[[package]]
 name = "managed"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

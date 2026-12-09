@@ -112,6 +112,8 @@ pub enum Command {
     Ps,
     SvcList,
     Svc(SvcVerb, String),
+    /// The network panel: link, address, and each program's sockets.
+    Net,
 }
 
 /// Why a line is not a command: what was expected, at which word (from 0,
@@ -295,7 +297,7 @@ impl Command {
             w.at = 0;
             return w.err("a command starts with vros");
         }
-        let noun = w.next("task, run, proc, ps or svc")?;
+        let noun = w.next("task, run, proc, ps, svc or net")?;
         let c = match noun {
             "task" => match w.next("new, switch, stop or limit")? {
                 "new" => Command::TaskNew,
@@ -375,6 +377,7 @@ impl Command {
                 }
             }
             "ps" => Command::Ps,
+            "net" => Command::Net,
             "svc" => match w.next("list, on, off or log")? {
                 "list" => Command::SvcList,
                 v @ ("on" | "off" | "log") => {
@@ -393,7 +396,7 @@ impl Command {
             },
             _ => {
                 w.at -= 1;
-                return w.err("expected task, run, proc, ps or svc");
+                return w.err("expected task, run, proc, ps, svc or net");
             }
         };
         w.end()?;
@@ -426,6 +429,7 @@ impl Command {
         matches!(
             self,
             Command::Ps
+                | Command::Net
                 | Command::SvcList
                 | Command::Proc(Verb::Why | Verb::Log, _)
                 | Command::Svc(SvcVerb::Log, _)
@@ -463,6 +467,7 @@ impl fmt::Display for Command {
             ),
             Command::Ps => write!(f, "vros ps"),
             Command::SvcList => write!(f, "vros svc list"),
+            Command::Net => write!(f, "vros net"),
             Command::Svc(v, name) => write!(
                 f,
                 "vros svc {} {name}",

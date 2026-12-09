@@ -238,6 +238,7 @@ impl Apps {
         let mut control = None;
         let mut programs = None;
         let mut home = None;
+        let mut network = None;
         let mut caps: Vec<(&str, Handle)> = Vec::new();
         for c in &app.capabilities {
             let h = match c.as_str() {
@@ -259,6 +260,15 @@ impl Apps {
                 // so its limits cover them.
                 "spawn" => {
                     programs = sys::account_create(account, "programs").ok();
+                    continue;
+                }
+                // Its own connection to `net`.
+                "network" => {
+                    let name = format!("task{task}/{}", app.name);
+                    match vros_rt::net::open_for(name.as_bytes()) {
+                        Ok(h) => network = Some(h),
+                        Err(e) => println!("shell: {}: no network: {e:?}", app.name),
+                    }
                     continue;
                 }
                 // Its namespace: the home directory on the root volume.
@@ -296,7 +306,7 @@ impl Apps {
             ],
             namespace: home,
             spawn_account: programs,
-            network: None,
+            network,
             extra: &[],
             intent: self.intent,
         };
@@ -309,6 +319,7 @@ impl Apps {
             control,
             programs,
             home,
+            network,
         ]
         .into_iter()
         .flatten()
@@ -635,6 +646,25 @@ impl Apps {
         Ok(out)
     }
 
+    /// The network panel, from `net` (the shell sees every program's
+    /// sockets).
+    fn net_status(&self) -> Answer {
+        use vros_rt::netproto::sock::{DATA_MAX, HEAD, Head, op};
+        let mut buf = alloc::vec![0u8; HEAD + DATA_MAX];
+        let head = Head {
+            op: op::STATUS,
+            ..Head::default()
+        };
+        match vros_rt::net::call(&mut buf, &head, 0) {
+            Ok(r) => Ok(String::from_utf8_lossy(&buf[r]).trim_end().into()),
+            Err(Error::AccessDenied) => Err((
+                Fail::Denied,
+                "the shell was not given the network capability".into(),
+            )),
+            Err(e) => Err((Fail::Failed, format!("net: {e:?}"))),
+        }
+    }
+
     /// What the Lens shows: each window's app (and what it started), each
     /// task, and the processes without a window, with CPU shares since
     /// the last call.
@@ -936,6 +966,7 @@ impl Host for Apps {
             }
             Command::Ps => self.ps(model),
             Command::SvcList => self.service_table(),
+            Command::Net => self.net_status(),
             Command::Svc(verb, name) => {
                 let request = match verb {
                     SvcVerb::On => superproto::ON,

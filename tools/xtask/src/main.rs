@@ -110,6 +110,8 @@ fn main() -> ExitCode {
                 build::Kind::M8Stress
             } else if flag("--m8-crash") {
                 build::Kind::M8Crash
+            } else if flag("--m9") {
+                build::Kind::M9
             } else {
                 build::Kind::Normal
             };
@@ -148,6 +150,7 @@ fn main() -> ExitCode {
         Some("test") if flag("--m6") => test::run_m6(flag("--bless")),
         Some("test") if flag("--m7") => test::run_m7(flag("--bless")),
         Some("test") if flag("--m8") => test::run_m8(),
+        Some("test") if flag("--m9") => test::run_m9(),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
@@ -156,7 +159,7 @@ fn main() -> ExitCode {
         Some("sysroot") => sysroot::prepare().map(|_| ()),
         _ => {
             println!(
-                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m8-crash] | run | mkfs <file> [--size MiB] | fsck <file> | test [--bless | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8] | repro | lint | sysroot | theme-check [DIR] | shell-host [--scale S] [--size WxH]>"
+                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m8-crash | --m9] | run | mkfs <file> [--size MiB] | fsck <file> | test [--bless | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m9] | repro | lint | sysroot | theme-check [DIR] | shell-host [--scale S] [--size WxH]>"
             );
             Ok(())
         }

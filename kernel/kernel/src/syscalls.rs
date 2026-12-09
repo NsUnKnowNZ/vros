@@ -61,9 +61,15 @@ impl Cx {
     /// The handle `raw`, of any type.
     fn lookup(&self, raw: u64, needed: u32) -> Result<Handle, Error> {
         let value = u32::try_from(raw).unwrap_or(0);
-        self.process
-            .handle(value)
-            .ok_or_else(|| self.deny(value, needed, None, Error::BadHandle))
+        self.process.handle(value).ok_or_else(|| {
+            // A reserved value: the program says it lacks a capability.
+            let error = if vros_abi::absent::contains(value) {
+                Error::AccessDenied
+            } else {
+                Error::BadHandle
+            };
+            self.deny(value, needed, None, error)
+        })
     }
 
     /// Refuses `h` unless it carries all of `needed`.
@@ -173,6 +179,10 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::CHARGE_CREATE => {
             let a = cx.account(a0, rights::READ)?;
             cx.add(Object::Charge(Arc::new(account::Charge(a))))
+        }
+        nr::CHARGE_REPORT => {
+            cx.charge(a0, rights::READ)?.0.record_traffic(a1, a2);
+            Ok(0)
         }
         nr::THREAD_SET_POINTER => vros_keel::task::set_thread_pointer(a0)
             .map(|()| 0)

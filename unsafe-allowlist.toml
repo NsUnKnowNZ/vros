@@ -15,6 +15,8 @@
 "user/m4check" = 0     # M4 test services (unsafe only via vros_rt::entry!)
 "user/devmgr" = 0      # system service (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/blk-virtio" = 0  # driver (unsafe only via vros_rt::entry! and #[global_allocator])
+"user/net-virtio" = 0  # driver (unsafe only via vros_rt::entry! and #[global_allocator])
+"user/net" = 0         # system service (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/input-virtio" = 0 # driver (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/input-ps2" = 0   # driver (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/shell" = 0       # the shell (unsafe only via vros_rt::entry! and #[global_allocator])

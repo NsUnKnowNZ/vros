@@ -17,6 +17,7 @@
 
 mod m7;
 mod m8;
+mod m9;
 
 use crate::screen::{Rgb, screendump};
 use crate::{Result, build, qemu, root};
@@ -1697,6 +1698,11 @@ pub fn run_m7(bless: bool) -> Result<()> {
 /// 8): the 1 GiB stress test and the crash test.
 pub fn run_m8() -> Result<()> {
     m8::run()
+}
+
+/// `cargo xtask test --m9` (docs/plans/M9.md step 7).
+pub fn run_m9() -> Result<()> {
+    m9::run()
 }
 
 /// The input service: keymap and modifiers, auto-repeat, intents (m6check).

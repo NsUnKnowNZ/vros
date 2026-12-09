@@ -85,6 +85,9 @@ pub struct Account {
     pub billed_ns: AtomicU64,
     /// CPU time this subtree's threads spent for others.
     pub for_others_ns: AtomicU64,
+    /// Network bytes received and sent for this subtree (`charge_report`).
+    pub net_rx: AtomicU64,
+    pub net_tx: AtomicU64,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -123,6 +126,8 @@ impl Account {
             background: AtomicBool::new(false),
             billed_ns: AtomicU64::new(0),
             for_others_ns: AtomicU64::new(0),
+            net_rx: AtomicU64::new(0),
+            net_tx: AtomicU64::new(0),
         })
     }
 
@@ -161,6 +166,14 @@ impl Account {
         }
         for a in worker.chain() {
             a.for_others_ns.fetch_add(ns, Ordering::Relaxed);
+        }
+    }
+
+    /// Records network bytes a service moved for this account.
+    pub fn record_traffic(&self, rx: u64, tx: u64) {
+        for a in self.chain() {
+            a.net_rx.fetch_add(rx, Ordering::Relaxed);
+            a.net_tx.fetch_add(tx, Ordering::Relaxed);
         }
     }
 
@@ -206,6 +219,8 @@ impl Account {
             suspended: u64::from(self.is_suspended()),
             billed_cpu_ns: self.billed_ns.load(Ordering::Relaxed),
             cpu_for_others_ns: self.for_others_ns.load(Ordering::Relaxed),
+            net_rx_bytes: self.net_rx.load(Ordering::Relaxed),
+            net_tx_bytes: self.net_tx.load(Ordering::Relaxed),
         }
     }
 

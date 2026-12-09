@@ -43,7 +43,8 @@ pub enum Answer {
 /// Parses a response; `None` if it is not one (malformed). Returns the
 /// query id and the answer.
 pub fn parse(msg: &[u8]) -> Option<(u16, Answer)> {
-    let be16 = |i: usize| -> Option<u16> { Some(u16::from_be_bytes([*msg.get(i)?, *msg.get(i + 1)?])) };
+    let be16 =
+        |i: usize| -> Option<u16> { Some(u16::from_be_bytes([*msg.get(i)?, *msg.get(i + 1)?])) };
     let id = be16(0)?;
     let flags = be16(2)?;
     if flags & 0x8000 == 0 {

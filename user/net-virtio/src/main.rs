@@ -165,7 +165,10 @@ fn setup(device: Handle, domain: Handle) -> Setup<Driver> {
         .negotiate(F_MAC | F_STATUS)
         .map_err(at("feature negotiation"))?;
     let queue = |q: u16| Queue::new(domain, transport.queue_max(q).min(QUEUE_SIZE));
-    let mut queues = [queue(RX).map_err(at("rx queue"))?, queue(TX).map_err(at("tx queue"))?];
+    let mut queues = [
+        queue(RX).map_err(at("rx queue"))?,
+        queue(TX).map_err(at("tx queue"))?,
+    ];
     let irq = sys::interrupt_bind(device, 0).map_err(at("MSI-X entry 0"))?;
     for (i, q) in queues.iter_mut().enumerate() {
         if usize::from(q.size()) < 2 * ENTRIES as usize {
@@ -265,8 +268,8 @@ impl Driver {
             match self.share() {
                 Ok(handles) => {
                     let mut info = [0u8; Info::SIZE];
-                    self.info.link_up = self.transport.config::<u16>(CFG_STATUS) & 1 != 0
-                        || self.info.link_up;
+                    self.info.link_up =
+                        self.transport.config::<u16>(CFG_STATUS) & 1 != 0 || self.info.link_up;
                     self.info.encode(&mut info);
                     reply[4..].copy_from_slice(&info);
                     give = handles;
@@ -439,10 +442,7 @@ impl Driver {
         for q in [RX, TX] {
             let qi = usize::from(q);
             while let Some((desc, len)) = self.queues[qi].take_used() {
-                let Some(k) = self.slots[qi]
-                    .iter()
-                    .position(|s| s.busy && s.desc == desc)
-                else {
+                let Some(k) = self.slots[qi].iter().position(|s| s.busy && s.desc == desc) else {
                     continue;
                 };
                 let slot = core::mem::take(&mut self.slots[qi][k]);

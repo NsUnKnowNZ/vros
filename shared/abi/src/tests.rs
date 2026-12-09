@@ -225,6 +225,8 @@ fn account_stats_round_trip() {
         suspended: 1,
         billed_cpu_ns: 7,
         cpu_for_others_ns: 3,
+        net_rx_bytes: 4,
+        net_tx_bytes: 5,
         ..Default::default()
     };
     let mut b = [0u8; crate::AccountStats::SIZE];

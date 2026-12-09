@@ -155,3 +155,11 @@
 +++         mod vros;
 +++         pub use vros::{Pipe, pipe};
 +++     }
+
+=== std/src/sys/net/connection/mod.rs
+<<<     target_os = "motor" => {
+<<<         mod motor;
++++     target_os = "vros" => {
++++         mod vros;
++++         pub use vros::*;
++++     }

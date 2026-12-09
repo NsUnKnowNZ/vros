@@ -169,13 +169,19 @@ fn m6_manifest_parses() {
 fn default_manifest_parses() {
     let m = Manifest::parse(include_str!("../../../system/manifest.toml")).unwrap();
     let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["fs", "devmgr", "input", "shell"]);
+    assert_eq!(names, ["fs", "devmgr", "input", "net", "shell"]);
     let drivers: Vec<&str> = m.driver.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(
         drivers,
-        ["blk-virtio", "input-virtio", "input-ps2", "display"]
+        [
+            "blk-virtio",
+            "net-virtio",
+            "input-virtio",
+            "input-ps2",
+            "display"
+        ]
     );
-    assert!(m.driver[3].reserve.is_some());
+    assert!(m.driver[4].reserve.is_some());
     assert!(m.service.iter().all(|s| !s.shutdown_on_exit));
 }
 
@@ -190,6 +196,7 @@ fn every_manifest_in_the_tree_parses() {
         include_str!("../../../tools/m6/shell.toml"),
         include_str!("../../../tools/m7/manifest.toml"),
         include_str!("../../../tools/m8/manifest.toml"),
+        include_str!("../../../tools/m9/manifest.toml"),
     ];
     for (i, text) in manifests.iter().enumerate() {
         if let Err(e) = Manifest::parse(text) {

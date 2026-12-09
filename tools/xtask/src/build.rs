@@ -296,6 +296,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         Kind::M6Shell => root().join("tools").join("m6").join("shell.toml"),
         Kind::M7 => root().join("tools").join("m7").join("manifest.toml"),
         Kind::M8Stress | Kind::M8Crash => root().join("tools").join("m8").join("manifest.toml"),
+        Kind::M9 => root().join("tools").join("m9").join("manifest.toml"),
         _ => root().join("system").join("manifest.toml"),
     };
     let mut manifest = read(&manifest)?;
@@ -303,6 +304,20 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         let scale = format!("\"{}.{:03}\"", scale_milli / 1000, scale_milli % 1000);
         manifest = String::from_utf8_lossy(&manifest)
             .replace("\"SCALE\"", &scale)
+            .into_bytes();
+    }
+    if kind == Kind::M9 {
+        // The harness's servers (docs/plans/M9.md step 7) listen on ports
+        // it picks; the test sets them before building.
+        let (http, dns, udp) = M9_PORTS
+            .lock()
+            .ok()
+            .and_then(|p| *p)
+            .unwrap_or((8080, 5353, 7777));
+        manifest = String::from_utf8_lossy(&manifest)
+            .replace("HTTPPORT", &http.to_string())
+            .replace("DNSPORT", &dns.to_string())
+            .replace("UDPPORT", &udp.to_string())
             .into_bytes();
     }
     let role = match kind {
@@ -472,6 +487,13 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     if kind != Kind::M7 {
         owned.retain(|(path, _, _)| path != "bin/hog");
     }
+    if kind == Kind::M9 {
+        owned.push((
+            "bin/m9check".into(),
+            vros_archive::EXECUTABLE,
+            read(&std_program("m9check", target_dir)?)?,
+        ));
+    }
     if role.is_some() {
         owned.push((
             "bin/m8check".into(),
@@ -485,6 +507,16 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         .map(|(p, f, b)| (p.as_str(), *f, b.as_slice()))
         .collect();
     vros_archive::build(&files)
+}
+
+static M9_PORTS: std::sync::Mutex<Option<(u16, u16, u16)>> = std::sync::Mutex::new(None);
+
+/// The host ports of the M9 harness's HTTP, DNS and UDP echo servers, for
+/// the M9 image's manifest (`cargo xtask build --m9` uses 8080, 5353, 7777).
+pub fn set_m9_ports(http: u16, dns: u16, udp: u16) {
+    if let Ok(mut p) = M9_PORTS.lock() {
+        *p = Some((http, dns, udp));
+    }
 }
 
 /// Which disk image to build; they differ in `BOOT.CFG`, the first program
@@ -532,6 +564,10 @@ pub enum Kind {
     /// exit criterion).
     M8Stress,
     M8Crash,
+    /// `build/vros-m9.img`: networking with `m9check` against the
+    /// harness's HTTP, DNS and UDP servers (`tools/m9/manifest.toml`, the M9
+    /// exit criterion).
+    M9,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -575,7 +611,8 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M6Shell
         | Kind::M7
         | Kind::M8Stress
-        | Kind::M8Crash => Some(system_archive(&target_dir, kind)?),
+        | Kind::M8Crash
+        | Kind::M9 => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -634,6 +671,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M7 => "vros-m7.img".into(),
         Kind::M8Stress => "vros-m8-stress.img".into(),
         Kind::M8Crash => "vros-m8-crash.img".into(),
+        Kind::M9 => "vros-m9.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

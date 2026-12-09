@@ -1,0 +1,59 @@
+# Manifest of the M9 exit image (`cargo xtask test --m9`, docs/plans/M9.md
+# step 7). The harness serves HTTP on host port HTTPPORT, DNS on DNSPORT
+# and a UDP echo on UDPPORT; QEMU's user networking shows the host to the
+# guest as 10.0.2.2. `m9check` holds the network capability; `m9denied`
+# (the same program) does not.
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept"]
+restart = "always"
+memory_mib = 128
+processes = 8
+
+[[service]]
+name = "net"
+image = "bin/net"
+reason = "TCP/IP, DHCP and name lookups for programs holding the network capability"
+args = ["--dns", "10.0.2.2:DNSPORT"]
+capabilities = ["connect:devmgr", "accept"]
+depends = ["devmgr"]
+restart = "always"
+memory_mib = 64
+
+[[service]]
+name = "m9denied"
+image = "bin/m9check"
+reason = "the M9 exit criterion: a program without the network capability"
+args = ["denied"]
+restart = "never"
+memory_mib = 16
+
+[[service]]
+name = "m9udp"
+image = "bin/m9check"
+reason = "the M9 exit criterion: a UDP round trip"
+args = ["udp", "files.vros.test", "UDPPORT"]
+capabilities = ["network"]
+depends = ["m9denied"]
+restart = "never"
+memory_mib = 16
+
+[[service]]
+name = "m9check"
+image = "bin/m9check"
+reason = "the M9 exit criterion: an HTTP GET over std::net"
+args = ["fetch", "files.vros.test", "HTTPPORT", "/big"]
+capabilities = ["network"]
+depends = ["m9udp"]
+restart = "never"
+memory_mib = 32
+shutdown_on_exit = true
+
+[[driver]]
+name = "net-virtio"
+image = "bin/net-virtio"
+pci = { vendor = 0x1af4, device = 0x1041 }
+provides = "net"

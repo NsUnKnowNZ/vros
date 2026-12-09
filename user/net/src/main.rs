@@ -78,6 +78,8 @@ fn main() -> i32 {
 struct Peer {
     channel: Handle,
     name: String,
+    /// The client's charge (`sock::op::CHARGE`), if it gave one.
+    charge: Option<Handle>,
     /// Payload bytes received for it and sent for it.
     rx: u64,
     tx: u64,
@@ -198,7 +200,11 @@ fn run() -> Result<(), String> {
     let m = mac;
     println!(
         "net: link {} on {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}{}",
-        if nic.client.info.link_up { "up" } else { "down" },
+        if nic.client.info.link_up {
+            "up"
+        } else {
+            "down"
+        },
         m[0],
         m[1],
         m[2],
@@ -304,11 +310,18 @@ impl Net {
         }
         for _ in 0..8 {
             let now = clock_ns();
+            // While one client owns every socket, the stack's work is its.
+            let sole = self.sole_charge();
+            if let Some(c) = sole {
+                let _ = sys::thread_bill_to(c);
+            }
             if let Some(nic) = self.nic.as_mut() {
                 nic.reap();
-                self.iface
-                    .poll(now_of(now), nic, &mut self.sockets);
+                self.iface.poll(now_of(now), nic, &mut self.sockets);
                 nic.kick();
+            }
+            if sole.is_some() {
+                let _ = sys::thread_bill_to(0);
             }
             self.dhcp_events();
             self.dns_answers(now);
@@ -317,6 +330,17 @@ impl Net {
             if !progress {
                 break;
             }
+        }
+    }
+
+    /// The charge of the one client that owns every open socket, if so.
+    fn sole_charge(&self) -> Option<Handle> {
+        let mut owners = self.socks.values().map(|s| s.owner);
+        let first = owners.next()?;
+        if owners.all(|o| o == first) {
+            self.peers.get(&first)?.charge
+        } else {
+            None
         }
     }
 
@@ -474,6 +498,7 @@ impl Net {
                 Peer {
                     channel: handles[0],
                     name: String::from_utf8_lossy(&name[..got.bytes]).into_owned(),
+                    charge: None,
                     rx: 0,
                     tx: 0,
                 },
@@ -486,10 +511,40 @@ impl Net {
         let Some(channel) = self.peers.get(&key).map(|p| p.channel) else {
             return;
         };
+        let mut handles = [0 as Handle; 1];
         loop {
-            match sys::channel_recv(channel, buf, &mut [], 0) {
+            // Deadline 1: already passed, so an empty channel answers at once.
+            match sys::channel_recv(channel, buf, &mut handles, 1) {
                 Ok(got) => {
-                    let Some(head) = Head::decode(&buf[..got.bytes]) else {
+                    let head = Head::decode(&buf[..got.bytes]);
+                    if let Some(Head { op: op::CHARGE, .. }) = head
+                        && got.handles == 1
+                    {
+                        self.set_charge(key, handles[0]);
+                        let _ = reply(channel, got.call_id, Ok(Vec::new()));
+                        continue;
+                    }
+                    for &h in &handles[..got.handles] {
+                        let _ = sys::handle_close(h);
+                    }
+                    if let Some(Head { op: op::OPEN, .. }) = head {
+                        let name = String::from_utf8_lossy(&buf[HEAD.min(got.bytes)..got.bytes])
+                            .into_owned();
+                        match self.open_for(key, &name) {
+                            Ok(theirs) => {
+                                let ok = 0i32.to_le_bytes();
+                                if sys::channel_reply(channel, got.call_id, &ok, &[theirs]).is_err()
+                                {
+                                    let _ = sys::handle_close(theirs);
+                                }
+                            }
+                            Err(e) => {
+                                let _ = reply(channel, got.call_id, Err(e));
+                            }
+                        }
+                        continue;
+                    }
+                    let Some(head) = head else {
                         let _ = reply(channel, got.call_id, Err(Error::InvalidArgument));
                         continue;
                     };
@@ -518,12 +573,58 @@ impl Net {
         }
     }
 
+    /// A new connection for a program client `key` starts; returns the
+    /// end to give it.
+    fn open_for(&mut self, key: u64, name: &str) -> Result<Handle, Error> {
+        let parent = self.peers.get(&key).ok_or(Error::BadHandle)?.name.clone();
+        let (ours, theirs) = sys::channel_create()?;
+        let new = KEY_CLIENT + self.next_peer;
+        self.next_peer += 1;
+        if let Err(e) = sys::waitset_add(
+            self.waitset,
+            ours,
+            signal::READABLE | signal::PEER_CLOSED,
+            new,
+        ) {
+            let _ = sys::handle_close(ours);
+            let _ = sys::handle_close(theirs);
+            return Err(e);
+        }
+        self.peers.insert(
+            new,
+            Peer {
+                channel: ours,
+                name: format!("{parent}/{name}"),
+                charge: None,
+                rx: 0,
+                tx: 0,
+            },
+        );
+        Ok(theirs)
+    }
+
+    fn set_charge(&mut self, key: u64, charge: Handle) {
+        match self.peers.get_mut(&key) {
+            Some(p) => {
+                if let Some(old) = p.charge.replace(charge) {
+                    let _ = sys::handle_close(old);
+                }
+            }
+            None => {
+                let _ = sys::handle_close(charge);
+            }
+        }
+    }
+
     fn drop_peer(&mut self, key: u64) {
         let Some(peer) = self.peers.remove(&key) else {
             return;
         };
         let _ = sys::waitset_remove(self.waitset, key);
         let _ = sys::handle_close(peer.channel);
+        if let Some(c) = peer.charge {
+            let _ = sys::handle_close(c);
+        }
         self.held.retain(|h| h.client != key);
         let ids: Vec<u32> = self
             .socks
@@ -541,7 +642,14 @@ impl Net {
         let mut held = core::mem::take(&mut self.held);
         let mut answered = false;
         held.retain_mut(|h| {
+            let charge = self.peers.get(&h.client).and_then(|p| p.charge);
+            if let Some(c) = charge {
+                let _ = sys::thread_bill_to(c);
+            }
             let mut outcome = self.attempt(h, now);
+            if charge.is_some() {
+                let _ = sys::thread_bill_to(0);
+            }
             if outcome.is_none() && h.deadline != 0 && now >= h.deadline {
                 if let Some(id) = h.made.take() {
                     self.close(id, true);
@@ -597,7 +705,7 @@ impl Net {
             op::SEND_TO => self.send_to(h),
             op::RECV_FROM => self.recv_from(h),
             op::ADDRS => Some(self.addrs(h)),
-            op::STATUS => Some(Ok(self.status().into_bytes())),
+            op::STATUS => Some(Ok(self.status(h.client).into_bytes())),
             op::SET => Some(self.set(h)),
             _ => Some(Err(Error::InvalidArgument)),
         }
@@ -616,10 +724,12 @@ impl Net {
             match self.cache.get(&name) {
                 Some((r, until)) if *until > now => r.clone(),
                 _ => {
+                    // No queries before the address is configured.
+                    if self.lease.is_none() {
+                        return (now >= h.arrived + CONFIGURE_NS)
+                            .then_some(Err(Error::HostUnreachable));
+                    }
                     if self.dns.is_none() {
-                        if self.lease.is_none() && now < h.arrived + CONFIGURE_NS {
-                            return None;
-                        }
                         return Some(Err(Error::HostUnreachable));
                     }
                     if !self.lookups.iter().any(|l| l.name == name) {
@@ -725,9 +835,7 @@ impl Net {
         };
         let taken = self.socks.values().any(|s| match &s.kind {
             Kind::Listener { port: p, .. } => *p == port,
-            Kind::Tcp(t) => {
-                self.sockets.get::<tcp::Socket>(*t).listen_endpoint().port == port
-            }
+            Kind::Tcp(t) => self.sockets.get::<tcp::Socket>(*t).listen_endpoint().port == port,
             Kind::Udp(_) => false,
         });
         if taken {
@@ -762,7 +870,10 @@ impl Net {
             )
         })?;
         let mut fresh = Self::new_tcp();
-        let endpoint = self.sockets.get::<tcp::Socket>(backlog[ready]).listen_endpoint();
+        let endpoint = self
+            .sockets
+            .get::<tcp::Socket>(backlog[ready])
+            .listen_endpoint();
         let _ = fresh.listen(IpListenEndpoint {
             addr: endpoint.addr,
             port,
@@ -811,6 +922,9 @@ impl Net {
         if let Some(p) = self.peers.get_mut(&h.client) {
             p.rx += rx as u64;
             p.tx += tx as u64;
+            if let Some(c) = p.charge {
+                let _ = sys::charge_report(c, rx as u64, tx as u64);
+            }
         }
     }
 
@@ -1070,8 +1184,10 @@ impl Net {
         Ok(Vec::new())
     }
 
-    /// The network panel's text.
-    fn status(&self) -> String {
+    /// The network panel's text. The shell (the system's own panel) sees
+    /// every client; any other client sees its own sockets.
+    fn status(&self, viewer: u64) -> String {
+        let all = self.peers.get(&viewer).is_some_and(|p| p.name == "shell");
         let mut t = String::new();
         let m = self.mac;
         let (frames_in, frames_out) = self
@@ -1104,7 +1220,7 @@ impl Net {
             }
             None => t.push_str(" dns none\n"),
         }
-        for (key, p) in &self.peers {
+        for (key, p) in self.peers.iter().filter(|(k, _)| all || **k == viewer) {
             let _ = writeln!(t, "client {} in {} out {}", p.name, p.rx, p.tx);
             for (id, s) in self.socks.iter().filter(|(_, s)| s.owner == *key) {
                 let what = match &s.kind {
@@ -1147,4 +1263,3 @@ fn reply(channel: Handle, call: u64, result: Result<Vec<u8>, Error>) -> Result<(
     };
     sys::channel_reply(channel, call, &msg, &[])
 }
-
