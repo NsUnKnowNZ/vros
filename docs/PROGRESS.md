@@ -408,6 +408,10 @@ stay off. Departures, and what is not done from the design's §6
 (per-account disk I/O, a data cache charged to clients), in
 `docs/plans/M8.md`.
 
+Fixed after the exit run (verified by booting the default image locally:
+the shell starts): a process start passes up to 16 handles (was 8; ABI
+9), since the shell now needs 9; manifests asking for more are refused.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`

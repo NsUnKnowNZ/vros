@@ -207,6 +207,18 @@ pub enum ManifestError {
     NoDevice(String),
     /// A driver's reservation has no budget, or more budget than period.
     BadReserve(String),
+    /// A service asks for more capabilities than one start can pass.
+    TooManyCapabilities(String),
+}
+
+/// Most handles one process start passes (`vros_abi::SPAWN_HANDLES_MAX`).
+pub const SPAWN_HANDLES_MAX: usize = 16;
+
+/// Handles the supervisor passes when it starts `s`: the start-up block,
+/// the log channel, and one per capability (`spawn` passes the service's
+/// account; `namespace:` the directory).
+pub fn passed_handles(s: &Service) -> usize {
+    2 + s.capabilities.len()
 }
 
 /// The service a `connect:<service>` or `namespace:<service>` capability
@@ -255,6 +267,9 @@ impl Manifest {
                 if !services.contains(d.as_str()) {
                     return Err(ManifestError::UnknownService(d.clone()));
                 }
+            }
+            if passed_handles(s) > SPAWN_HANDLES_MAX {
+                return Err(ManifestError::TooManyCapabilities(s.name.clone()));
             }
             for c in &s.capabilities {
                 match connect_target(c) {
