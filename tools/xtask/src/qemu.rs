@@ -137,6 +137,15 @@ pub fn set_disks(paths: Vec<PathBuf>) {
 
 static AUDIO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// Gives the next test machines a sound card whose output goes nowhere
+/// (`on`), or none: for long runs, where a WAV file would grow by 11 MiB
+/// a minute.
+pub fn set_audio_silent(on: bool) {
+    if let Ok(mut a) = AUDIO.lock() {
+        *a = on.then(|| "none,id=snd0".to_string());
+    }
+}
+
 /// Gives the next test machines a sound card whose output goes to `wav`
 /// (48 kHz, 16-bit, stereo), or none.
 pub fn set_audio_wav(wav: Option<&Path>) {

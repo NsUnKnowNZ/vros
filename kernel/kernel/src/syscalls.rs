@@ -291,6 +291,7 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         }
         nr::MMIO_MAP => mmio_map(&cx, a0, a1),
         nr::INTERRUPT_BIND => {
+            crate::iommu::wait_ready();
             let h = cx.lookup(a0, rights::MANAGE)?;
             let interrupt = match &h.object {
                 Object::PciDevice(_) | Object::PciRoot(_) => {
@@ -308,6 +309,7 @@ fn dispatch(call: Call) -> Result<usize, Error> {
             cx.add(Object::Interrupt(interrupt))
         }
         nr::IOMMU_DOMAIN_CREATE => {
+            crate::iommu::wait_ready();
             cx.pci_root(a0, rights::MANAGE)?;
             let domain = crate::iommu::domain_create(cx.process.pid)?;
             cx.add(Object::IommuDomain(domain))

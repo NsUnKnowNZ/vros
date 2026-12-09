@@ -18,6 +18,8 @@ pub struct Config {
     pub kernel_tests: bool,
     /// Ask `init` to measure wake-ups of the idle system.
     pub idle_check: bool,
+    /// Ask `init` to report memory each minute (the soak image).
+    pub soak: bool,
 }
 
 impl Config {
@@ -38,6 +40,7 @@ impl Config {
                 ("test_exit", v) => cfg.test_exit = v == "true",
                 ("kernel_tests", v) => cfg.kernel_tests = v == "true",
                 ("idle_check", v) => cfg.idle_check = v == "true",
+                ("soak", v) => cfg.soak = v == "true",
                 _ => {}
             }
         }

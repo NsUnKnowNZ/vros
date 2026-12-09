@@ -7,6 +7,9 @@
 //! - `m10check volume <after> <stream> <percent>`: once `stream` plays,
 //!   waits `after` seconds and sets its volume; when it has ended, prints
 //!   the audio panel (run as the client named `shell`, it sees it all).
+//! - `m10check soak`: the M13 soak's guest side (`cargo xtask soak`): each
+//!   minute it plays a short sound and prints every process's memory
+//!   (`soak:` lines; `init` prints the system's), until the machine stops.
 #![forbid(unsafe_code)]
 #![feature(rustc_private)]
 
@@ -24,8 +27,9 @@ fn main() {
     let code = match args.get(1).map(String::as_str) {
         Some("tone") if args.len() == 3 => tone(&args[2]),
         Some("volume") if args.len() == 5 => volume(&args[2], &args[3], &args[4]),
+        Some("soak") => soak(),
         _ => {
-            eprintln!("usage: m10check tone <seconds> | volume <after> <stream> <percent>");
+            eprintln!("usage: m10check tone <seconds> | volume <after> <stream> <percent> | soak");
             2
         }
     };
@@ -141,4 +145,75 @@ fn volume(after: &str, target: &str, percent: &str) -> i32 {
         println!("m10check: panel: {l}");
     }
     0
+}
+
+/// One second of 1 kHz at a quarter of full scale; the stream's
+/// under-runs while it played.
+fn beep(ch: u32) -> Result<u64, String> {
+    let mut stream = Stream::open(ch, "soak").map_err(|e| format!("open: {e:?}"))?;
+    let cycle: Vec<u32> = (0..48)
+        .map(|i| {
+            let v = (AMPLITUDE / 2.0 * (2.0 * std::f64::consts::PI * i as f64 / 48.0).sin()).round()
+                as i16 as u16 as u32;
+            v | (v << 16)
+        })
+        .collect();
+    let mut n = 0u64;
+    let mut chunk = Vec::with_capacity(4096);
+    while n < RATE {
+        let room = stream.room().min((RATE - n) as usize);
+        if room == 0 {
+            let _ = stream.wait(std::os::vros::rt::clock_ns() + 1_000_000_000);
+            continue;
+        }
+        chunk.clear();
+        chunk.extend((0..room as u64).map(|i| cycle[((n + i) % 48) as usize]));
+        n += stream.write(&chunk) as u64;
+    }
+    let underruns = stream.underruns();
+    stream.close().map_err(|e| format!("close: {e:?}"))?;
+    Ok(underruns)
+}
+
+/// The soak's guest side: each minute a sound, then every process's
+/// memory, as `soak:` lines the harness reads.
+fn soak() -> i32 {
+    use std::os::vros::rt::ProcessRecord;
+    use std::os::vros::rt::sys;
+    let Some(view) = env::capability("inspect") else {
+        println!("m10check: no inspect capability");
+        return 1;
+    };
+    let audio = env::capability("connect:audio");
+    let start = Instant::now();
+    let mut underruns = 0u64;
+    let mut minute = 0u64;
+    loop {
+        if let Some(ch) = audio {
+            match beep(ch) {
+                Ok(u) => underruns += u,
+                Err(e) => println!("soak: sound: {e}"),
+            }
+        }
+        // (The system's own memory comes from `init`: only the root
+        // account may read it.)
+        println!("soak: sound {minute} under-runs {underruns}");
+        let mut records = vec![ProcessRecord::default(); 256];
+        if let Ok(n) = sys::account_processes(view, &mut records) {
+            // Running processes, a few to a line: name/pid=KiB.
+            let all: Vec<String> = records[..n.min(records.len())]
+                .iter()
+                .filter(|p| p.state == std::os::vros::rt::state::RUNNING)
+                .map(|p| format!("{}/{}={}", p.name_str(), p.pid, p.memory / 1024))
+                .collect();
+            for part in all.chunks(8) {
+                println!("soak: mem {minute} {}", part.join(" "));
+            }
+        }
+        minute += 1;
+        let next = Duration::from_secs(60 * minute);
+        if let Some(wait) = next.checked_sub(start.elapsed()) {
+            std::thread::sleep(wait);
+        }
+    }
 }

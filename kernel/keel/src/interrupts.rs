@@ -462,6 +462,21 @@ pub struct TimerInfo {
     /// Whether the one-shot timer uses TSC-deadline mode (else LAPIC
     /// one-shot mode).
     pub tsc_deadline: bool,
+    /// Whether the rates were stated by the hypervisor (else measured).
+    pub stated: bool,
+}
+
+/// The TSC and LAPIC timer rates (the timer divided by 16) when a
+/// hypervisor states them (CPUID 0x40000010: KVM with an invariant TSC,
+/// VMware), which spares the PIT measurement.
+fn known_frequencies() -> Option<(u64, u64)> {
+    use crate::arch::cpuid;
+    if cpuid(1, 0).ecx & (1 << 31) == 0 || cpuid(0x4000_0000, 0).eax < 0x4000_0010 {
+        return None;
+    }
+    let leaf = cpuid(0x4000_0010, 0);
+    let (tsc_khz, bus_khz) = (u64::from(leaf.eax), u64::from(leaf.ebx));
+    (tsc_khz != 0 && bus_khz != 0).then(|| (tsc_khz * 1000, bus_khz * 1000 / 16))
 }
 
 /// Measures the TSC and LAPIC timer against a 10 ms PIT interval (one
@@ -505,7 +520,8 @@ fn calibrate() -> (u64, u64) {
 pub fn start_timer() -> TimerInfo {
     lapic_write(0x80, 0); // accept all priorities
     lapic_write(0xF0, 0x100 | u32::from(SPURIOUS_VECTOR)); // software enable
-    let (tsc_hz, lapic_hz) = calibrate();
+    let stated = known_frequencies();
+    let (tsc_hz, lapic_hz) = stated.unwrap_or_else(calibrate);
     crate::clock::init(tsc_hz);
     LAPIC_HZ.store(lapic_hz, Ordering::Relaxed);
     oneshot_mode();
@@ -513,6 +529,7 @@ pub fn start_timer() -> TimerInfo {
         tsc_hz,
         lapic_hz,
         tsc_deadline: uses_tsc_deadline(),
+        stated: stated.is_some(),
     }
 }
 

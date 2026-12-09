@@ -7,11 +7,13 @@
 //! cargo xtask run                build and boot in a QEMU window
 //! cargo xtask test [--bless | --std]     the exit tests: M1 boot test, then the test suite on 1 and 4 CPUs
 //! cargo xtask test --std         only the std checks
+//! cargo xtask test --all         every exit test (M1-M13) and the metrics run, one report (build/acceptance.txt)
 //! cargo xtask test --m3          the M3 exit criterion (crate test suites, 64 threads) on 1 and 4 CPUs
 //! cargo xtask repro              build twice from clean target dirs and compare images
 //! cargo xtask lint               unsafe-code gate + clippy on every target
 //! cargo xtask sysroot            prepare the patched std sources (target/vros-std)
 //! cargo xtask theme-check [DIR]  validate a theme (default system/themes/graphite; DESIGN.md §9.4)
+//! cargo xtask soak [--hours H | --minutes M]  the M13 soak (default 3 hours)
 //! ```
 #![forbid(unsafe_code)]
 
@@ -131,6 +133,7 @@ fn main() -> ExitCode {
             qemu::set_disks(vec![volume::interactive()?]);
             qemu::run_interactive(&img.path)
         }),
+        Some("soak") => test::soak(&args),
         Some("mkfs") => match args.get(1) {
             Some(path) => {
                 let mib = args
@@ -153,6 +156,7 @@ fn main() -> ExitCode {
             }),
             None => Err("usage: cargo xtask fsck <file>".into()),
         },
+        Some("test") if flag("--all") => test::run_all(),
         Some("test") if flag("--std") => test::run_std(),
         Some("test") if flag("--default") => test::run_default(),
         Some("test") if flag("--metrics") => test::run_metrics(),

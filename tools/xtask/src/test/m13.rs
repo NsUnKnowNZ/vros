@@ -19,7 +19,7 @@ use crate::screen::Rgb;
 use crate::{Result, build, qemu, root, volume};
 use std::time::Duration;
 
-fn lines<'a>(session: &'a Session, text: &str) -> Vec<&'a str> {
+pub(super) fn lines<'a>(session: &'a Session, text: &str) -> Vec<&'a str> {
     session
         .lines
         .iter()
@@ -160,7 +160,7 @@ fn host_check(files: &[(String, Vec<u8>)], dir: &str) -> vros_theme::Checked {
 }
 
 /// Typed one key at a time (40 ms hold, 120 ms apart), like the M6 scenario.
-fn typed(text: &str) -> Vec<String> {
+pub(super) fn typed(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for c in text.chars() {
         out.push(if c == ':' {
@@ -174,7 +174,7 @@ fn typed(text: &str) -> Vec<String> {
 }
 
 /// Types `line` and Enter.
-fn command(line: &str) -> Vec<String> {
+pub(super) fn command(line: &str) -> Vec<String> {
     let mut keys = typed(line);
     keys.push(super::qmp_keys(&["ret"], 40));
     keys
@@ -187,9 +187,9 @@ fn backspaces(n: usize) -> Vec<String> {
 }
 
 /// A line the scenario waits for and what it then does.
-type Step = (Box<dyn Fn(&str) -> bool>, Vec<String>);
+pub(super) type Step = (Box<dyn Fn(&str) -> bool>, Vec<String>);
 
-fn settled(what: &'static str) -> Box<dyn Fn(&str) -> bool> {
+pub(super) fn settled(what: &'static str) -> Box<dyn Fn(&str) -> bool> {
     Box::new(move |l: &str| l.contains("shell: settled") && l.contains(what))
 }
 
@@ -199,7 +199,7 @@ fn has(what: String) -> Box<dyn Fn(&str) -> bool> {
 
 /// The answer line of `line` (canonical form starts as typed, so
 /// `vros run term` matches `vros run term --task 1`).
-fn answered(line: &str) -> Box<dyn Fn(&str) -> bool> {
+pub(super) fn answered(line: &str) -> Box<dyn Fn(&str) -> bool> {
     let at = format!("shell: {line}");
     Box::new(move |l: &str| {
         l.contains(&at) && (l.contains(" answered:") || l.contains(" refused:"))
@@ -208,7 +208,7 @@ fn answered(line: &str) -> Box<dyn Fn(&str) -> bool> {
 
 /// Steps that type `line` into the open, empty Command surface, wait for
 /// its answer, close the surface and open it again.
-fn line_steps(line: &str, after: Vec<String>) -> Vec<Step> {
+pub(super) fn line_steps(line: &str, after: Vec<String>) -> Vec<Step> {
     vec![
         (settled("command open \"\""), command(line)),
         (answered(line), Vec::new()),
@@ -217,11 +217,11 @@ fn line_steps(line: &str, after: Vec<String>) -> Vec<Step> {
     ]
 }
 
-fn open_command() -> Vec<String> {
+pub(super) fn open_command() -> Vec<String> {
     vec![super::qmp_keys(&["meta_l", "spc"], 80)]
 }
 
-fn quit() -> Vec<String> {
+pub(super) fn quit() -> Vec<String> {
     vec!["sleep:500".into(), "{\"execute\":\"quit\"}".into()]
 }
 

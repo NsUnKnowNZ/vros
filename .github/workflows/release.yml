@@ -1,0 +1,43 @@
+# The acceptance run for a release (docs/plans/M13.md, step 7): every exit
+# test, M1 to M13, and the metrics run in one job on Linux with KVM
+# (`cargo xtask test --all`, one report in build/acceptance.txt). Run by
+# hand from the Actions tab before tagging a release.
+name: Release acceptance
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          grep -m1 'model name' /proc/cpuinfo
+          sudo udevadm trigger --name-match=kvm
+      - name: Install QEMU and OVMF
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Lint (unsafe gate + clippy)
+        run: cargo xtask lint
+      - name: Every exit test and the metrics
+        run: cargo xtask test --all
+      - name: Report
+        if: always()
+        run: cat build/acceptance.txt || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-results
+          path: |
+            build/acceptance.txt
+            build/*-report.txt
+            build/*-actual.png

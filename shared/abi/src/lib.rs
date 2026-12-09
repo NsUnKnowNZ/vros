@@ -427,6 +427,9 @@ pub mod startup {
 pub mod init_arg {
     /// Measure wake-ups and CPU use of the idle system for 60 s, then exit.
     pub const IDLE_CHECK: u64 = 1 << 0;
+    /// Report the system's memory each minute while the supervisor runs
+    /// (`cargo xtask soak`).
+    pub const SOAK: u64 = 1 << 1;
 }
 
 /// Why a process was started (`ProvenanceRecord::cause`, ARCHITECTURE.md §7.2).

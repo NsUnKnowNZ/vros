@@ -24,6 +24,70 @@ mod m7;
 mod m8;
 mod m9;
 mod metrics;
+mod soak;
+
+/// `cargo xtask test --all` (M13 step 7): every exit test, M1 to M13, and
+/// the metrics run, one after another in one invocation, with one report
+/// (`build/acceptance.txt`; each part keeps its own report too).
+pub fn run_all() -> Result<()> {
+    type Part = (&'static str, fn() -> Result<()>);
+    let parts: [Part; 13] = [
+        ("M1, M2 (suite, idle), std, default", || run(false)),
+        ("M3", run_m3),
+        ("M4", run_m4),
+        ("M5", || run_m5(false)),
+        ("M6", || run_m6(false)),
+        ("M7", || run_m7(false)),
+        ("M8", run_m8),
+        ("M9", run_m9),
+        ("M10", run_m10),
+        ("M11", || run_m11(false)),
+        ("M12", || run_m12(false)),
+        ("M13", run_m13),
+        ("metrics", run_metrics),
+    ];
+    let started = std::time::Instant::now();
+    let mut report = format!(
+        "VROS acceptance run ({}), {}\n\n",
+        accel_label(),
+        build::image(build::Kind::Normal, None)
+            .map(|i| i.summary())
+            .unwrap_or_else(|e| format!("default image: {e}"))
+    );
+    let mut failed = Vec::new();
+    for (name, part) in parts {
+        println!("== acceptance: {name}");
+        let t = std::time::Instant::now();
+        let result = part();
+        let minutes = t.elapsed().as_secs_f64() / 60.0;
+        match &result {
+            Ok(()) => report.push_str(&format!("[PASS] {name} ({minutes:.1} min)\n")),
+            Err(e) => {
+                report.push_str(&format!("[FAIL] {name} ({minutes:.1} min): {e}\n"));
+                failed.push(name);
+            }
+        }
+        let _ = std::fs::write(root().join("build").join("acceptance.txt"), &report);
+    }
+    report.push_str(&format!(
+        "\n{} of {} parts passed in {:.1} min; each part's report is in build/ (*-report.txt)\n",
+        parts.len() - failed.len(),
+        parts.len(),
+        started.elapsed().as_secs_f64() / 60.0
+    ));
+    let _ = std::fs::write(root().join("build").join("acceptance.txt"), &report);
+    println!("{report}");
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("acceptance FAILED: {}", failed.join(", ")))
+    }
+}
+
+/// `cargo xtask soak [--hours H | --minutes M]` (M13 step 7).
+pub fn soak(args: &[String]) -> Result<()> {
+    soak::run(args)
+}
 
 use crate::screen::{Rgb, screendump};
 use crate::{Result, build, qemu, root};
@@ -216,7 +280,7 @@ fn boot_with(
                         if !batch.is_empty()
                             && let Err(e) = crate::screen::qmp(port, &batch)
                         {
-                            failure = Some(format!("QMP failed: {e}"));
+                            failure.get_or_insert(format!("QMP failed: {e}"));
                         }
                         batch.clear();
                         let (w, h) = size.split_once('x').unwrap_or(("0", "0"));
@@ -230,7 +294,7 @@ fn boot_with(
                                 )
                             });
                         if let Err(e) = result {
-                            failure = Some(e);
+                            failure.get_or_insert(e);
                         }
                         continue;
                     }
@@ -249,7 +313,7 @@ fn boot_with(
                         && let Err(e) = crate::screen::qmp(port, &batch)
                         && !quits
                     {
-                        failure = Some(format!("QMP failed: {e}"));
+                        failure.get_or_insert(format!("QMP failed: {e}"));
                     }
                     batch.clear();
                     std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
@@ -275,7 +339,7 @@ fn boot_with(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         if start.elapsed() >= timeout {
-            failure = Some(format!("timed out after {} s", timeout.as_secs()));
+            failure.get_or_insert(format!("timed out after {} s", timeout.as_secs()));
             break;
         }
         if let Ok(Some(_)) = child.try_wait() {

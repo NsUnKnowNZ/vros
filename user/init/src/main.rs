@@ -19,7 +19,8 @@ vros_rt::entry!(main);
 
 fn main() -> i32 {
     let measure = vros_rt::startup_arg() & init_arg::IDLE_CHECK != 0;
-    if let Some(code) = supervisor(measure) {
+    let soak = vros_rt::startup_arg() & init_arg::SOAK != 0;
+    if let Some(code) = supervisor(measure, soak) {
         return code;
     }
     if measure {
@@ -101,6 +102,29 @@ fn desktop_check() {
     println!("init: desktop check done");
 }
 
+/// The soak image: the system's memory each minute (only the root
+/// account may read it), until the supervisor ends.
+fn soak_report(supervisor: sys::Handle) {
+    let start = clock_ns();
+    let mut minute = 0u64;
+    loop {
+        if let Ok(s) = sys::system_stats(startup::ACCOUNT) {
+            println!(
+                "soak: minute {minute} used_kib {} kernel_kib {} processes {} threads {}",
+                (s.memory_total - s.memory_free) / 1024,
+                s.kernel_bytes / 1024,
+                s.processes,
+                s.threads
+            );
+        }
+        minute += 1;
+        let next = start + minute * 60_000_000_000;
+        if sys::object_wait_one(supervisor, signal::TERMINATED, next).is_ok() {
+            return;
+        }
+    }
+}
+
 fn idle_check() -> i32 {
     const SECONDS: u64 = 60;
     let stats = || {
@@ -174,7 +198,7 @@ fn archive() -> Option<Archive<'static>> {
 /// Starts the supervisor and waits for it, if the image has one. With
 /// `measure` (the metrics image: the default desktop with the idle flag),
 /// the desktop is measured idle first (ARCHITECTURE.md §12).
-fn supervisor(measure: bool) -> Option<i32> {
+fn supervisor(measure: bool, soak: bool) -> Option<i32> {
     let archive = archive()?;
     let Some(Node::File(file)) = archive.lookup(b"bin/supervisor") else {
         return None;
@@ -183,6 +207,9 @@ fn supervisor(measure: bool) -> Option<i32> {
         Ok(p) => {
             if measure {
                 desktop_check();
+            }
+            if soak {
+                soak_report(p);
             }
             let code = process::wait(p).unwrap_or(-1);
             println!("init: supervisor exited with {code}");

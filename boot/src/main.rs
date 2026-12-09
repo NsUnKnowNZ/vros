@@ -25,8 +25,8 @@ use uefi::proto::console::gop::{GraphicsOutput, PixelFormat};
 use uefi::table::cfg::ConfigTableEntry;
 use uefi::{CStr16, Status, cstr16, println, system};
 use vros_bootinfo::{
-    BOOTINFO_VERSION, BootInfo, FLAG_IDLE_CHECK, FLAG_KERNEL_TESTS, FLAG_TEST_EXIT, Framebuffer,
-    MAX_REGIONS, MemoryRegion, PHYS_OFFSET, pixel,
+    BOOTINFO_VERSION, BootInfo, FLAG_IDLE_CHECK, FLAG_KERNEL_TESTS, FLAG_SOAK, FLAG_TEST_EXIT,
+    Framebuffer, MAX_REGIONS, MemoryRegion, PHYS_OFFSET, pixel,
 };
 use vros_elf::Elf;
 
@@ -152,7 +152,8 @@ fn boot(boot_tsc: u64) -> Result<Never, &'static str> {
             } else {
                 0
             }
-            | if cfg.idle_check { FLAG_IDLE_CHECK } else { 0 },
+            | if cfg.idle_check { FLAG_IDLE_CHECK } else { 0 }
+            | if cfg.soak { FLAG_SOAK } else { 0 },
         boot_tsc,
         kernel_phys,
         kernel_virt: k_lo,

@@ -304,6 +304,22 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         _ => root().join("system").join("manifest.toml"),
     };
     let mut manifest = read(&manifest)?;
+    if kind == Kind::Soak {
+        manifest.extend_from_slice(
+            br#"
+# Added for `cargo xtask soak` (vros-soak.img only).
+[[service]]
+name = "soak"
+image = "bin/m10check"
+reason = "the M13 soak: a short sound and every process's memory each minute"
+args = ["soak"]
+capabilities = ["connect:audio", "inspect"]
+depends = ["audio"]
+restart = "never"
+memory_mib = 16
+"#,
+        );
+    }
     if let Kind::M5Shell(scale_milli) = kind {
         let scale = format!("\"{}.{:03}\"", scale_milli / 1000, scale_milli % 1000);
         manifest = String::from_utf8_lossy(&manifest)
@@ -550,7 +566,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&std_program("m9check", target_dir)?)?,
         ));
     }
-    if kind == Kind::M10 {
+    if kind == Kind::M10 || kind == Kind::Soak {
         owned.push((
             "bin/m10check".into(),
             vros_archive::EXECUTABLE,
@@ -564,7 +580,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&std_program("m8check", target_dir)?)?,
         ));
     }
-    if matches!(kind, Kind::Normal | Kind::Metrics | Kind::M13) {
+    if matches!(kind, Kind::Normal | Kind::Metrics | Kind::M13 | Kind::Soak) {
         owned.extend(themes()?);
         owned.push((
             "bin/theme".into(),
@@ -691,6 +707,10 @@ pub enum Kind {
     /// `build/vros-m13.img`: the default system (with its themes and
     /// `bin/theme`), for the M13 theme scenario.
     M13,
+    /// `build/vros-soak.img`: the default system plus the `soak` service
+    /// (`m10check soak`: a sound and every process's memory each minute),
+    /// for `cargo xtask soak` (M13 step 7).
+    Soak,
     /// `build/vros-metrics.img`: the default system with the idle flag:
     /// `init` measures the settled desktop (ARCHITECTURE.md §12; M13).
     Metrics,
@@ -744,6 +764,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M12
         | Kind::M12Anim
         | Kind::M13
+        | Kind::Soak
         | Kind::Metrics => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
@@ -757,6 +778,9 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     }
     if kind == Kind::Idle || kind == Kind::Metrics {
         config.push_str("idle_check = true\n");
+    }
+    if kind == Kind::Soak {
+        config.push_str("soak = true\n");
     }
     let pieces = [
         ("bootloader", boot.len(), hex_sha256(&boot)),
@@ -810,6 +834,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M12 => "vros-m12.img".into(),
         Kind::M12Anim => "vros-m12-anim.img".into(),
         Kind::M13 => "vros-m13.img".into(),
+        Kind::Soak => "vros-soak.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

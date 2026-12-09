@@ -62,8 +62,12 @@ fn rdrand() -> Option<u64> {
 /// AMD advise. `None` if the CPU has neither or both keep failing.
 pub fn hardware_u64() -> Option<u64> {
     let f = features();
+    // RDSEED first, but only twice: it often has nothing ready, and under
+    // a hypervisor each try may be a VM exit (13.8 ms for the boot seed on
+    // CI's nested KVM with 20 tries); RDRAND's generator is reseeded from
+    // the same source.
     if f & HAS_RDSEED != 0
-        && let Some(v) = (0..20).find_map(|_| rdseed())
+        && let Some(v) = (0..2).find_map(|_| rdseed())
     {
         return Some(v);
     }

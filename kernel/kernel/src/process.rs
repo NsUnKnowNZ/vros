@@ -529,12 +529,15 @@ pub fn load_init(
         reason: b"first user process",
         intent: 0,
     };
-    // Test images may ask init to measure the idle system.
-    let arg = if info.flags & vros_bootinfo::FLAG_IDLE_CHECK != 0 {
-        vros_abi::init_arg::IDLE_CHECK
-    } else {
-        0
-    };
+    // Test images may ask init to measure the idle system, the soak image
+    // to report memory each minute.
+    let mut arg = 0;
+    if info.flags & vros_bootinfo::FLAG_IDLE_CHECK != 0 {
+        arg |= vros_abi::init_arg::IDLE_CHECK;
+    }
+    if info.flags & vros_bootinfo::FLAG_SOAK != 0 {
+        arg |= vros_abi::init_arg::SOAK;
+    }
     let (p, t) =
         create(b"init", image, file.len() as u64, account, &origin, arg).map_err(|e| match e {
             Error::InvalidArgument => {

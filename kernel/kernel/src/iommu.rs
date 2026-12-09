@@ -88,6 +88,32 @@ struct Unit {
 }
 
 static UNIT: SpinLock<Option<Unit>> = SpinLock::new(None);
+/// Set once [`init`] has run (VT-d on, or found missing or broken).
+static READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Starts [`init`] on a kernel thread of its own, so the kernel does not
+/// wait for it before `init` (turning translation and remapping on takes
+/// QEMU some 28 ms of VM exits under nested KVM). Nothing before the first
+/// driver needs it; the system calls that do wait for it
+/// ([`wait_ready`]). Runs it here if no thread can be made.
+pub fn start(info: &'static BootInfo) {
+    let spawned = crate::sched::spawn_kernel("iommu", move || {
+        init(info);
+        READY.store(true, core::sync::atomic::Ordering::Release);
+    });
+    if spawned.is_err() {
+        init(info);
+        READY.store(true, core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Waits (sleeping, 1 ms at a time) until [`init`] has run. For system
+/// calls that bind interrupts or make DMA domains; call with no lock held.
+pub fn wait_ready() {
+    while !READY.load(core::sync::atomic::Ordering::Acquire) {
+        crate::sched::sleep_until(vros_keel::clock::raw_tsc() + crate::sched::ns_to_tsc(1_000_000));
+    }
+}
 
 impl Unit {
     fn read32(&self, at: u64) -> u32 {
@@ -194,7 +220,7 @@ fn spin_until(mut done: impl FnMut() -> bool) -> bool {
 
 /// Turns on DMA translation (everything blocked) and interrupt remapping
 /// on the first remapping unit the DMAR lists. Logs why if it cannot.
-pub fn init(info: &BootInfo) {
+fn init(info: &BootInfo) {
     let read = |phys: u64, len: usize| vros_keel::smp::firmware_bytes(info, phys, len);
     let Ok(dmar) = find_table(&read, info.rsdp, b"DMAR").and_then(Dmar::new) else {
         kprintln!("kernel: iommu: none; bus-mastering drivers will be refused");
@@ -210,7 +236,7 @@ pub fn init(info: &BootInfo) {
     let Some(base) = dmar.units().next().map(|u| u.base) else {
         return;
     };
-    match start(info, base) {
+    match start_unit(info, base) {
         Ok(unit) => {
             kprintln!(
                 "kernel: iommu: VT-d on at {base:#x}: DMA translation ({}-level, {} domains), interrupt remapping {}",
@@ -224,7 +250,7 @@ pub fn init(info: &BootInfo) {
     }
 }
 
-fn start(info: &BootInfo, base: u64) -> Result<Unit, &'static str> {
+fn start_unit(info: &BootInfo, base: u64) -> Result<Unit, &'static str> {
     let regs = mmio::map(info, base, 4096).map_err(|_| "cannot map its registers")?;
     let cap = regs.read::<u64>(CAP).unwrap_or(0);
     let ecap = regs.read::<u64>(ECAP).unwrap_or(0);

@@ -113,14 +113,15 @@ fn main(boot_info: u64) -> ! {
     sched::start_ticking();
     interrupts::enable();
     kprintln!(
-        "kernel: timer on (one-shot, {}; TSC {} MHz, LAPIC {} MHz)",
+        "kernel: timer on (one-shot, {}; TSC {} MHz, LAPIC {} MHz, {})",
         if timer.tsc_deadline {
             "TSC deadline"
         } else {
             "LAPIC count"
         },
         timer.tsc_hz / 1_000_000,
-        timer.lapic_hz / 1_000_000
+        timer.lapic_hz / 1_000_000,
+        if timer.stated { "stated" } else { "measured" }
     );
     phase("timer");
     smp::start_others(info);
@@ -129,7 +130,7 @@ fn main(boot_info: u64) -> ! {
     phase("pci");
     irq::init(info);
     phase("irq");
-    iommu::init(info);
+    iommu::start(info);
     phase("iommu");
     if test_image {
         timer_check();

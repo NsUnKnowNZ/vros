@@ -23,6 +23,9 @@ pub const FLAG_KERNEL_TESTS: u32 = 1 << 1;
 /// `BootInfo::flags`: ask `init` to measure the idle system (test images
 /// only; passed on as `vros_abi::init_arg::IDLE_CHECK`).
 pub const FLAG_IDLE_CHECK: u32 = 1 << 2;
+/// `BootInfo::flags`: ask `init` to report the system's memory each minute
+/// (the soak image only; passed on as `vros_abi::init_arg::SOAK`).
+pub const FLAG_SOAK: u32 = 1 << 3;
 
 /// Kinds of physical memory region.
 pub mod region {
