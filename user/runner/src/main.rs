@@ -57,6 +57,7 @@ fn start_fs(a: &Archive<'_>) -> Result<Handle, &'static str> {
         namespace: None,
         spawn_account: None,
         extra: &[startup::BOOT_ARCHIVE, theirs],
+        intent: None,
     };
     let (mut a_buf, mut c_buf) = ([0u8; 10], [0u8; 10]);
     let archive_arg = decimal(s.extra_number(0), &mut a_buf);
@@ -122,6 +123,7 @@ fn run(
         namespace: Some(ns),
         spawn_account: Some(account),
         extra: &[],
+        intent: None,
     });
     let _ = sys::handle_close(img);
     let _ = sys::handle_close(ns);

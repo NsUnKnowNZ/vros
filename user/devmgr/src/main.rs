@@ -386,6 +386,7 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
         namespace: None,
         spawn_account: None,
         extra: &extra,
+        intent: None,
     };
     let numbers: Vec<String> = (0..extra.len())
         .map(|n| format!("{}", s.extra_number(n)))

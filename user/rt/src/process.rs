@@ -44,6 +44,9 @@ pub struct Spawn<'a> {
     pub spawn_account: Option<Handle>,
     /// Further handles to pass as they are.
     pub extra: &'a [Handle],
+    /// An `Intent` proving a real input event led to this spawn (used up;
+    /// `None`: the cause is `Spawned`).
+    pub intent: Option<Handle>,
 }
 
 impl Spawn<'_> {
@@ -126,6 +129,7 @@ pub fn spawn(s: &Spawn<'_>) -> Result<Handle, Error> {
             handle_count: count as u32,
             reason: [0; REASON_MAX],
             handles: passed,
+            intent: s.intent.unwrap_or(0),
         };
         let n = s.name.len().min(16);
         a.name[..n].copy_from_slice(&s.name[..n]);

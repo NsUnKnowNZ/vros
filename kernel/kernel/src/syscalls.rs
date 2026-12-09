@@ -132,6 +132,8 @@ typed_get! {
     iommu_domain => IommuDomain(crate::iommu::IommuDomain),
     sched_control => SchedControl(crate::reserve::SchedControl),
     reservation => Reservation(crate::reserve::Reservation),
+    intent_mint => IntentMint(crate::intent::IntentMint),
+    intent => Intent(crate::intent::Intent),
 }
 
 fn handle(call: Call) -> u64 {
@@ -287,6 +289,10 @@ fn dispatch(call: Call) -> Result<usize, Error> {
             cx.add(Object::Memory(mo))
         }
         nr::PCI_RESET => cx.pci_device(a0, rights::MANAGE)?.reset().map(|()| 0),
+        nr::INTENT_MINT => {
+            cx.intent_mint(a0, rights::MANAGE)?;
+            cx.add(Object::Intent(crate::intent::Intent::mint()))
+        }
         nr::RESERVATION_CREATE => {
             cx.sched_control(a0, rights::MANAGE)?;
             let cpu = usize::try_from(a1).map_err(|_| Error::InvalidArgument)?;
@@ -438,12 +444,25 @@ fn process_spawn(cx: &Cx, ptr: u64, len: u64) -> Result<usize, Error> {
         }
         passed.push((h.object, wanted));
     }
+    // An intent makes the cause `UserIntent`. It is used up once the
+    // arguments and handles have passed their checks.
+    let intent = match args.intent {
+        0 => None,
+        h => Some(cx.intent(u64::from(h), rights::READ)?),
+    };
     let name_len = args.name.iter().position(|&b| b == 0).unwrap_or(16);
-    let origin = process::Origin {
+    let mut origin = process::Origin {
         parent: cx.process.pid,
         cause: cause::SPAWNED,
         reason: &args.reason[..reason_len],
+        intent: 0,
     };
+    if let Some(intent) = intent {
+        origin.intent = intent
+            .take()
+            .map_err(|e| cx.deny(args.intent, rights::READ, None, e))?;
+        origin.cause = cause::USER_INTENT;
+    }
     let (p, t) = process::create(
         &args.name[..name_len],
         image,

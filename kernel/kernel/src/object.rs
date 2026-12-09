@@ -12,6 +12,7 @@ use crate::irq::Interrupt;
 use crate::memory::MemoryObject;
 use crate::pci::{IoPortRange, MmioRegion, PciDevice, PciRoot};
 use crate::process::Process;
+use crate::intent::{Intent, IntentMint};
 use crate::reserve::{Reservation, SchedControl};
 use crate::sched::Thread;
 use crate::wait::Signals;
@@ -95,6 +96,10 @@ pub enum Object {
     SchedControl(Arc<SchedControl>),
     /// A CPU reservation.
     Reservation(Arc<Reservation>),
+    /// The right to mint intents.
+    IntentMint(Arc<IntentMint>),
+    /// A one-shot intent.
+    Intent(Arc<Intent>),
 }
 
 impl Object {
@@ -117,6 +122,8 @@ impl Object {
             Object::IommuDomain(_) => object_type::IOMMU_DOMAIN,
             Object::SchedControl(_) => object_type::SCHED_CONTROL,
             Object::Reservation(_) => object_type::RESERVATION,
+            Object::IntentMint(_) => object_type::INTENT_MINT,
+            Object::Intent(_) => object_type::INTENT,
         }
     }
 
@@ -138,7 +145,9 @@ impl Object {
             | Object::IoPortRange(_)
             | Object::IommuDomain(_)
             | Object::SchedControl(_)
-            | Object::Reservation(_) => None,
+            | Object::Reservation(_)
+            | Object::IntentMint(_)
+            | Object::Intent(_) => None,
         }
     }
 }
@@ -165,6 +174,8 @@ pub fn default_rights(object: &Object) -> u32 {
         Object::IommuDomain(_) => rights::MANAGE,
         Object::SchedControl(_) => rights::MANAGE,
         Object::Reservation(_) => rights::READ | rights::WRITE,
+        Object::IntentMint(_) => rights::MANAGE,
+        Object::Intent(_) => rights::READ,
     }
 }
 

@@ -246,6 +246,7 @@ impl Command {
             namespace,
             spawn_account: Some(account),
             extra: &[],
+            intent: None,
         })
         .map_err(map_vros_error)?;
         drop(close);

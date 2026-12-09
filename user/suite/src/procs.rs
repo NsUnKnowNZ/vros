@@ -7,8 +7,8 @@ use crate::{Ctx, Outcome, ms_from_now, ok_or, stack};
 use core::sync::atomic::{AtomicU64, Ordering};
 use vros_rt::sys::{self, Handle};
 use vros_rt::{
-    AccountLimits, Error, SpawnArgs, cause, clock_ns, nr, perm, println, rights, signal, startup,
-    state,
+    AccountLimits, Error, INTENT_LIFETIME_NS, SpawnArgs, cause, clock_ns, nr, object_type, perm,
+    println, rights, signal, startup, state,
 };
 
 /// Child roles (low byte of the spawn argument; the rest is a parameter).
@@ -164,6 +164,7 @@ fn spawn_args(account: Handle, role: u64, parameter: u64, reason: &str) -> Spawn
         handle_count: 0,
         reason: [0; vros_rt::REASON_MAX],
         handles: [(0, 0); vros_rt::SPAWN_HANDLES_MAX],
+        intent: 0,
     };
     a.name[..5].copy_from_slice(b"child");
     a.reason[..reason.len()].copy_from_slice(reason.as_bytes());
@@ -275,6 +276,57 @@ pub fn spawn_records_provenance(_: &mut Ctx) -> Outcome {
     }
     ok_or(sys::handle_close(p), "close failed")?;
     ok_or(sys::handle_close(a), "close failed")
+}
+
+/// A spawn with an intent has cause `UserIntent` and the intent's id; the
+/// intent cannot be used twice, nor after `INTENT_LIFETIME_NS`.
+pub fn intents_are_one_shot(cx: &mut Ctx) -> Outcome {
+    let a = new_account("test-intent", |_| {})?;
+    let started = |intent: Handle| -> Result<Handle, Error> {
+        let mut args = spawn_args(a, role::EXIT, 0, "intent test");
+        args.intent = intent;
+        sys::process_spawn(&args)
+    };
+    let i1 = ok_or(sys::intent_mint(startup::INTENT_MINT), "intent_mint failed")?;
+    let i2 = ok_or(sys::intent_mint(startup::INTENT_MINT), "intent_mint failed")?;
+    if sys::handle_info(i1).map(|(t, _)| t) != Ok(object_type::INTENT) {
+        return Err("a minted intent has the wrong type");
+    }
+    let p = ok_or(started(i1), "spawn with a fresh intent failed")?;
+    wait_exit(p, 5000)?;
+    let prov = ok_or(sys::provenance(p), "cannot read child's provenance")?;
+    ok_or(sys::handle_close(p), "close failed")?;
+    if prov.cause != cause::USER_INTENT || prov.intent == 0 {
+        return Err("a spawn with an intent is not recorded as UserIntent");
+    }
+    // Used once: refused, and recorded as a denial.
+    cx.denied(started(i1), nr::PROCESS_SPAWN, i1, Error::AccessDenied)?;
+    // Without an intent the cause stays Spawned.
+    let p = ok_or(started(0), "spawn without an intent failed")?;
+    wait_exit(p, 5000)?;
+    let plain = ok_or(sys::provenance(p), "cannot read child's provenance")?;
+    ok_or(sys::handle_close(p), "close failed")?;
+    if plain.cause != cause::SPAWNED || plain.intent != 0 {
+        return Err("a spawn without an intent claims one");
+    }
+    // Expired: unused, but older than its lifetime.
+    vros_rt::thread::sleep_until(clock_ns() + INTENT_LIFETIME_NS + 100_000_000);
+    cx.denied(started(i2), nr::PROCESS_SPAWN, i2, Error::AccessDenied)?;
+    // Only MANAGE on the mint may mint.
+    let ro = ok_or(
+        sys::handle_duplicate(startup::INTENT_MINT, rights::INSPECT),
+        "duplicate failed",
+    )?;
+    cx.denied(
+        sys::intent_mint(ro),
+        nr::INTENT_MINT,
+        ro,
+        Error::AccessDenied,
+    )?;
+    for h in [i1, i2, ro, a] {
+        ok_or(sys::handle_close(h), "close failed")?;
+    }
+    Ok(())
 }
 
 pub fn spawn_needs_rights(cx: &mut Ctx) -> Outcome {

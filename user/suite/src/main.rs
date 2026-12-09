@@ -26,7 +26,7 @@ type Outcome = Result<(), &'static str>;
 
 /// Denials the capability tests provoked on purpose, in order.
 struct Ctx {
-    expected: [(u32, u32, Error); 32],
+    expected: [(u32, u32, Error); 64],
     count: usize,
 }
 
@@ -93,6 +93,7 @@ const TESTS: &[Test] = &[
         procs::spawn_records_provenance,
     ),
     ("process::spawn_needs_rights", procs::spawn_needs_rights),
+    ("process::intents_are_one_shot", procs::intents_are_one_shot),
     (
         "process::kill_ends_every_thread",
         procs::kill_ends_every_thread,
@@ -602,7 +603,7 @@ fn main() -> i32 {
         return procs::child_main(arg);
     }
     let mut cx = Ctx {
-        expected: [(0, 0, Error::UnknownCall); 32],
+        expected: [(0, 0, Error::UnknownCall); 64],
         count: 0,
     };
     let mut failed = 0;

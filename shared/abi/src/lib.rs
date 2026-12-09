@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 6;
+pub const ABI_VERSION: u32 = 7;
 
 /// System call numbers.
 pub mod nr {
@@ -198,6 +198,9 @@ pub mod nr {
     /// reservation 0 returns it to the Fair class. Takes effect the next
     /// time the thread is queued (at once for the calling thread).
     pub const THREAD_RESERVE: usize = 105;
+    /// `(mint) -> intent`: a one-shot `Intent` (ARCHITECTURE.md §7.2),
+    /// valid for [`INTENT_LIFETIME_NS`](crate::INTENT_LIFETIME_NS).
+    pub const INTENT_MINT: usize = 106;
 }
 
 /// Handle rights (ARCHITECTURE.md §6.1).
@@ -276,6 +279,10 @@ pub mod object_type {
     pub const SCHED_CONTROL: u32 = 15;
     /// A CPU reservation: a budget every period on one CPU.
     pub const RESERVATION: u32 = 16;
+    /// The right to mint intents (held by the input service).
+    pub const INTENT_MINT: u32 = 17;
+    /// A one-shot proof that a real input event led to a spawn.
+    pub const INTENT: u32 = 18;
 }
 
 /// PCI Express functions (ARCHITECTURE.md §8.2).
@@ -354,9 +361,11 @@ pub mod startup {
     pub const PCI_ROOT: u32 = 4;
     /// `init` only: the `SchedControl` (the right to make CPU reservations).
     pub const SCHED_CONTROL: u32 = 5;
+    /// `init` only: the `IntentMint` (the right to mint intents).
+    pub const INTENT_MINT: u32 = 6;
     /// `init` only, when the image has one: the boot archive (a read-only
     /// memory object in `vros-archive` format).
-    pub const BOOT_ARCHIVE: u32 = 6;
+    pub const BOOT_ARCHIVE: u32 = 7;
 }
 
 /// Bits of `init`'s start-up argument, set by the kernel from the boot
@@ -966,11 +975,13 @@ pub struct ProvenanceRecord {
     pub reason_len: u32,
     /// Free text from the spawner: a claim, not checked by the kernel.
     pub reason: [u8; REASON_MAX],
+    /// With [`cause::USER_INTENT`]: the intent's id (unique in a boot).
+    pub intent: u64,
 }
 
 impl ProvenanceRecord {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 208;
+    pub const SIZE: usize = 216;
 
     /// Encodes into `out`.
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
@@ -983,7 +994,8 @@ impl ProvenanceRecord {
             .u64(self.started_ns)
             .u32(self.cause)
             .u32(self.reason_len)
-            .bytes(&self.reason);
+            .bytes(&self.reason)
+            .u64(self.intent);
     }
 
     /// Decodes from `bytes`.
@@ -999,6 +1011,7 @@ impl ProvenanceRecord {
             cause: g.u32(),
             reason_len: g.u32(),
             reason: g.array(),
+            intent: g.u64(),
         }
     }
 
@@ -1101,11 +1114,14 @@ pub struct SpawnArgs {
     /// process gets on them (a subset of the handle's). The spawner keeps
     /// its own handles.
     pub handles: [(u32, u32); SPAWN_HANDLES_MAX],
+    /// An `Intent` (0: none): the spawn is `cause::USER_INTENT` and uses
+    /// it up; a used or expired intent makes the spawn fail.
+    pub intent: u32,
 }
 
 impl SpawnArgs {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 240;
+    pub const SIZE: usize = 248;
 
     /// Encodes into `out`.
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
@@ -1121,6 +1137,7 @@ impl SpawnArgs {
         for (h, r) in self.handles {
             p.u32(h).u32(r);
         }
+        p.u32(self.intent).u32(0);
     }
 
     /// Decodes from `bytes`.
@@ -1136,13 +1153,19 @@ impl SpawnArgs {
             handle_count: g.u32(),
             reason: g.array(),
             handles: [(0, 0); SPAWN_HANDLES_MAX],
+            intent: 0,
         };
         for slot in &mut a.handles {
             *slot = (g.u32(), g.u32());
         }
+        a.intent = g.u32();
         a
     }
 }
+
+/// How long an `Intent` stays usable after it is minted (ARCHITECTURE.md
+/// §7.2: "a couple of seconds").
+pub const INTENT_LIFETIME_NS: u64 = 2_000_000_000;
 
 /// Most bytes one `random_get` call fills.
 pub const RANDOM_MAX: usize = 65536;

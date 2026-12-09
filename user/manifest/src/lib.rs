@@ -111,6 +111,7 @@ pub struct Service {
     /// connections), `inspect` (a view of the system's accounts: the
     /// processes and statistics of everything the supervisor started),
     /// `sched-control` (the right to grant CPU reservations),
+    /// `intent-mint` (the right to mint intents: the input service),
     /// `connect:<service>` (a client connection).
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -205,13 +206,14 @@ pub enum ManifestError {
 }
 
 /// Capabilities a service may ask for (besides `connect:<service>`).
-pub const CAPABILITIES: [&str; 6] = [
+pub const CAPABILITIES: [&str; 7] = [
     "pci-root",
     "boot-archive",
     "spawn",
     "accept",
     "inspect",
     "sched-control",
+    "intent-mint",
 ];
 
 impl Manifest {

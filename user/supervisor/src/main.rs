@@ -45,6 +45,7 @@ struct Given {
     archive_mo: Handle,
     pci_root: Option<Handle>,
     sched_control: Option<Handle>,
+    intent_mint: Option<Handle>,
     /// The account services' accounts go under (`MANAGE`).
     account: Handle,
 }
@@ -155,6 +156,7 @@ fn given() -> Result<Given, &'static str> {
         archive_mo,
         pci_root: vros_rt::env::capability("pci-root"),
         sched_control: vros_rt::env::capability("sched-control"),
+        intent_mint: vros_rt::env::capability("intent-mint"),
         account,
     })
 }
@@ -262,6 +264,10 @@ fn spawn_with(
                 let control = given.sched_control.ok_or("no scheduling control to give")?;
                 extra.push((cap.clone(), control));
             }
+            "intent-mint" => {
+                let mint = given.intent_mint.ok_or("no intent mint to give")?;
+                extra.push((cap.clone(), mint));
+            }
             "inspect" => {
                 let view = sys::handle_duplicate(
                     given.account,
@@ -310,6 +316,7 @@ fn spawn_with(
         namespace: None,
         spawn_account,
         extra: &handles,
+        intent: None,
     };
     let numbers: Vec<(String, String)> = extra
         .iter()

@@ -965,6 +965,14 @@ pub fn reservation_create(
     .map(|h| h as Handle)
 }
 
+/// A one-shot `Intent`, usable for [`INTENT_LIFETIME_NS`] (needs `MANAGE`
+/// on the `IntentMint`).
+///
+/// [`INTENT_LIFETIME_NS`]: vros_abi::INTENT_LIFETIME_NS
+pub fn intent_mint(mint: Handle) -> Result<Handle, Error> {
+    call(nr::INTENT_MINT, [mint as usize, 0, 0, 0, 0]).map(|h| h as Handle)
+}
+
 /// Runs `thread` (0: the calling thread) in `reservation` (pinned to its
 /// CPU), or back in the Fair class with reservation 0.
 pub fn thread_reserve(thread: Handle, reservation: Handle) -> Result<(), Error> {

@@ -90,6 +90,8 @@ pub struct Origin<'a> {
     pub cause: u32,
     /// The spawner's reason (a claim).
     pub reason: &'a [u8],
+    /// With `cause::USER_INTENT`: the intent's id.
+    pub intent: u64,
 }
 
 impl Process {
@@ -448,6 +450,7 @@ pub fn create(
             cause: origin.cause,
             reason_len: reason_len as u32,
             reason,
+            intent: origin.intent,
         },
         image,
         account: SpinLock::new(account.clone()),
@@ -511,6 +514,7 @@ pub fn load_init(
         parent: 0,
         cause: cause::BOOT,
         reason: b"first user process",
+        intent: 0,
     };
     // Test images may ask init to measure the idle system.
     let arg = if info.flags & vros_bootinfo::FLAG_IDLE_CHECK != 0 {
@@ -538,6 +542,12 @@ pub fn load_init(
     let rights = crate::object::default_rights(&control);
     if p.add_handle(control, rights) != Ok(startup::SCHED_CONTROL) {
         return Err("cannot give init the scheduling control");
+    }
+    // The right to mint intents, as `startup::INTENT_MINT`.
+    let mint = Object::IntentMint(Arc::new(crate::intent::IntentMint));
+    let rights = crate::object::default_rights(&mint);
+    if p.add_handle(mint, rights) != Ok(startup::INTENT_MINT) {
+        return Err("cannot give init the intent mint");
     }
     // The boot archive, read-only, as init's handle `startup::BOOT_ARCHIVE`.
     if info.archive_len != 0 {
