@@ -572,7 +572,7 @@ and idle, std, default image, M3-M13, metrics). Merged to main
 | The full acceptance suite passes in one run | PASS: 13 of 13 parts, 35.5 min |
 | Every ARCHITECTURE.md §12 metric meets its target on KVM | PASS except one: RAM after boot 70.0 MiB (target 96), kernel RAM 15.4 MiB (16), boot to first frame 0.426 s (1 s), kernel entry to init 43.8 ms (50), idle wake-ups 0.01/s (5), idle CPU 0.000 % (0.1), image 64 MiB (64). **IPC round trip 3.72 µs: target 2 µs not met** (ceiling 5 µs enforced; 2.32 µs on AMD EPYC hosts) |
 | An external theme (palette + wallpaper + glyphs) installs, passes `vros theme check` and every bundled tool renders with it | PASS: theme `paper` (Andre's palette and wallpaper) installs, term, settings and monitor take it; goldens `m13-paper-tools` and `m13-graphite-tools` exact; Andre's original glyphs (stroke `#000000`) are the failing fixture |
-| Scripted soak, no crashes, RAM growth < 1 % after the first hour | NOT RUN yet: Andre moved it after M14 (3 hours instead of 8, his call); `cargo xtask soak --hours 3` |
+| Scripted soak, no crashes, RAM growth < 1 % after the first hour | NOT RUN yet: postponed by Andre (3 hours instead of 8 when it runs, his call); `cargo xtask soak --hours 3` |
 
 Built (steps of `docs/plans/M13.md`): `cargo xtask test --metrics`;
 `vros-svg`, `vros-qoi`, `vros-theme` (theme packages, colour PNG icons
@@ -582,6 +582,49 @@ reload; `vros theme check/install/use/list`; settings
 settings app); the tools to DESIGN.md §6.5; footprint work (PCIDs,
 stated TSC/LAPIC rates, VT-d start on its own thread); `test --all`,
 `soak`, `soak.yml` and `release.yml`. Departures in `docs/plans/M13.md`.
+
+### Milestone 14: installing software
+
+Exit criterion run by `cargo xtask test --m14` on CI with KVM (run
+48418588887, commit `df96df9`, AMD EPYC 9V74), 4 vCPUs, branch
+`m14-packages`; Windows CI (TCG) passes the same checks with 10 kills.
+The machine boots the M14 image (the test repository key trusted) with a
+volume and a FAT32 USB stick holding four repositories: `repo` (hello
+1.0.0, notes 0.3.2), `repo2` (hello 1.1.0, which asks for `network`),
+`badsig` and `tampered`.
+
+| Exit criterion (ROADMAP.md M14, docs/plans/M14.md) | Result |
+|---|---|
+| Install two packages from a USB repository and run both from the store; `why` names package, version, generation | PASS: `vros install hello notes --from /media/stick/repo` plans both (149 KiB) and asks to approve `home` for notes; `vros approve` in Command makes generation 1; `vros exec hello` answers `why: pid 21: hello 1.0.0 from the store (generation 1)`; `notes add buy milk` keeps the note in the home directory |
+| Upgrade one and roll back, surviving reboots | PASS: upgrade from `repo2` makes generation 2 (marked good after the shell is shown); `vros rollback` makes 1 current and hello runs as 1.0.0; 1 is still current after a reboot; `vros rollback 2` goes forward again |
+| 30 kills during changes each leave the old or the new generation, complete | PASS: 30 of 30 (12 new, 18 old), QMP `quit` 0-2.5 s after the Enter of `vros remove notes` or `vros approve`; after each, host fsck clean and every pinned package's bytes match the lock; no change refused afterwards |
+| A package with one changed byte and an index with a bad signature are refused | PASS: `the file does not match the index (blake3 c2a854fe…, expected 44c9da7b…); nothing changed` and `index.sig is not a trusted key's signature of index.toml; nothing changed` |
+| An app using a permission it was not given gets a recorded denial | PASS: `vros exec hello net` (1.0.0, no `network`): `hello: network: refused`, and its denials ring shows `refused: call 63 without network` |
+| An upgrade asking for a new permission waits for a key press; a program's line cannot approve it | PASS: the upgrade answers with `hello asks for: network` and waits; `vros approve` from `term` is refused (`approving needs a key press`), typed in Command it makes the generation |
+| A generation that never starts well falls back on the next boot | PASS: with the shell never reporting a good start, the store counts starts 1 and 2 of generation 2, and at the third switches back to generation 1 |
+| Packages from Windows and Linux CI are byte-identical | PASS: `hello-1.0.0.vpkg` and `notes-0.3.2.vpkg` identical (same-image job, run 48415615834) |
+
+The first CI run (48415615834) passed too but showed a bug: on Linux, 18
+kills in a row left the old generation. A kill after `etc/system.toml`
+was written but before the switch left `notes` out of the config while
+the current generation still had it, so every later `vros remove notes`
+was refused. Removing a name the current generation has now finishes
+that change, and the kill test fails if the store refuses the typed
+change (`df96df9`).
+
+Built (steps of `docs/plans/M14.md`): `exec_grant` (syscall 107, the
+`exec-grant` capability, held only by the store) and `intent_use`
+(syscall 108); `vros-pkg` (package and index format, Ed25519 signatures
+with `ed25519-dalek`, `system.toml`, `system.lock`, the resolver);
+`cargo xtask package`, `sign-index`, `serve`; test packages `hello` and
+`notes`; the `store` boot service (folder, USB and plain HTTP sources,
+store entries checked by BLAKE3 on every run, generations switched in
+one commit, start counting and fall-back, `gc`); `storeproto`; the
+shell's `vros install/remove/apply/upgrade/approve/generations/rollback/
+gc/exec`. Departures in `docs/plans/M14.md`. Not done yet: the release
+signing key (Andre's; `system/store-keys` is empty, so a normal image
+trusts no repository), installed apps in the Command list, services
+from packages.
 
 ### CI history
 
