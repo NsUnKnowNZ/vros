@@ -412,6 +412,36 @@ Fixed after the exit run (verified by booting the default image locally:
 the shell starts): a process start passes up to 16 handles (was 8; ABI
 9), since the shell now needs 9; manifests asking for more are refused.
 
+### Milestone 9: networking
+
+Exit criterion run by `cargo xtask test --m9` on CI with KVM (run
+48269324601, commit `7cd8fc3`, AMD EPYC 7763), 4 vCPUs, branch
+`m9-network`, the guest on QEMU's user networking (virtio-net) and the
+harness serving HTTP, DNS and UDP echo on the host:
+
+| Exit criterion (ROADMAP.md M9, docs/plans/M9.md) | Result |
+|---|---|
+| An std program fetches a file over HTTP from the host | PASS: `net` got a DHCP lease (10.0.2.15/24, router and DNS 10.0.2.2); `files.vros.test` resolved through `net`'s resolver from a DNS server the harness runs (27 ms, 1 query); `std::net::TcpStream` fetched 64 MiB and its BLAKE3 equals the host's |
+| At least 200 Mbit/s | PASS: 935.3 Mbit/s (64 MiB in 573 ms); TCG: 195.7 Mbit/s on Windows CI, 181-206 Mbit/s locally (not enforced without acceleration) |
+| Bytes are billed to the client's account | PASS: 67108909 bytes in and 44 out billed to `m9check`'s account, equal to the bytes it moved (0.000% apart); 57.5 ms of CPU billed to it by services |
+| A program without the network capability is refused, visibly | PASS: `connect`, `bind` and `lookup_host` fail with "access denied", and the program's denials ring holds the 3 refused calls |
+
+Also checked by the same run: a UDP datagram to the host and its echo;
+the network panel (`vros net` for the shell; a client sees its own
+sockets) lists the link, the address, the client with its bytes and its
+TCP connection; the program ends cleanly. Windows CI (TCG, QEMU 11.1.3)
+passes all nine checks.
+
+Built (steps of `docs/plans/M9.md`): the frame protocol
+(`vros_abi::netproto::frame`, the block ring carrying Ethernet frames);
+`net-virtio` (virtio-net driver, `deny(unsafe_code)`); `net`
+(`smoltcp` 0.13: DHCPv4, a DNS resolver, TCP and UDP sockets, the
+socket protocol `sock`, per-client billing); `std::net` (TcpStream,
+TcpListener, UdpSocket, lookup_host; IPv4) in the std port; the manifest
+and app capability `network`; `AccountStats` net bytes and
+`charge_report` (ABI 10); the monitor's network view (key `n`) and
+`vros net`. Departures in `docs/plans/M9.md`.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
@@ -537,5 +567,9 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   times count from boot (no wall clock); programs cannot run from the
   volume; FAT media are looked for only when `fs` starts; one shared home
   directory.
+- **Networking** (M9): IPv4 only (no IPv6), one network card, no TCP
+  keepalive or linger, no firewall rules beyond the capability; the
+  stack's own CPU time is billed to a client only while it owns every
+  open socket; at most 60 KiB per socket request.
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).
