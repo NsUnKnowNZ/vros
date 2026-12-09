@@ -30,7 +30,6 @@ pub const SYSTEM: &str = "/volume/system";
 pub const GENERATIONS: &str = "/volume/system/generations";
 pub const CURRENT: &str = "/volume/system/current";
 pub const GOOD: &str = "/volume/system/good";
-pub const TRIES: &str = "/volume/system/tries";
 pub const SOURCE: &str = "/volume/system/source";
 
 /// `--step-pause-ms N` (the M14 kill test only): after each step of
@@ -207,7 +206,6 @@ pub fn make_generation(n: u32, config: &SystemConfig, lock: &Lock) -> Result<(),
 pub fn switch(n: u32) -> Result<(), String> {
     write_file(CURRENT, format!("{n}\n").as_bytes())?;
     step();
-    let _ = fs::remove_file(TRIES);
     refresh_lock_copy();
     sync();
     Ok(())
@@ -240,44 +238,21 @@ pub fn remove_entry(entry: &str) -> Result<(), String> {
 /// Notes the last good generation.
 pub fn set_good(n: u32) -> Result<(), String> {
     write_file(GOOD, format!("{n}\n").as_bytes())?;
-    let _ = fs::remove_file(TRIES);
     sync();
     Ok(())
 }
 
-/// At start: counts this start of the current generation if it has not
-/// started well yet. After its second failed start (this is the third),
-/// switches back to the last good one. What happened, for the log.
-pub fn count_start() -> Result<Option<String>, String> {
-    let (Some(cur), good) = (current()?, good()?) else {
-        return Ok(None);
-    };
-    if good == Some(cur) {
+/// At start, after the bootloader fell back from generation `from` to
+/// `to` (two failed starts of `from`, counted by the bootloader in a
+/// firmware variable, docs/plans/M15.md): makes `to` current again.
+/// What happened, for the log.
+pub fn after_fall_back(from: u32, to: u32) -> Result<Option<String>, String> {
+    if current()? != Some(from) || !generations().contains(&to) {
         return Ok(None);
     }
-    let tries = read_text(TRIES)?
-        .and_then(|t| {
-            let mut w = t.split_whitespace();
-            Some((
-                w.next()?.parse::<u32>().ok()?,
-                w.next()?.parse::<u32>().ok()?,
-            ))
-        })
-        .filter(|&(n, _)| n == cur)
-        .map_or(1, |(_, k)| k + 1);
-    if tries > 2
-        && let Some(g) = good
-        && generations().contains(&g)
-    {
-        switch(g)?;
-        return Ok(Some(format!(
-            "generation {cur} did not start twice; back to generation {g}"
-        )));
-    }
-    write_file(TRIES, format!("{cur} {tries}\n").as_bytes())?;
-    sync();
+    switch(to)?;
     Ok(Some(format!(
-        "generation {cur}: start {tries} (not yet known to start well)"
+        "generation {from} did not start twice; back to generation {to}"
     )))
 }
 

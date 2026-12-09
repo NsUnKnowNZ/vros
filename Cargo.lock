@@ -2449,8 +2449,11 @@ name = "vros-boot"
 version = "0.1.0"
 dependencies = [
  "uefi",
+ "vros-archive",
  "vros-bootinfo",
  "vros-elf",
+ "vros-pkg",
+ "vros-vrfs",
 ]
 
 [[package]]

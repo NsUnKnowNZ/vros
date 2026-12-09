@@ -167,6 +167,8 @@ pub(super) fn typed(text: &str) -> Vec<String> {
     for c in text.chars() {
         out.push(if c == ':' {
             super::qmp_keys(&["shift", "semicolon"], 40)
+        } else if c == '@' {
+            super::qmp_keys(&["shift", "2"], 40)
         } else {
             super::qmp_keys(&[&super::qcode(c)], 40)
         });

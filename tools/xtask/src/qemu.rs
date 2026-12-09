@@ -125,6 +125,24 @@ pub fn accelerated() -> bool {
     accelerators().first().is_some_and(|a| a != "tcg")
 }
 
+static KEEP_VARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on, boots keep the firmware's variables (`build/ovmf-vars.fd`)
+/// from the boot before: the bootloader counts failed starts of a
+/// generation there (docs/plans/M15.md). `fresh` starts from the
+/// firmware's own empty store first.
+pub fn keep_firmware_vars(fresh: bool) {
+    if fresh {
+        let _ = std::fs::remove_file(root().join("build").join("ovmf-vars.fd"));
+    }
+    KEEP_VARS.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Back to a fresh copy of the firmware's variables at each boot.
+pub fn fresh_firmware_vars() {
+    KEEP_VARS.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 static DISKS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// Sets the writable disks the next machines get (the first is where
@@ -332,9 +350,13 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         code.display()
     ));
     if let Some(vars) = vars {
-        // OVMF writes its variable store; give it a private copy.
+        // OVMF writes its variable store; give it a private copy (kept
+        // across boots while a test asks for it).
         let copy = root().join("build").join("ovmf-vars.fd");
-        std::fs::copy(&vars, &copy).map_err(|e| format!("cannot copy {}: {e}", vars.display()))?;
+        if !KEEP_VARS.load(std::sync::atomic::Ordering::Relaxed) || !copy.exists() {
+            std::fs::copy(&vars, &copy)
+                .map_err(|e| format!("cannot copy {}: {e}", vars.display()))?;
+        }
         cmd.arg("-drive")
             .arg(format!("if=pflash,format=raw,file={}", copy.display()));
     }

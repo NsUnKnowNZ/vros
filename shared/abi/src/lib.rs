@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 14;
+pub const ABI_VERSION: u32 = 15;
 
 /// System call numbers.
 pub mod nr {
@@ -505,6 +505,58 @@ pub mod topic {
     /// accounts between them and it: [`AccountStats`](super::AccountStats)s,
     /// parents before children (M7: the monitor's grouping by task).
     pub const ACCOUNTS: u32 = 13;
+    /// What the bootloader started, on any process handle (M15): one
+    /// [`BootRecord`](super::BootRecord).
+    pub const BOOT: u32 = 14;
+}
+
+/// The system generation this boot started (`topic::BOOT`): the
+/// bootloader's choice, passed on unchanged by the kernel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BootRecord {
+    /// The generation started, whose packages the store runs; 0 = none
+    /// (the rescue system on the boot partition).
+    pub generation: u32,
+    /// The generation the bootloader fell back from after its second
+    /// failed start, 0 if none.
+    pub fell_back_from: u32,
+    /// `name version` of the base package from the store, zero-padded;
+    /// empty = the boot partition's kernel, init and archive.
+    pub base: [u8; 32],
+}
+
+impl BootRecord {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 40;
+    /// Nothing known (before the kernel has read its boot information).
+    pub const EMPTY: Self = Self {
+        generation: 0,
+        fell_back_from: 0,
+        base: [0; 32],
+    };
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        let mut p = Put { out, at: 0 };
+        p.u32(self.generation)
+            .u32(self.fell_back_from)
+            .bytes(&self.base);
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        let mut g = Get { bytes, at: 0 };
+        Self {
+            generation: g.u32(),
+            fell_back_from: g.u32(),
+            base: g.array(),
+        }
+    }
+
+    /// [`BootRecord::base`] as text.
+    pub fn base_str(&self) -> &str {
+        text(&self.base)
+    }
 }
 
 /// An `MmioRegion` or `IoPortRange` (`topic::REGION`).

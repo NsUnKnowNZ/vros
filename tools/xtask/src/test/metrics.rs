@@ -104,17 +104,6 @@ pub fn run() -> Result<bool> {
         let _ = std::fs::remove_file(&shot);
     }
 
-    let timeline = session
-        .lines
-        .iter()
-        .find_map(|(_, l)| l.split("boot timeline: ").nth(1).map(str::to_string))
-        .unwrap_or_default();
-    let ready = session
-        .lines
-        .iter()
-        .find(|(_, l)| l.contains("shell: ready"))
-        .map(|(_, l)| l.to_string())
-        .unwrap_or_default();
     if let Some((_, l)) = session
         .lines
         .iter()
@@ -122,22 +111,7 @@ pub fn run() -> Result<bool> {
     {
         println!("{}", l.trim());
     }
-    let loader = after(&timeline, "bootloader ");
-    // Less the 10 ms timer check that only test images (this one too) run
-    // before init: the default image does not.
-    let check_ms = session
-        .lines
-        .iter()
-        .find(|(_, l)| l.contains("boot phases"))
-        .and_then(|(_, l)| after(l, "timer-check "))
-        .unwrap_or(0.0);
-    let kernel = after(&timeline, "kernel ").map(|k| k - check_ms);
-    let init_clock_us = after(&timeline, "clock ");
-    let shell_clock_us = after(&ready, "clock ");
-    let desktop_ms = match (loader, kernel, init_clock_us, shell_clock_us) {
-        (Some(l), Some(k), Some(i), Some(s)) => Some(l + k + (s - i) / 1000.0),
-        _ => None,
-    };
+    let (desktop_ms, kernel) = boot_ms(&session);
     let image_mib = std::fs::metadata(&image.path).map_or(0.0, |m| m.len() as f64) / 1048576.0;
 
     let rows = [
@@ -256,4 +230,37 @@ pub fn run() -> Result<bool> {
     );
     print_report("metrics-report.txt", &report, ok);
     Ok(ok)
+}
+
+/// From a session's log: bootloader entry to the shell's first frame, and
+/// kernel entry to init running (less the test images' timer check), ms.
+pub(super) fn boot_ms(session: &super::Session) -> (Option<f64>, Option<f64>) {
+    let timeline = session
+        .lines
+        .iter()
+        .find_map(|(_, l)| l.split("boot timeline: ").nth(1).map(str::to_string))
+        .unwrap_or_default();
+    let ready = session
+        .lines
+        .iter()
+        .find(|(_, l)| l.contains("shell: ready"))
+        .map(|(_, l)| l.to_string())
+        .unwrap_or_default();
+    let loader = after(&timeline, "bootloader ");
+    // Less the 10 ms timer check that only test images (this one too) run
+    // before init: the default image does not.
+    let check_ms = session
+        .lines
+        .iter()
+        .find(|(_, l)| l.contains("boot phases"))
+        .and_then(|(_, l)| after(l, "timer-check "))
+        .unwrap_or(0.0);
+    let kernel = after(&timeline, "kernel ").map(|k| k - check_ms);
+    let init_clock_us = after(&timeline, "clock ");
+    let shell_clock_us = after(&ready, "clock ");
+    let desktop_ms = match (loader, kernel, init_clock_us, shell_clock_us) {
+        (Some(l), Some(k), Some(i), Some(s)) => Some(l + k + (s - i) / 1000.0),
+        _ => None,
+    };
+    (desktop_ms, kernel)
 }

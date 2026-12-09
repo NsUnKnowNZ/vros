@@ -11,7 +11,13 @@ vros-archive = { path = "../archive" }
 vros-blake3 = { path = "../blake3" }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
-ed25519-dalek = { version = "3", default-features = false }
+ed25519-dalek = { version = "3", default-features = false, optional = true }
+
+[features]
+default = ["signatures"]
+# Ed25519 (index signatures). The bootloader reads locks only and leaves
+# it out.
+signatures = ["dep:ed25519-dalek"]
 
 [dev-dependencies]
 vros-archive = { path = "../archive", features = ["alloc"] }

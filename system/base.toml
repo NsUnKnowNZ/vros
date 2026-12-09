@@ -1,0 +1,9 @@
+# The base system as a package (docs/plans/M15.md): `cargo xtask
+# package-base` fills in `commit` and `toolchain` and packs the kernel,
+# init and boot archive as base/KERNEL, base/INIT and base/ARCHIVE.
+[package]
+name = "vros-base"
+version = "0.1.0"
+description = "The VROS base system: kernel, init, drivers, services and bundled apps"
+license = "MIT OR Apache-2.0"
+source = "https://github.com/NsUnKnowNZ/vros"

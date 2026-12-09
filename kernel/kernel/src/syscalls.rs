@@ -17,7 +17,7 @@ use crate::waitset::WaitSet;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use vros_abi::{
-    AccountLimits, AccountStats, Denial, Error, MESSAGE_BYTES_MAX, MESSAGE_HANDLES_MAX,
+    AccountLimits, AccountStats, BootRecord, Denial, Error, MESSAGE_BYTES_MAX, MESSAGE_HANDLES_MAX,
     MessageArgs, ProcessRecord, ProvenanceRecord, REASON_MAX, RegionInfo, SPAWN_HANDLES_MAX,
     SpawnArgs, SystemStats, WaitResult, cause, nr, perm, rights, signal, topic,
 };
@@ -707,6 +707,10 @@ fn timer_set(cx: &Cx, h: u64, deadline_ns: u64, slack_ns: u64) -> Result<usize, 
 }
 
 /// Encodes `records` back to back.
+/// What the bootloader started (`topic::BOOT`), set once at boot.
+pub static BOOT_RECORD: vros_keel::sync::SpinLock<BootRecord> =
+    vros_keel::sync::SpinLock::new(BootRecord::EMPTY);
+
 fn encode_all<T, const N: usize>(records: &[T], encode: impl Fn(&T, &mut [u8; N])) -> Vec<u8> {
     let mut out = alloc::vec![0u8; records.len() * N];
     for (r, chunk) in records.iter().zip(out.as_chunks_mut::<N>().0) {
@@ -732,6 +736,7 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
         (topic::PROCESS, Object::Process(p)) => encode_all(&[p.record()], ProcessRecord::encode),
         (topic::THREAD_CPU, Object::Thread(t)) => t.cpu_time_ns().to_le_bytes().to_vec(),
         (topic::CPUS, Object::Process(_)) => (sched::online_count() as u64).to_le_bytes().to_vec(),
+        (topic::BOOT, Object::Process(_)) => encode_all(&[*BOOT_RECORD.lock()], BootRecord::encode),
         (topic::REGION, Object::MmioRegion(m)) => encode_all(
             &[RegionInfo {
                 kind: RegionInfo::MEMORY,
@@ -790,6 +795,7 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             | topic::PROVENANCE
             | topic::PROCESS
             | topic::CPUS
+            | topic::BOOT
             | topic::THREAD_CPU
             | topic::ACCOUNT_STATS
             | topic::PROCESSES

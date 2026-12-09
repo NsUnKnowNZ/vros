@@ -240,3 +240,21 @@ pub fn read_file(path: &Path, names: &[&str]) -> Result<Vec<u8>> {
     out.truncate(at);
     Ok(out)
 }
+
+/// Overwrites `data.len()` bytes at `offset` of the file at `names` on the
+/// VRFS image at `path` and commits (the M15 test changes one byte of a
+/// stored package this way).
+pub fn patch_file(path: &Path, names: &[&str], offset: u64, data: &[u8]) -> Result<()> {
+    let dev = FileDevice::open(path)?;
+    let mut fs = Fs::mount(dev).map_err(|e| format!("cannot mount {}: {e:?}", path.display()))?;
+    let mut id = vros_vrfs::ROOT;
+    for name in names {
+        id = fs
+            .lookup(id, name)
+            .map_err(|e| format!("{}: no {name}: {e:?}", path.display()))?;
+    }
+    fs.write(id, offset, data)
+        .map_err(|e| format!("write: {e:?}"))?;
+    fs.commit().map_err(|e| format!("commit: {e:?}"))?;
+    Ok(())
+}

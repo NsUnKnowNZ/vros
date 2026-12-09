@@ -15,6 +15,7 @@
 //! cargo xtask theme-check [DIR]  validate a theme (default system/themes/graphite; DESIGN.md §9.4)
 //! cargo xtask soak [--hours H | --minutes M]  the M13 soak (default 3 hours)
 //! cargo xtask package <dir>...   build a package (packages/<name>) into build/packages
+//! cargo xtask package-base      build the base system package (system/base.toml) into build/packages
 //! cargo xtask sign-index <dir> [--key F]  write index.toml + index.sig for the packages in <dir>
 //! cargo xtask serve <dir> [--port N]  plain HTTP for a package repository
 //! ```
@@ -178,10 +179,12 @@ fn main() -> ExitCode {
         Some("test") if flag("--m12") => test::run_m12(flag("--bless")),
         Some("test") if flag("--m13") => test::run_m13(flag("--bless")),
         Some("test") if flag("--m14") => test::run_m14(),
+        Some("test") if flag("--m15") => test::run_m15(),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
         Some("package") => package::package_cmd(&args[1..]),
+        Some("package-base") => package::package_base_cmd(&args[1..]),
         Some("sign-index") => package::sign_index_cmd(&args[1..]),
         Some("serve") => package::serve_cmd(&args[1..]),
         Some("shell-host") => shell_host(),

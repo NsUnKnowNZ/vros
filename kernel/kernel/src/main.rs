@@ -58,6 +58,27 @@ fn main(boot_info: u64) -> ! {
         kprintln!("kernel: FATAL: no valid boot information");
         cpu::halt_forever();
     };
+    // Which system this is (M15): the bootloader's choice, passed on.
+    // Generation 0 (the boot partition's system) says nothing, so the
+    // console of every earlier image stays as it was.
+    if info.generation != 0 {
+        let base = match info.base_str() {
+            "" => "the boot partition's base",
+            b => b,
+        };
+        kprintln!("kernel: {base}, generation {}", info.generation);
+    }
+    if info.fell_back_from != 0 {
+        kprintln!(
+            "kernel: the bootloader fell back from generation {} (two failed starts)",
+            info.fell_back_from
+        );
+    }
+    *syscalls::BOOT_RECORD.lock() = vros_abi::BootRecord {
+        generation: info.generation,
+        fell_back_from: info.fell_back_from,
+        base: info.base,
+    };
     let test_image = info.flags & FLAG_TEST_EXIT != 0;
     vros_keel::qemu::set_test_image(test_image);
 

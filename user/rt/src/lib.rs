@@ -11,7 +11,7 @@
 #![no_std]
 
 pub use vros_abi::{
-    AccountLimits, AccountStats, Denial, Error, INTENT_LIFETIME_NS, MESSAGE_BYTES_MAX,
+    AccountLimits, AccountStats, BootRecord, Denial, Error, INTENT_LIFETIME_NS, MESSAGE_BYTES_MAX,
     MESSAGE_HANDLES_MAX, MessageArgs, ProcessRecord, ProvenanceRecord, RANDOM_MAX, REASON_MAX,
     RegionInfo, ReservationStats, SPAWN_HANDLES_MAX, SpawnArgs, SystemStats, WaitResult, absent,
     cause, class, init_arg, object_type, perm, rights, signal, startup, state, topic,

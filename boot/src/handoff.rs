@@ -1,8 +1,10 @@
 //! The only `unsafe` code in `vros-boot`: turning freshly allocated pages into
-//! slices, and the final exit from UEFI into the kernel.
+//! slices, opening block devices without taking them from their drivers,
+//! and the final exit from UEFI into the kernel.
 
 use crate::{Never, VROS_MEMORY_TYPE, fill_regions};
-use uefi::boot::{self, AllocateType};
+use uefi::boot::{self, AllocateType, OpenProtocolAttributes, OpenProtocolParams};
+use uefi::proto::media::block::BlockIO;
 use vros_bootinfo::BootInfo;
 
 /// Reads the time-stamp counter.
@@ -10,6 +12,22 @@ pub fn rdtsc() -> u64 {
     // SAFETY: RDTSC has no memory effects; UEFI on x86_64 runs at CPL 0 where it
     // is always permitted.
     unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+/// Opens the block I/O protocol on `handle` to read it, without taking it
+/// from the drivers that use it (an exclusive open would disconnect the
+/// boot partition's file system).
+pub fn block_io(handle: uefi::Handle) -> Option<boot::ScopedProtocol<BlockIO>> {
+    let params = OpenProtocolParams {
+        handle,
+        agent: boot::image_handle(),
+        controller: None,
+    };
+    // SAFETY: GET_PROTOCOL does not register vros-boot as a user, so the
+    // interface stays valid only while no driver is connected or removed
+    // on `handle`. vros-boot connects and disconnects nothing, only reads
+    // through it, and drops every such scope before boot services end.
+    unsafe { boot::open_protocol::<BlockIO>(params, OpenProtocolAttributes::GetProtocol) }.ok()
 }
 
 /// Allocates `count` zeroed pages that live forever (never freed), returning
