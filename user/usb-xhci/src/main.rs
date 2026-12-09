@@ -439,11 +439,11 @@ impl Xhci {
             let array = pages.take().map_err(at("scratchpad array"))?;
             for i in 0..scratchpads as usize {
                 let page = pages.take().map_err(at("scratchpad"))?;
+                // Kept by the controller until it stops: a Dma page is
+                // mapped until the domain goes, so it needs no keeping here.
                 array.w64(i * 8, page.iova);
-                core::mem::forget(page);
             }
             dcbaa.w64(0, array.iova);
-            core::mem::forget(array);
         }
         regs.write::<u32>(op + DCBAAP, dcbaa.iova as u32);
         regs.write::<u32>(op + DCBAAP + 4, (dcbaa.iova >> 32) as u32);
@@ -462,7 +462,6 @@ impl Xhci {
         regs.write::<u32>(ir + ERDP + 4, (events.iova >> 32) as u32);
         regs.write::<u32>(ir + ERSTBA, erst.iova as u32);
         regs.write::<u32>(ir + ERSTBA + 4, (erst.iova >> 32) as u32);
-        core::mem::forget(erst);
         // At most one interrupt per 100 µs (units of 250 ns).
         regs.write::<u32>(ir + IMOD, 400);
         regs.write::<u32>(ir + IMAN, 0b11);
@@ -792,7 +791,7 @@ impl Xhci {
         let s = setup(
             request_type,
             std_request::GET_DESCRIPTOR,
-            (u16::from(kind) << 8) | 0,
+            u16::from(kind) << 8,
             index,
             buf.len() as u16,
         );

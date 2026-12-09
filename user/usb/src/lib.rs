@@ -5,7 +5,7 @@
 //! ([`Session::submit`] and [`Session::answer`] when the channel is
 //! readable).
 #![no_std]
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 

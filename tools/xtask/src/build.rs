@@ -396,6 +396,11 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&user_program("usb-hid", target_dir)?)?,
         ),
         (
+            "bin/usb-storage".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("usb-storage", target_dir)?)?,
+        ),
+        (
             "bin/input-ps2".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("input-ps2", target_dir)?)?,

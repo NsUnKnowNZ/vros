@@ -36,6 +36,7 @@ fn every_form_round_trips() {
         "vros audio",
         "vros audio volume master 80%",
         "vros audio volume player/music 0%",
+        "vros copy /media/stick/data.bin /volume/home/data.bin",
     ] {
         round_trip(line);
     }
@@ -62,6 +63,8 @@ fn values_are_parsed() {
         }
     );
     assert!(Command::parse("vros audio volume master 101%").is_err());
+    assert!(Command::parse("vros copy media/a /b").is_err());
+    assert!(Command::parse("vros copy /a").is_err());
     assert!(Command::parse("vros audio loud").is_err());
     assert_eq!(parse_cpus("0-1,3"), Some(0b1011));
     assert_eq!(print_cpus(0b1011), "0-1,3");

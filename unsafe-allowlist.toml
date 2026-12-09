@@ -32,3 +32,4 @@
 "user/audio" = 0     # system service (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/usb-xhci" = 0  # driver (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/usb-hid" = 0   # driver (unsafe only via vros_rt::entry! and #[global_allocator])
+"user/usb-storage" = 0  # driver (unsafe only via vros_rt::entry! and #[global_allocator])

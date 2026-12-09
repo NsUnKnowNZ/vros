@@ -17,6 +17,10 @@
 //! vros ps
 //! vros svc list
 //! vros svc on|off|log NAME
+//! vros net
+//! vros audio
+//! vros audio volume master|CLIENT/STREAM P%
+//! vros copy FROM TO
 //! ```
 //!
 //! Tasks are numbered from 1 as the rail shows them. A TARGET names an app
@@ -121,6 +125,12 @@ pub enum Command {
     AudioVolume {
         target: String,
         percent: u32,
+    },
+    /// Copies file `from` to `to` (paths from the root, `/media/stick/a`;
+    /// no spaces).
+    Copy {
+        from: String,
+        to: String,
     },
 }
 
@@ -385,6 +395,22 @@ impl Command {
                 }
             }
             "ps" => Command::Ps,
+            "copy" => {
+                let from = w.next("the file to copy, such as /media/stick/notes.txt")?;
+                if !from.starts_with('/') {
+                    w.at -= 1;
+                    return w.err("expected a path starting with /");
+                }
+                let to = w.next("where to copy it, such as /volume/home/notes.txt")?;
+                if !to.starts_with('/') {
+                    w.at -= 1;
+                    return w.err("expected a path starting with /");
+                }
+                Command::Copy {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                }
+            }
             "net" => Command::Net,
             "audio" => match w.words.get(w.at) {
                 None => Command::Audio,
@@ -425,7 +451,7 @@ impl Command {
             },
             _ => {
                 w.at -= 1;
-                return w.err("expected task, run, proc, ps, svc, net or audio");
+                return w.err("expected task, run, proc, ps, svc, net, audio or copy");
             }
         };
         w.end()?;
@@ -499,6 +525,7 @@ impl fmt::Display for Command {
             Command::SvcList => write!(f, "vros svc list"),
             Command::Net => write!(f, "vros net"),
             Command::Audio => write!(f, "vros audio"),
+            Command::Copy { from, to } => write!(f, "vros copy {from} {to}"),
             Command::AudioVolume { target, percent } => {
                 write!(f, "vros audio volume {target} {percent}%")
             }

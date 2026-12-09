@@ -1,0 +1,20 @@
+[package]
+name = "usb-storage"
+description = "USB mass storage class driver (bulk-only transport, SCSI) serving the VROS block protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "usb-storage"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-usb = { path = "../usb" }
+vros-block = { path = "../block" }
+
+[lints]
+workspace = true

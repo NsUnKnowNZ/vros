@@ -35,7 +35,8 @@
 //! frame, `shell: started <app> as window N in task T (pid P)`, and
 //! `shell: settled N (live x,y,w,h ...)` each time windows and the
 //! Command surface come to rest after a change, with the screen regions
-//! that change by themselves (live statistics).
+//! that change by themselves (live statistics) and, in the files scope,
+//! the paths listed.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -993,6 +994,13 @@ impl Host for Apps {
                 vros_rt::audio::set_volume(ch, target, *percent)?;
                 Ok(format!("{target}: volume {percent}%"))
             }),
+            Command::Copy { from, to } => match copy_file(from, to) {
+                Ok(bytes) => Ok(format!(
+                    "copied {from} to {to} ({})",
+                    vros_shell::command::size_text(bytes)
+                )),
+                Err(e) => Err((Fail::Failed, format!("cannot copy: {}", e.describe()))),
+            },
             Command::Svc(verb, name) => {
                 let request = match verb {
                     SvcVerb::On => superproto::ON,
@@ -1042,12 +1050,107 @@ impl Host for Apps {
             .collect()
     }
 
+    fn list_dir(&mut self, path: &str) -> Vec<vros_shell::command::Entry> {
+        list_dir(path).unwrap_or_default()
+    }
+
     fn ran(&mut self, line: &str, failed: Option<&str>) {
         match failed {
             None => println!("shell: command: {line}"),
             Some(why) => println!("shell: command failed: {line}: {why}"),
         }
     }
+}
+
+/// The entries of directory `path` (from the namespace's root), at most
+/// [`LIST_MAX`]; sizes of files.
+fn list_dir(path: &str) -> Result<Vec<vros_shell::command::Entry>, Error> {
+    const LIST_MAX: usize = 256;
+    let dir = path.trim_matches('/');
+    let mut buf = alloc::vec![0u8; MESSAGE_BYTES_MAX];
+    let mut out = Vec::new();
+    let mut start = 0;
+    loop {
+        let (entries, next) = vros_rt::fs::list(dir.as_bytes(), start, &mut buf)?;
+        for e in vros_rt::fsproto::dir_entries(entries) {
+            out.push(vros_shell::command::Entry {
+                name: String::from_utf8_lossy(e.name).into_owned(),
+                dir: e.kind == vros_rt::fsproto::kind::DIR,
+                size: 0,
+            });
+        }
+        if next == 0 || out.len() >= LIST_MAX {
+            break;
+        }
+        start = next;
+    }
+    for e in out.iter_mut().filter(|e| !e.dir) {
+        let p = if dir.is_empty() {
+            e.name.clone()
+        } else {
+            format!("{dir}/{}", e.name)
+        };
+        e.size = vros_rt::fs::stat(p.as_bytes()).map_or(0, |s| s.size);
+    }
+    Ok(out)
+}
+
+/// Copies file `from` to `to` (made or replaced) and makes it durable;
+/// the bytes copied.
+fn copy_file(from: &str, to: &str) -> Result<u64, Error> {
+    use vros_rt::fs::{Opened, close, open_file, read_at, sync, write_at};
+    use vros_rt::fsproto::{DATA_MAX, kind, open};
+    let (stat, source) = open_file(from.trim_start_matches('/').as_bytes(), 0)?;
+    if stat.kind == kind::DIR {
+        return Err(Error::IsADirectory);
+    }
+    let (_, target) = open_file(
+        to.trim_start_matches('/').as_bytes(),
+        open::WRITE | open::CREATE | open::TRUNCATE,
+    )?;
+    let Opened::Session(target) = target else {
+        return Err(Error::AccessDenied);
+    };
+    let mut rbuf = alloc::vec![0u8; DATA_MAX + 4];
+    let mut wbuf = alloc::vec![0u8; 13 + DATA_MAX];
+    let mut at = 0u64;
+    let result = loop {
+        let n = match &source {
+            Opened::Session(s) => match read_at(*s, at, &mut rbuf) {
+                Ok(n) => n,
+                Err(e) => break Err(e),
+            },
+            Opened::Object(mo) => {
+                let n = (stat.size.saturating_sub(at) as usize).min(DATA_MAX);
+                if let Err(e) = sys::mo_read(*mo, at, &mut rbuf[..n]) {
+                    break Err(e);
+                }
+                n
+            }
+        };
+        if n == 0 {
+            break Ok(at);
+        }
+        wbuf[13..13 + n].copy_from_slice(&rbuf[..n]);
+        match write_at(target, at, &mut wbuf, n) {
+            Ok(w) if w == n => at += n as u64,
+            Ok(_) => break Err(Error::NoSpace),
+            Err(e) => break Err(e),
+        }
+    };
+    let synced = sync(target);
+    let _ = close(target);
+    match source {
+        Opened::Session(s) => {
+            let _ = close(s);
+        }
+        Opened::Object(mo) => {
+            let _ = sys::handle_close(mo);
+        }
+    }
+    let n = result?;
+    synced?;
+    Ok(n)
 }
 
 /// Answers a control request.
@@ -1279,6 +1382,12 @@ fn run() -> Result<(), &'static str> {
             let drawer = match shell.drawer_summary() {
                 Some((n, last)) => format!(", drawer {n} line(s) last {last:?}"),
                 None => String::new(),
+            };
+            let files = shell.file_results();
+            let drawer = if files.is_empty() {
+                drawer
+            } else {
+                format!("{drawer}, files {files:?}")
             };
             println!(
                 "shell: settled {settled}: task {} of {}, {} window(s), command {command}{drawer} (live{live})",

@@ -166,6 +166,9 @@ fn clippy() -> Result<()> {
                 "audio-hda",
                 "audio",
                 "usb-xhci",
+                "usb-hid",
+                "usb-storage",
+                "vros-usb",
                 "input-virtio",
                 "input-ps2",
                 "input",
@@ -202,6 +205,7 @@ fn clippy() -> Result<()> {
                 "vros-archive",
                 "vros-manifest",
                 "vros-input",
+                "vros-hid",
                 "vros-keymap",
                 "vros-command",
                 "vros-vrfs",
@@ -248,7 +252,7 @@ fn clippy() -> Result<()> {
 }
 
 /// Crates that go into VROS images (bootloader, kernel, programs).
-const IMAGE_CRATES: [&str; 35] = [
+const IMAGE_CRATES: [&str; 39] = [
     "vros-boot",
     "vros-kernel",
     "vros-keel",
@@ -267,6 +271,10 @@ const IMAGE_CRATES: [&str; 35] = [
     "audio-hda",
     "audio",
     "usb-xhci",
+    "usb-hid",
+    "usb-storage",
+    "vros-usb",
+    "vros-hid",
     "input-virtio",
     "input-ps2",
     "input",
@@ -365,6 +373,8 @@ fn host_tests() -> Result<()> {
             "vros-manifest",
             "-p",
             "vros-input",
+            "-p",
+            "vros-hid",
             "-p",
             "vros-keymap",
             "-p",

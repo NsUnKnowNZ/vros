@@ -1653,7 +1653,7 @@ fn m1(bless: bool) -> Result<bool> {
 }
 
 /// QMP: press `keys` (qcodes) together, held for `hold_ms`.
-fn qmp_keys(keys: &[&str], hold_ms: u32) -> String {
+pub(super) fn qmp_keys(keys: &[&str], hold_ms: u32) -> String {
     let keys: Vec<String> = keys
         .iter()
         .map(|k| format!("{{\"type\":\"qcode\",\"data\":\"{k}\"}}"))
@@ -1813,10 +1813,13 @@ fn m6_input_check(image: &build::Image, smp: u32) -> Result<bool> {
 }
 
 /// The QMP qcode of a character the M6 scenario types.
-fn qcode(c: char) -> String {
+pub(super) fn qcode(c: char) -> String {
     match c {
         ' ' => "spc".into(),
         '\n' => "ret".into(),
+        '/' => "slash".into(),
+        '.' => "dot".into(),
+        '-' => "minus".into(),
         c => c.to_string(),
     }
 }

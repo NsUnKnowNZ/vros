@@ -556,6 +556,11 @@ pub trait Host {
     fn services(&mut self) -> Vec<Service> {
         Vec::new()
     }
+    /// The entries of directory `path` (`/` first), for the files scope.
+    fn list_dir(&mut self, path: &str) -> Vec<command::Entry> {
+        let _ = path;
+        Vec::new()
+    }
 }
 
 /// A host without apps (the development window, tests).
@@ -637,6 +642,9 @@ pub struct Shell<'a> {
     super_down: Option<u64>,
     /// The services `:services` lists (asked when it is typed).
     services: Vec<Service>,
+    /// The files scope's directory and its entries (listed once per
+    /// directory typed).
+    files: Option<(String, Vec<command::Entry>)>,
     /// What the last command run from the Command surface answered.
     answer: Option<Vec<String>>,
     /// The log drawer: whose log, its surface, and the text shown.
@@ -694,6 +702,7 @@ impl<'a> Shell<'a> {
             want_facts: false,
             super_down: None,
             services: Vec::new(),
+            files: None,
             answer: None,
             drawer: None,
             drawer_surface: None,
@@ -798,6 +807,24 @@ impl<'a> Shell<'a> {
                             hue: None,
                         }
                     }
+                    Item::File(i) => {
+                        let dir = self.files.as_ref().map_or("", |(d, _)| d.as_str());
+                        let e = self.files.as_ref().and_then(|(_, f)| f.get(i));
+                        Row {
+                            group: Some(Group::File),
+                            name: e.map_or(String::new(), |e| {
+                                alloc::format!("{dir}{}{}", e.name, if e.dir { "/" } else { "" })
+                            }),
+                            detail: e.map_or(String::new(), |e| {
+                                if e.dir {
+                                    "folder  Enter opens it".into()
+                                } else {
+                                    command::size_text(e.size)
+                                }
+                            }),
+                            hue: None,
+                        }
+                    }
                     Item::App(i) => Row {
                         group: Some(Group::App),
                         name: self.apps[i].name.clone(),
@@ -856,6 +883,10 @@ impl<'a> Shell<'a> {
                 ids.into_iter().map(Item::Why).collect()
             }
             command::Mode::Services => (0..self.services.len()).map(Item::Service).collect(),
+            command::Mode::Files(q) => match &self.files {
+                Some((_, entries)) => command::file_results(entries, command::split_path(q).1),
+                None => Vec::new(),
+            },
             command::Mode::Search(q) => {
                 let names: Vec<&str> = self.model.tasks.iter().map(|t| t.name.as_str()).collect();
                 command::results(q, &self.apps, &names)
@@ -1764,13 +1795,39 @@ impl<'a> Shell<'a> {
                 _ => return,
             },
         }
-        if command::mode(&self.query) == command::Mode::Services && self.services.is_empty() {
-            self.services = host.services();
-        } else if command::mode(&self.query) != command::Mode::Services {
-            self.services.clear();
-        }
+        self.refresh_lists(host);
         let _ = self.draw_panel(p);
         self.unsettled = true;
+    }
+
+    /// Asks the host for what the query's mode lists (services, a
+    /// directory's entries) when that changed.
+    fn refresh_lists(&mut self, host: &mut dyn Host) {
+        let mode = command::mode(&self.query);
+        if mode == command::Mode::Services && self.services.is_empty() {
+            self.services = host.services();
+        } else if mode != command::Mode::Services {
+            self.services.clear();
+        }
+        match mode {
+            command::Mode::Files(q) => {
+                let dir = command::split_path(q).0;
+                if self.files.as_ref().is_none_or(|(d, _)| d != dir) {
+                    let entries = host.list_dir(dir);
+                    self.files = Some((String::from(dir), entries));
+                }
+            }
+            _ => self.files = None,
+        }
+    }
+
+    /// The files scope's results as shown (for logs and tests).
+    pub fn file_results(&self) -> Vec<String> {
+        self.rows()
+            .into_iter()
+            .filter(|r| r.group == Some(Group::File))
+            .map(|r| r.name)
+            .collect()
     }
 
     /// `Enter` in the Command surface: starts the selected app in the
@@ -1796,6 +1853,29 @@ impl<'a> Shell<'a> {
                 };
                 Ok(Command::Svc(verb, svc.name.clone()))
             }),
+            Item::File(i) => {
+                let Some((dir, entries)) = &self.files else {
+                    return;
+                };
+                let Some(e) = entries.get(i) else {
+                    return;
+                };
+                let path = alloc::format!("{dir}{}", e.name);
+                if e.dir {
+                    // Into the folder: the query names it.
+                    self.query = alloc::format!("{path}/");
+                    self.selected = 0;
+                    self.refresh_lists(host);
+                } else {
+                    self.answer = Some(alloc::vec![
+                        alloc::format!("{path}: {}", command::size_text(e.size)),
+                        alloc::format!("copy it: vros copy {path} <to>"),
+                    ]);
+                }
+                let _ = self.draw_panel(p);
+                self.unsettled = true;
+                return;
+            }
             Item::App(_) | Item::Task(_) => None,
         };
         if let Some(parsed) = answered {

@@ -213,3 +213,30 @@ pub fn fat_files(path: &Path) -> Result<std::collections::BTreeMap<String, Vec<u
     }
     Ok(out)
 }
+
+/// The bytes of the file at `names` (from the root) in the volume at
+/// `path`.
+pub fn read_file(path: &Path, names: &[&str]) -> Result<Vec<u8>> {
+    let dev = FileDevice::open(path)?;
+    let mut fs = Fs::mount(dev).map_err(|e| format!("cannot mount {}: {e:?}", path.display()))?;
+    let mut id = vros_vrfs::ROOT;
+    for name in names {
+        id = fs
+            .lookup(id, name)
+            .map_err(|e| format!("{}: no {name}: {e:?}", path.display()))?;
+    }
+    let size = fs.stat(id).map_err(|e| format!("stat: {e:?}"))?.size;
+    let mut out = vec![0u8; size as usize];
+    let mut at = 0;
+    while at < out.len() {
+        let n = fs
+            .read(id, at as u64, &mut out[at..])
+            .map_err(|e| format!("read: {e:?}"))?;
+        if n == 0 {
+            break;
+        }
+        at += n;
+    }
+    out.truncate(at);
+    Ok(out)
+}

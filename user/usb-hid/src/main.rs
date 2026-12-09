@@ -42,7 +42,11 @@ fn main() -> i32 {
     match run(&name, accept) {
         Ok(()) => 0,
         Err((what, e)) => {
-            println!("{name}: {what}: {e:?}");
+            if e == Error::PeerClosed {
+                println!("{name}: the device left");
+            } else {
+                println!("{name}: {what}: {e:?}");
+            }
             // The device left: nothing went wrong here.
             if e == Error::PeerClosed { 0 } else { 1 }
         }

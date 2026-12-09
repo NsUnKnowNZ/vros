@@ -2,8 +2,10 @@
 //! the apps it offers (`system/apps.toml`, in the boot archive as
 //! `etc/apps.toml`) and the results for what was typed, grouped APP then
 //! TASK; a typed `vros ...` line (run as it is), `why <name>` (processes
-//! by name; Enter shows how one came to run) and `:services` (the
-//! supervisor's services; Enter turns one off or on).
+//! by name; Enter shows how one came to run), `:services` (the
+//! supervisor's services; Enter turns one off or on) and `/` paths (files:
+//! the directory named so far, filtered by the part after the last `/`;
+//! Enter opens a directory; M11).
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -46,6 +48,7 @@ pub enum Group {
     Command,
     Process,
     Service,
+    File,
 }
 
 impl Group {
@@ -56,6 +59,7 @@ impl Group {
             Group::Command => "COMMAND",
             Group::Process => "PROCESS",
             Group::Service => "SERVICE",
+            Group::File => "FILE",
         }
     }
 }
@@ -70,6 +74,8 @@ pub enum Item {
     Line,
     Why(crate::model::WinId),
     Service(usize),
+    /// An entry of the directory listed (index in it).
+    File(usize),
 }
 
 impl Item {
@@ -80,6 +86,7 @@ impl Item {
             Item::Line => Group::Command,
             Item::Why(_) => Group::Process,
             Item::Service(_) => Group::Service,
+            Item::File(_) => Group::File,
         }
     }
 }
@@ -94,6 +101,52 @@ pub struct Service {
     pub detail: String,
 }
 
+/// A directory entry as the files scope shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub dir: bool,
+    /// Bytes (files).
+    pub size: u64,
+}
+
+/// A `/` query's directory (up to and with the last `/`) and the part
+/// after it, which filters the directory's entries.
+pub fn split_path(query: &str) -> (&str, &str) {
+    let q = query.trim();
+    match q.rfind('/') {
+        Some(i) => (&q[..=i], &q[i + 1..]),
+        None => ("/", q),
+    }
+}
+
+/// Entries of a listing whose name starts with `part` (ignoring ASCII
+/// case), directories first.
+pub fn file_results(entries: &[Entry], part: &str) -> Vec<Item> {
+    let part = part.to_ascii_lowercase();
+    let mut out: Vec<usize> = (0..entries.len())
+        .filter(|&i| entries[i].name.to_ascii_lowercase().starts_with(&part))
+        .collect();
+    out.sort_by_key(|&i| (!entries[i].dir, entries[i].name.to_ascii_lowercase()));
+    out.into_iter().map(Item::File).collect()
+}
+
+/// A size in bytes as people read it.
+pub fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return alloc::format!("{bytes} bytes");
+    }
+    let mut v = bytes as f64 / 1024.0;
+    let mut u = 0;
+    while v >= 1024.0 && u + 1 < UNITS.len() {
+        v /= 1024.0;
+        u += 1;
+    }
+    let tenths = (v * 10.0 + 0.5) as u64;
+    alloc::format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[u])
+}
+
 /// What the typed query is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode<'a> {
@@ -105,6 +158,8 @@ pub enum Mode<'a> {
     Why(&'a str),
     /// `:services`.
     Services,
+    /// A path: files.
+    Files(&'a str),
 }
 
 /// How the Command surface reads `query`.
@@ -114,6 +169,8 @@ pub fn mode(query: &str) -> Mode<'_> {
         Mode::Line(q.trim_end())
     } else if let Some(rest) = q.strip_prefix("why ") {
         Mode::Why(rest.trim())
+    } else if q.starts_with('/') {
+        Mode::Files(q.trim_end())
     } else if q.len() >= 2 && ":services".starts_with(q.trim_end()) {
         Mode::Services
     } else {
