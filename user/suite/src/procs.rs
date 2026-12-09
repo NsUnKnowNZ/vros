@@ -329,6 +329,29 @@ pub fn intents_are_one_shot(cx: &mut Ctx) -> Outcome {
     Ok(())
 }
 
+/// A process's row counts its CPU time and the memory objects it made.
+pub fn record_cpu_and_memory(_: &mut Ctx) -> Outcome {
+    let before = ok_or(sys::process_record(startup::PROCESS), "no own record")?;
+    if before.cause != cause::BOOT || before.cpu_ns == 0 {
+        return Err("own record has the wrong cause or no CPU time");
+    }
+    let mo = ok_or(sys::mo_create(1 << 20), "mo_create failed")?;
+    let with = ok_or(sys::process_record(startup::PROCESS), "no own record")?;
+    ok_or(sys::handle_close(mo), "close failed")?;
+    let after = ok_or(sys::process_record(startup::PROCESS), "no own record")?;
+    println!(
+        "measure: user::process_memory_bytes before {} with 1 MiB {} after {}",
+        before.memory, with.memory, after.memory
+    );
+    if with.memory != before.memory + (1 << 20) || after.memory != before.memory {
+        return Err("a 1 MiB object is not counted in the process's memory while it exists");
+    }
+    if after.cpu_ns < before.cpu_ns {
+        return Err("CPU time went backwards");
+    }
+    Ok(())
+}
+
 pub fn spawn_needs_rights(cx: &mut Ctx) -> Outcome {
     let a = new_account("test-rights", |_| {})?;
     // A memory object the process made itself carries no EXECUTE.

@@ -393,7 +393,7 @@ pub fn process_record(process: Handle) -> Result<ProcessRecord, Error> {
 /// Fills `out` with the processes in an account's subtree; returns how many
 /// there are (which may be more than fit).
 pub fn account_processes(account: Handle, out: &mut [ProcessRecord]) -> Result<usize, Error> {
-    const MAX: usize = 32;
+    const MAX: usize = 48;
     let mut buf = [0u8; MAX * ProcessRecord::SIZE];
     let len = object_inspect(account, topic::PROCESSES, &mut buf)?;
     let total = len / ProcessRecord::SIZE;

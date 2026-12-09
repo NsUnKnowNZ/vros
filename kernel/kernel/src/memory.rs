@@ -12,6 +12,7 @@ use crate::pci::MmioRegion;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 use vros_abi::Error;
 use vros_keel::frames::FRAME_SIZE;
 use vros_keel::sync::SpinLock;
@@ -41,6 +42,8 @@ pub struct MemoryObject {
     state: SpinLock<MoState>,
     /// Account its size is committed to.
     pub account: Arc<Account>,
+    /// The making process's memory count, kept equal to its share.
+    creator: Option<Arc<AtomicU64>>,
 }
 
 fn round_up(n: u64) -> Option<u64> {
@@ -51,10 +54,23 @@ impl MemoryObject {
     /// A demand-zero object of `size` bytes (rounded up to whole pages),
     /// committed to `account`.
     pub fn new(account: Arc<Account>, size: u64) -> Result<Arc<Self>, Error> {
+        Self::made_by(account, size, None)
+    }
+
+    /// As [`new`](Self::new), also counted in `creator` (a process's
+    /// memory count) while it exists.
+    pub fn made_by(
+        account: Arc<Account>,
+        size: u64,
+        creator: Option<Arc<AtomicU64>>,
+    ) -> Result<Arc<Self>, Error> {
         let size = round_up(size)
             .filter(|&s| s <= MAX_SIZE)
             .ok_or(Error::InvalidArgument)?;
         account.commit(size)?;
+        if let Some(c) = &creator {
+            c.fetch_add(size, Ordering::Relaxed);
+        }
         Ok(Arc::new(Self {
             state: SpinLock::new(MoState {
                 size,
@@ -63,6 +79,7 @@ impl MemoryObject {
                 pinned: false,
             }),
             account,
+            creator,
         }))
     }
 
@@ -85,6 +102,9 @@ impl MemoryObject {
             }
             if new > s.size {
                 self.account.commit(new - s.size)?;
+                if let Some(c) = &self.creator {
+                    c.fetch_add(new - s.size, Ordering::Relaxed);
+                }
                 s.size = new;
                 Vec::new()
             } else if new < s.size {
@@ -93,6 +113,9 @@ impl MemoryObject {
                 }
                 let gone = s.pages.split_off(&(new / PAGE));
                 self.account.uncommit(s.size - new);
+                if let Some(c) = &self.creator {
+                    c.fetch_sub(s.size - new, Ordering::Relaxed);
+                }
                 s.size = new;
                 gone.into_values().collect()
             } else {
@@ -178,6 +201,9 @@ impl Drop for MemoryObject {
     fn drop(&mut self) {
         let size = self.state.get_mut().size;
         self.account.uncommit(size);
+        if let Some(c) = &self.creator {
+            c.fetch_sub(size, Ordering::Relaxed);
+        }
     }
 }
 

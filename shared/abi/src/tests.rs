@@ -188,3 +188,22 @@ fn input_records_round_trip() {
     };
     assert!(!repeat.is_press());
 }
+
+#[test]
+fn process_records_round_trip() {
+    let r = crate::ProcessRecord {
+        pid: 7,
+        parent: 2,
+        account: 3,
+        exit_code: -1,
+        state: 1,
+        cpl: 3,
+        name: *b"term\0\0\0\0\0\0\0\0\0\0\0\0",
+        cause: crate::cause::USER_INTENT,
+        cpu_ns: 123_456_789,
+        memory: 8 << 20,
+    };
+    let mut b = [0u8; crate::ProcessRecord::SIZE];
+    r.encode(&mut b);
+    assert_eq!(crate::ProcessRecord::decode(&b), r);
+}

@@ -1174,7 +1174,18 @@ fn supervisor_checks(session: &Session, checks: &mut Vec<Check>) {
         name: "keys typed through QMP arrive from input-virtio, then from input-ps2 (HID usages)",
         ok: has("m4check: keys arrived: a b c from input-virtio, x y z from input-ps2"),
         detail: if has("m4check: keys arrived") {
-            "a b c via virtio-input, x y z via the i8042 after input-virtio was stopped".into()
+            let again = text
+                .iter()
+                .filter(|l| l.contains("m4check: no key events after 3 s"))
+                .count();
+            format!(
+                "a b c via virtio-input, x y z via the i8042 after input-virtio was stopped{}",
+                if again > 0 {
+                    format!(" (keys typed again {again} time(s): QEMU dropped them)")
+                } else {
+                    String::new()
+                }
+            )
         } else {
             "no keys line from m4check".into()
         },

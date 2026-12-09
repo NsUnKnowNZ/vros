@@ -782,11 +782,19 @@ pub struct ProcessRecord {
     pub cpl: u32,
     /// Process name, UTF-8, zero padded.
     pub name: [u8; 16],
+    /// Why it started (a [`cause`] constant, from its provenance).
+    pub cause: u32,
+    /// CPU time its own threads ran, ns (time serving another process's
+    /// call included; billing goes to that caller's account).
+    pub cpu_ns: u64,
+    /// Bytes of the memory objects it made itself that still exist (its
+    /// loaded image and first stack, made by the kernel, not included).
+    pub memory: u64,
 }
 
 impl ProcessRecord {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 56;
+    pub const SIZE: usize = 80;
 
     /// Encodes into `out`.
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
@@ -797,7 +805,11 @@ impl ProcessRecord {
             .u64(self.exit_code as u64)
             .u32(self.state)
             .u32(self.cpl)
-            .bytes(&self.name);
+            .bytes(&self.name)
+            .u32(self.cause)
+            .u32(0)
+            .u64(self.cpu_ns)
+            .u64(self.memory);
     }
 
     /// Decodes from `bytes`.
@@ -811,6 +823,12 @@ impl ProcessRecord {
             state: g.u32(),
             cpl: g.u32(),
             name: g.array(),
+            cause: g.u32(),
+            cpu_ns: {
+                g.u32();
+                g.u64()
+            },
+            memory: g.u64(),
         }
     }
 

@@ -604,13 +604,29 @@ fn open_keyboard(devmgr: Handle, name: &str) -> Result<Handle, &'static str> {
     Ok(ch)
 }
 
-/// Waits up to 10 s for `want` events on `ch`.
-fn expect_keys(ch: Handle, want: &[Event]) -> Result<(), &'static str> {
+/// Waits up to 10 s for `want` events on `ch`. If none has come after
+/// 3 s, asks the harness once to type them again (QEMU now and then drops
+/// QMP keys; the harness reports how often it was asked).
+fn expect_keys(ch: Handle, want: &[Event], again: &str) -> Result<(), &'static str> {
     let deadline = clock_ns() + 10_000_000_000;
+    let mut asked = false;
     let mut seen = 0;
     let mut buf = [0u8; 256];
     while seen < want.len() {
-        let got = sys::channel_recv(ch, &mut buf, &mut [], deadline).map_err(|_| {
+        let wait = if seen == 0 && !asked {
+            deadline - 7_000_000_000
+        } else {
+            deadline
+        };
+        let got = match sys::channel_recv(ch, &mut buf, &mut [], wait) {
+            Err(Error::TimedOut) if seen == 0 && !asked => {
+                asked = true;
+                println!("m4check: no key events after 3 s; {again}");
+                continue;
+            }
+            r => r,
+        };
+        let got = got.map_err(|_| {
             println!("m4check: {seen} of {} key events arrived", want.len());
             "not all key events arrived within 10 s"
         })?;
@@ -697,7 +713,11 @@ fn keys(devmgr: Handle) -> Result<(), &'static str> {
     println!("m4check: ready for keys on input-virtio");
     // a, b, c
     let mut buf = [0u8; 64];
-    if let Err(e) = expect_keys(virtio, &typed([0x04, 0x05, 0x06])) {
+    if let Err(e) = expect_keys(
+        virtio,
+        &typed([0x04, 0x05, 0x06]),
+        "ready for keys on input-virtio (again)",
+    ) {
         // Say where the keys went, for the log.
         return Err(match sys::channel_recv(ps2, &mut buf, &mut [], 1) {
             Ok(_) => "keys meant for input-virtio arrived at input-ps2",
@@ -719,7 +739,11 @@ fn keys(devmgr: Handle) -> Result<(), &'static str> {
     vros_rt::thread::sleep_until(clock_ns() + 300_000_000);
     println!("m4check: ready for keys on input-ps2");
     // x, y, z
-    expect_keys(ps2, &typed([0x1B, 0x1C, 0x1D]))?;
+    expect_keys(
+        ps2,
+        &typed([0x1B, 0x1C, 0x1D]),
+        "ready for keys on input-ps2 (again)",
+    )?;
     println!("m4check: keys arrived: a b c from input-virtio, x y z from input-ps2");
     for h in [virtio, ps2] {
         let _ = sys::handle_close(h);

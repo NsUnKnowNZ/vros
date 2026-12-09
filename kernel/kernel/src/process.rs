@@ -74,6 +74,10 @@ pub struct Process {
     live_threads: AtomicU64,
     /// `TERMINATED` once the last thread has exited.
     pub signals: Signals,
+    /// CPU time of its threads, ns.
+    pub cpu_ns: AtomicU64,
+    /// Bytes of the memory objects it made that still exist.
+    pub memory: Arc<AtomicU64>,
 }
 
 /// The process table. A process stays listed while it runs or while
@@ -347,6 +351,9 @@ impl Process {
             state: self.state.load(Ordering::Acquire),
             cpl: 3,
             name: self.name,
+            cause: self.provenance.cause,
+            cpu_ns: self.cpu_ns.load(Ordering::Relaxed),
+            memory: self.memory.load(Ordering::Relaxed),
         }
     }
 }
@@ -465,6 +472,8 @@ pub fn create(
         killed: AtomicBool::new(false),
         live_threads: AtomicU64::new(0),
         signals: Signals::new(),
+        cpu_ns: AtomicU64::new(0),
+        memory: Arc::new(AtomicU64::new(0)),
     });
     let account_rights = if origin.cause == cause::BOOT {
         rights::ALL

@@ -95,6 +95,10 @@ const TESTS: &[Test] = &[
     ("process::spawn_needs_rights", procs::spawn_needs_rights),
     ("process::intents_are_one_shot", procs::intents_are_one_shot),
     (
+        "process::record_cpu_and_memory",
+        procs::record_cpu_and_memory,
+    ),
+    (
         "process::kill_ends_every_thread",
         procs::kill_ends_every_thread,
     ),

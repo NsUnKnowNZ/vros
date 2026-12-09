@@ -195,7 +195,8 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::TIMER_SET => timer_set(&cx, a0, a1, a2),
         nr::OBJECT_INSPECT => object_inspect(&cx, a0, a1, a2, a3),
         nr::MO_CREATE => {
-            MemoryObject::new(cx.process.account(), a0).and_then(|mo| cx.add(Object::Memory(mo)))
+            MemoryObject::made_by(cx.process.account(), a0, Some(cx.process.memory.clone()))
+                .and_then(|mo| cx.add(Object::Memory(mo)))
         }
         nr::MO_RESIZE => cx.memory(a0, rights::WRITE)?.resize(a1).map(|()| 0),
         nr::MO_READ => mo_read(&cx, a0, a1, a2, a3),
@@ -283,7 +284,8 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         }
         nr::DMA_BUFFER_CREATE => {
             let domain = cx.iommu_domain(a0, rights::MANAGE)?;
-            let mo = MemoryObject::new(cx.process.account(), a1)?;
+            let mo =
+                MemoryObject::made_by(cx.process.account(), a1, Some(cx.process.memory.clone()))?;
             let iova = domain.map_buffer(&mo, cx.process.pid)?;
             cx.process.vm().write(a2, &iova.to_le_bytes())?;
             cx.add(Object::Memory(mo))
@@ -766,7 +768,7 @@ fn mo_copy(cx: &Cx, h: u64, offset: u64, len: u64) -> Result<usize, Error> {
     if offset.checked_add(len).is_none_or(|end| end > src.size()) || len == 0 {
         return Err(Error::InvalidArgument);
     }
-    let dst = MemoryObject::new(cx.process.account(), len)?;
+    let dst = MemoryObject::made_by(cx.process.account(), len, Some(cx.process.memory.clone()))?;
     let mut page = alloc::vec![0u8; 4096];
     let mut done = 0;
     while done < len {

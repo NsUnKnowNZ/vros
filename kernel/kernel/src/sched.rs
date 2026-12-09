@@ -447,6 +447,9 @@ fn charge(t: &Thread, now: u64) {
         r.charge(ticks);
     }
     t.cpu_ns.fetch_add(ns, Ordering::Relaxed);
+    if let Some(p) = &t.process {
+        p.cpu_ns.fetch_add(ns, Ordering::Relaxed);
+    }
     t.account().charge_cpu(ns, now);
 }
 
