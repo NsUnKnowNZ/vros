@@ -178,3 +178,37 @@ fn default_manifest_parses() {
     assert!(m.driver[3].reserve.is_some());
     assert!(m.service.iter().all(|s| !s.shutdown_on_exit));
 }
+
+#[test]
+fn every_manifest_in_the_tree_parses() {
+    let manifests = [
+        include_str!("../../../system/manifest.toml"),
+        include_str!("../../../tools/m4/manifest.toml"),
+        include_str!("../../../tools/m5/manifest.toml"),
+        include_str!("../../../tools/m5/shell.toml"),
+        include_str!("../../../tools/m6/manifest.toml"),
+        include_str!("../../../tools/m6/shell.toml"),
+        include_str!("../../../tools/m7/manifest.toml"),
+        include_str!("../../../tools/m8/manifest.toml"),
+    ];
+    for (i, text) in manifests.iter().enumerate() {
+        if let Err(e) = Manifest::parse(text) {
+            panic!("manifest {i}: {e:?}");
+        }
+    }
+}
+
+#[test]
+fn too_many_capabilities_are_refused() {
+    let caps: Vec<String> = (0..SPAWN_HANDLES_MAX - 1)
+        .map(|_| String::from("\"boot-archive\""))
+        .collect();
+    let text = alloc::format!(
+        "[[service]]\nname = \"a\"\nimage = \"bin/a\"\nreason = \"r\"\ncapabilities = [{}]\n",
+        caps.join(", ")
+    );
+    assert_eq!(
+        Manifest::parse(&text),
+        Err(ManifestError::TooManyCapabilities("a".into()))
+    );
+}

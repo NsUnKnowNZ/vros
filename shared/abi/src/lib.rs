@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 
 /// System call numbers.
 pub mod nr {
@@ -1199,7 +1199,7 @@ impl SystemStats {
 }
 
 /// Most handles one `process_spawn` passes.
-pub const SPAWN_HANDLES_MAX: usize = 8;
+pub const SPAWN_HANDLES_MAX: usize = 16;
 
 /// Arguments of `process_spawn`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1231,7 +1231,7 @@ pub struct SpawnArgs {
 
 impl SpawnArgs {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 248;
+    pub const SIZE: usize = 312;
 
     /// Encodes into `out`.
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
