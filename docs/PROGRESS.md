@@ -442,6 +442,39 @@ and app capability `network`; `AccountStats` net bytes and
 `charge_report` (ABI 10); the monitor's network view (key `n`) and
 `vros net`. Departures in `docs/plans/M9.md`.
 
+### Milestone 10: audio
+
+Exit criterion run by `cargo xtask test --m10` on CI with KVM (run
+48284127236, commit `c79aacc`, AMD EPYC 9V74), 4 vCPUs, branch
+`m10-audio`: QEMU's `intel-hda` with `hda-duplex` writes the sound card's
+output to a WAV file (48 kHz, 16-bit, stereo); `m10check` plays 1 kHz at
+half scale for 600 s through `audio`, and a second program (as the
+client named `shell`) sets its volume to 50% after 300 s.
+
+| Exit criterion (ROADMAP.md M10, docs/plans/M10.md) | Result |
+|---|---|
+| 1 kHz ± 1 Hz in the captured output | PASS: 1000.0000 Hz from the phase drift over 600.0 s |
+| No gaps | PASS: the captured tone is exactly the 28,800,000 frames played (nothing dropped or repeated); all 60,000 windows of 10 ms are the sine (worst residual 0.003% of the level); both channels equal |
+| 0 under-runs with a 10 ms period | PASS: 0 device and 0 stream under-runs; period 10 ms, lead 40 ms; `audio` in a 2 ms / 10 ms reservation, latest wake-up 535 µs after its period began |
+| A scripted volume change appears in the captured amplitude | PASS: amplitude 16384 before and 8192 after, one fall, 299.99 s into the tone |
+
+Windows CI (TCG, QEMU 11.1.3) passes the same checks with a 120 ms lead
+(period still 10 ms; TCG delays wake-ups by tens of milliseconds at
+times): exact length, 1000.0000 Hz, 0 windows off the sine, 0 under-runs,
+change at 300.30 s; QEMU dropped none of its own buffer. Locally under TCG
+(QEMU 8.2) the same with a 120 ms lead; with a 40 ms lead one local run
+counted one device under-run (a wake-up 48 ms late).
+
+Built (steps of `docs/plans/M10.md`): `audioproto` (PCM between driver and
+`audio`, streams between programs and `audio`); `audio-hda` (controller
+reset, codec walk through the immediate command registers, output path,
+one stream over a buffer descriptor list, the DMA position buffer shared
+with its client; no interrupts); `audio` (mixer with per-stream and master
+volume, 10 ms period, device and stream under-run counters, the device
+stopped when idle); CPU reservations for services in the manifest;
+`rt::audio`; `vros audio` and `vros audio volume <target> N%`; the
+monitor's audio view (key `a`). Departures in `docs/plans/M10.md`.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
@@ -571,5 +604,10 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   keepalive or linger, no firewall rules beyond the capability; the
   stack's own CPU time is billed to a client only while it owns every
   open socket; at most 60 KiB per socket request.
+- **Audio** (M10): one format (48 kHz, 16-bit, stereo), no resampling;
+  Intel HDA through the immediate command registers only, one output
+  stream, QEMU's `intel-hda` device ID only; apps started by the shell get
+  no audio connection yet; `audio`'s mixing time is not billed to the
+  streams' owners.
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).
