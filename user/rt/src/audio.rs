@@ -128,7 +128,8 @@ impl Stream {
         let n = frames.len().min(self.room());
         for (i, &f) in frames[..n].iter().enumerate() {
             let index = ((self.written + i as u64) % u64::from(self.capacity)) as usize;
-            self.mem.write::<u32>(stream::HEADER + index * FRAME_BYTES, f);
+            self.mem
+                .write::<u32>(stream::HEADER + index * FRAME_BYTES, f);
         }
         self.written += n as u64;
         self.mem.write::<u64>(stream::WRITTEN, self.written);

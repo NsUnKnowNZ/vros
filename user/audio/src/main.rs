@@ -194,7 +194,11 @@ fn run() -> Result<(), String> {
             d.name,
             PERIOD_NS / MS,
             a.lead,
-            if a.reserved { ", reserved CPU time" } else { "" }
+            if a.reserved {
+                ", reserved CPU time"
+            } else {
+                ""
+            }
         ),
         None => {
             println!("audio: no audio device yet");
@@ -456,9 +460,7 @@ impl Audio {
         self.mix.fill(0);
         for s in &mut self.streams {
             let written = s.mem.read::<u64>(stream::WRITTEN).unwrap_or(0);
-            let avail = written
-                .saturating_sub(s.taken)
-                .min(u64::from(s.capacity));
+            let avail = written.saturating_sub(s.taken).min(u64::from(s.capacity));
             let n = avail.min(u64::from(PERIOD)) as usize;
             if n > 0 {
                 s.started = true;
@@ -638,13 +640,11 @@ impl Audio {
                 mo,
                 rights::READ | rights::WRITE | rights::MAP | rights::TRANSFER,
             )?;
-            let theirs_event = sys::handle_duplicate(
-                event,
-                rights::WAIT | rights::SIGNAL | rights::TRANSFER,
-            )
-            .inspect_err(|_| {
-                let _ = sys::handle_close(theirs_mo);
-            })?;
+            let theirs_event =
+                sys::handle_duplicate(event, rights::WAIT | rights::SIGNAL | rights::TRANSFER)
+                    .inspect_err(|_| {
+                        let _ = sys::handle_close(theirs_mo);
+                    })?;
             Ok(vec![theirs_mo, theirs_event])
         })();
         let _ = sys::handle_close(mo);
@@ -767,10 +767,7 @@ impl Audio {
                 None => s.push_str("device none\n"),
             }
             let state = match &self.playing {
-                Some(p) => format!(
-                    "running, {:.1} s played",
-                    p.hw as f64 / f64::from(RATE)
-                ),
+                Some(p) => format!("running, {:.1} s played", p.hw as f64 / f64::from(RATE)),
                 None => "idle".into(),
             };
             let _ = writeln!(

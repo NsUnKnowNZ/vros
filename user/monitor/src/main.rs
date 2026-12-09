@@ -588,7 +588,13 @@ fn draw(
     c.set_clip(Rect::new(0, 0, w, table_bottom));
     let mut y = pad;
     if let Some((key, lines)) = network {
-        text(c, pad, y, if key == 'a' { "AUDIO" } else { "NETWORK" }, muted);
+        text(
+            c,
+            pad,
+            y,
+            if key == 'a' { "AUDIO" } else { "NETWORK" },
+            muted,
+        );
         y += line;
         for l in lines {
             let paint = if l.starts_with(' ') {
@@ -669,7 +675,11 @@ fn draw(
     let y = y + line;
     text(c, pad, y, said, primary);
     let keys = if let Some((key, _)) = network {
-        if key == 'a' { "a or Esc back" } else { "n or Esc back" }
+        if key == 'a' {
+            "a or Esc back"
+        } else {
+            "n or Esc back"
+        }
     } else if services.is_some() {
         "Up/Down select   Enter turns it off or on   s or Esc back"
     } else {

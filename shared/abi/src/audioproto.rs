@@ -113,7 +113,9 @@ pub mod pcm {
         /// Decodes; `None` if `b` is too short.
         pub fn decode(b: &[u8]) -> Option<Self> {
             let w = |i: usize| -> Option<u32> {
-                Some(u32::from_le_bytes(b.get(i * 4..i * 4 + 4)?.try_into().ok()?))
+                Some(u32::from_le_bytes(
+                    b.get(i * 4..i * 4 + 4)?.try_into().ok()?,
+                ))
             };
             Some(Self {
                 period_frames: w(0)?,
@@ -224,9 +226,14 @@ pub mod stream {
 
         /// Encodes into `out`.
         pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
-            for (i, v) in [self.stream, self.capacity, self.period_frames, self.map_bytes]
-                .into_iter()
-                .enumerate()
+            for (i, v) in [
+                self.stream,
+                self.capacity,
+                self.period_frames,
+                self.map_bytes,
+            ]
+            .into_iter()
+            .enumerate()
             {
                 out[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
             }
@@ -235,7 +242,9 @@ pub mod stream {
         /// Decodes; `None` if `b` is too short.
         pub fn decode(b: &[u8]) -> Option<Self> {
             let w = |i: usize| -> Option<u32> {
-                Some(u32::from_le_bytes(b.get(i * 4..i * 4 + 4)?.try_into().ok()?))
+                Some(u32::from_le_bytes(
+                    b.get(i * 4..i * 4 + 4)?.try_into().ok()?,
+                ))
             };
             Some(Self {
                 stream: w(0)?,

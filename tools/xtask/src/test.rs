@@ -15,9 +15,9 @@
 //! 4. the framebuffer region showing the process table matches the golden image;
 //! 5. QEMU exits through `isa-debug-exit` with the success status.
 
+mod m10;
 mod m7;
 mod m8;
-mod m10;
 mod m9;
 
 use crate::screen::{Rgb, screendump};

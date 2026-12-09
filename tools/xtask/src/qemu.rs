@@ -157,10 +157,26 @@ fn audiodev(interactive: bool) -> Option<String> {
     if !interactive {
         return AUDIO.lock().ok().and_then(|a| a.clone());
     }
-    let driver = std::env::var("VROS_AUDIO").unwrap_or_else(|_| {
-        if cfg!(windows) { "dsound" } else { "none" }.to_string()
-    });
+    let driver = std::env::var("VROS_AUDIO")
+        .unwrap_or_else(|_| if cfg!(windows) { "dsound" } else { "none" }.to_string());
     Some(format!("{driver},id=snd0"))
+}
+
+/// Whether this QEMU's `hda-duplex` has the `use-timer` property (QEMU 11
+/// removed it, keeping only the timer).
+fn hda_has_use_timer() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| {
+        Command::new(qemu_binary())
+            .args(["-device", "hda-duplex,help"])
+            .stdin(Stdio::null())
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout).contains("use-timer")
+                    || String::from_utf8_lossy(&o.stderr).contains("use-timer")
+            })
+            .unwrap_or(false)
+    })
 }
 
 fn disks() -> Vec<PathBuf> {
@@ -281,17 +297,22 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
     // M10: an Intel HDA controller with a duplex codec on the root complex
     // (volume is the audio service's, so the codec's mixer is off). The
     // codec moves samples when the audio backend asks for them
-    // (`use-timer=off`): with its own timer QEMU keeps an 8 KiB buffer
-    // between the two and drops it whole when the host stalls for 20 ms
-    // (seen once in a 10-minute TCG run).
+    // (`use-timer=off`) where QEMU still offers that: with its own timer
+    // QEMU keeps an 8 KiB buffer between the two and drops it whole when
+    // the host stalls for 20 ms (seen in a 10-minute TCG run). Where it
+    // must use the timer (QEMU 11), test runs trace those drops
+    // (`hda_audio_overrun`) so the harness can tell them from VROS's.
     if let Some(dev) = audiodev(matches!(mode, Mode::Interactive)) {
         cmd.arg("-audiodev").arg(dev);
-        cmd.args([
-            "-device",
-            "intel-hda,id=hda0",
-            "-device",
-            "hda-duplex,bus=hda0.0,audiodev=snd0,mixer=off,use-timer=off",
-        ]);
+        let codec = if hda_has_use_timer() {
+            "hda-duplex,bus=hda0.0,audiodev=snd0,mixer=off,use-timer=off"
+        } else {
+            if matches!(mode, Mode::Test { .. }) {
+                cmd.args(["-trace", "hda_audio_overrun"]);
+            }
+            "hda-duplex,bus=hda0.0,audiodev=snd0,mixer=off"
+        };
+        cmd.args(["-device", "intel-hda,id=hda0", "-device", codec]);
     }
     match mode {
         Mode::Interactive => {

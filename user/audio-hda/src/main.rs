@@ -505,8 +505,7 @@ impl Hda {
         // Buffer descriptor list: one entry per period.
         for p in 0..periods as usize {
             let at = p * 16;
-            self.bdl
-                .write::<u64>(at, iova + (p * period_bytes) as u64);
+            self.bdl.write::<u64>(at, iova + (p * period_bytes) as u64);
             self.bdl.write::<u32>(at + 8, period_bytes as u32);
             self.bdl.write::<u32>(at + 12, 0);
         }
@@ -534,10 +533,12 @@ impl Hda {
         }
         let sd = self.sd;
         self.regs.write::<u32>(sd + SD_CBL, info.ring_bytes);
-        self.regs.write::<u16>(sd + SD_LVI, (info.periods - 1) as u16);
+        self.regs
+            .write::<u16>(sd + SD_LVI, (info.periods - 1) as u16);
         self.regs.write::<u16>(sd + SD_FMT, FORMAT);
         self.regs.write::<u32>(sd + SD_BDPL, self.bdl_iova as u32);
-        self.regs.write::<u32>(sd + SD_BDPU, (self.bdl_iova >> 32) as u32);
+        self.regs
+            .write::<u32>(sd + SD_BDPU, (self.bdl_iova >> 32) as u32);
         self.regs.write::<u32>(DPLBASE, pos_base as u32 | 1);
         self.regs.write::<u32>(DPUBASE, (pos_base >> 32) as u32);
         let cad = self.path.cad;

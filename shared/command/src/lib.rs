@@ -118,7 +118,10 @@ pub enum Command {
     Audio,
     /// Sets the volume (percent, 0-100) of `master` or a stream
     /// (`client/name`).
-    AudioVolume { target: String, percent: u32 },
+    AudioVolume {
+        target: String,
+        percent: u32,
+    },
 }
 
 /// Why a line is not a command: what was expected, at which word (from 0,
@@ -391,7 +394,9 @@ impl Command {
                         w.at -= 1;
                         return w.err("expected volume");
                     }
-                    let target = w.next("master or a stream such as player/music")?.to_string();
+                    let target = w
+                        .next("master or a stream such as player/music")?
+                        .to_string();
                     let value = w.next("a volume such as 50%")?;
                     match value.strip_suffix('%').and_then(|v| v.parse::<u32>().ok()) {
                         Some(percent) if percent <= 100 => Command::AudioVolume { target, percent },
