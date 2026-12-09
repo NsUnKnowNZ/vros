@@ -475,6 +475,45 @@ stopped when idle); CPU reservations for services in the manifest;
 `rt::audio`; `vros audio` and `vros audio volume <target> N%`; the
 monitor's audio view (key `a`). Departures in `docs/plans/M10.md`.
 
+### Milestone 11: USB
+
+Exit criterion run by `cargo xtask test --m11` on CI with KVM (run 48304361858,
+commit `0259793`, Intel Xeon 6975P-C),
+4 vCPUs, branch `m11-usb`. The machine has `qemu-xhci` with a `usb-hub`
+holding `usb-kbd` and `usb-tablet` (no virtio input), a VRFS root volume
+on virtio-blk, and a 64 MiB FAT32 image for a `usb-storage` stick.
+
+| Exit criterion (ROADMAP.md M11, docs/plans/M11.md) | Result |
+|---|---|
+| The M6 scenario passes using USB input only | PASS: all M6 checks; golden images `m6-command`, `m6-term`, `m6-moved` exact; key-to-glyph medians 16.1, 10.4 and 7.6 ms (limit 18.7 ms) |
+| A hot-plugged FAT32 stick (QMP `device_add`) appears in Command under `/` | PASS: enumerated at SuperSpeed root port 2, `usb-storage@01:00.0-2:0` started by `devmgr`, mounted as `media/stick`; typing `/media/stick/` lists `/media/stick/data.bin` |
+| A file copied from it matches its checksum | PASS: `vros copy /media/stick/data.bin /volume/data.bin` typed in Command; after shutdown the host reads the copy from the volume image: 4,194,304 bytes, BLAKE3 equal to the original's |
+| `device_del` during idle is handled without errors | PASS: `usb-xhci` sees the port go, `devmgr` marks the instance gone (not restarted), `fs` drops `media/stick`; no error line from `usb-xhci`, `usb-storage`, `fs` or `devmgr` |
+
+The first run of that commit failed only the plain M6 test's key-to-glyph
+latency on KVM (median 19.1 ms against 18.7 ms, the same miss seen once at
+M8), before the M11 step; the re-run passed everything. An earlier
+commit failed the M11 input phase on KVM because the first key came
+before the USB keyboard was found; the test now waits for it.
+
+Windows CI (TCG) passes the same checks (QEMU 11.1.3; the input phase in 16.9 s, the storage phase in
+35.4 s). Locally under TCG
+(QEMU 8.2) all checks pass; the input phase takes 15 s and the storage
+phase 33 s.
+
+Built (steps of `docs/plans/M11.md`): `usbproto` (sessions between
+`usb-xhci` and class drivers: descriptors, DMA buffers, control and bulk
+or interrupt transfers as tagged messages); `usb-xhci` (controller start,
+command and event rings, root ports and hubs, enumeration and
+configuration, hot-plug and unplug, MSI-X); `devmgr` USB instances matched
+by interface class, removal of gone devices, and `watch` for programs that
+follow devices (`input`, `fs`); `vros-hid` (report descriptor parser and
+decoder; keyboards, buttons, absolute and relative pointers) and
+`usb-hid`; `usb-storage` (Bulk-Only Transport, SCSI) serving the block
+protocol; `fs` mounting and dropping FAT media as devices come and go; the
+Command surface's `/` scope for files; `vros copy`. Departures in
+`docs/plans/M11.md`.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
@@ -609,5 +648,10 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   stream, QEMU's `intel-hda` device ID only; apps started by the shell get
   no audio connection yet; `audio`'s mixing time is not billed to the
   streams' owners.
+- **USB** (M11): `qemu-xhci` only; no isochronous endpoints, USB 3 hubs,
+  split transactions or second configurations; class drivers' DMA
+  buffers stay pinned until `usb-xhci` ends; only FAT media are mounted
+  under `media/`; `vros copy` copies one file and blocks the shell while
+  it runs.
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).
