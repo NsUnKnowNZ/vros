@@ -519,11 +519,11 @@ impl Monitor {
     }
 
     /// A panel's lines: `n` network (`vros net`), `a` audio (`vros audio`),
-    /// `d` display (`vros display`).
+    /// `o` outputs (`vros display`).
     fn panel_lines(&mut self, key: char) -> Vec<String> {
         let line = match key {
             'a' => "vros audio",
-            'd' => "vros display",
+            'o' => "vros display",
             _ => "vros net",
         };
         self.command(line).lines().map(String::from).collect()
