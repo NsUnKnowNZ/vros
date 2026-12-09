@@ -26,6 +26,7 @@ use vros_ui::{Canvas, Paint, Rect, Scale};
 
 pub mod command;
 pub mod geometry;
+pub mod lens;
 pub mod model;
 
 pub use command::{App, Group, Item};
@@ -49,7 +50,7 @@ const SEGMENT: f32 = 40.0;
 /// The Command surface's top edge, as a fraction of the output's height.
 const COMMAND_TOP: f32 = 0.2;
 /// Font numbers in the glyph cache.
-const SANS: usize = 0;
+pub(crate) const SANS: usize = 0;
 /// What the switcher's input line shows while empty.
 pub const SWITCHER_PLACEHOLDER: &str = "Switch to a window: type to filter";
 /// Most result rows the Command surface and the switcher show.
@@ -57,6 +58,7 @@ pub const MAX_ROWS: usize = 8;
 /// Stacking: windows (frame, then content above it), rail, Command.
 const Z_WINDOWS: i32 = 100;
 const Z_RAIL: i32 = 1000;
+const Z_LENS: i32 = 1500;
 const Z_COMMAND: i32 = 2000;
 const Z_POINTER: i32 = 3000;
 
@@ -68,6 +70,7 @@ pub mod usage {
     pub const L: u16 = 0x0F;
     pub const N: u16 = 0x11;
     pub const W: u16 = 0x1A;
+    pub const I: u16 = 0x0C;
     pub const ONE: u16 = 0x1E;
     pub const NINE: u16 = 0x26;
     pub const ENTER: u16 = 0x28;
@@ -609,6 +612,15 @@ pub struct Shell<'a> {
     unsettled: bool,
     /// When the last move ends.
     busy_until: u64,
+    /// The Lens, while shown, its surface (made on first use) and the
+    /// facts it shows.
+    lens: Option<lens::Lens>,
+    lens_surface: Option<SurfaceId>,
+    facts: lens::Facts,
+    /// The host should measure facts now.
+    want_facts: bool,
+    /// When `Super` went down alone (for the peek).
+    super_down: Option<u64>,
 }
 
 impl<'a> Shell<'a> {
@@ -654,6 +666,11 @@ impl<'a> Shell<'a> {
             pointer_at: (0, 0),
             unsettled: true,
             busy_until: 0,
+            lens: None,
+            lens_surface: None,
+            facts: lens::Facts::default(),
+            want_facts: false,
+            super_down: None,
         };
         shell.draw_rail(p)?;
         shell.draw_panel(p)?;
@@ -836,18 +853,33 @@ impl<'a> Shell<'a> {
 
     /// When the shell next wants [`Shell::tick`] called, if at all.
     pub fn deadline(&self, now: u64) -> Option<u64> {
-        if self.fade.is_some() {
+        let peek = self
+            .super_down
+            .filter(|_| self.lens.is_none())
+            .map(|t| t + lens::PEEK_NS);
+        let own = if self.fade.is_some() {
             Some(now + 8_000_000)
         } else if self.unsettled {
             Some(self.busy_until.max(now))
         } else {
             None
+        };
+        match (own, peek) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
     /// Advances fades; true once everything has come to rest after a
     /// change (the program may then say so, for screenshots).
     pub fn tick(&mut self, p: &mut dyn Platform, now: u64) -> bool {
+        if self.lens.is_none()
+            && self.panel == Panel::Closed
+            && self.super_down.is_some_and(|t| now >= t + lens::PEEK_NS)
+        {
+            self.super_down = None;
+            self.open_lens(p, false);
+        }
         if let Some(f) = &self.fade {
             let k = if f.ms <= 0.0 {
                 1.0
@@ -887,10 +919,189 @@ impl<'a> Shell<'a> {
             .collect()
     }
 
+    /// Whether the Lens is showing (the host then measures facts each
+    /// second).
+    pub fn lens_open(&self) -> bool {
+        self.lens.is_some()
+    }
+
+    /// The Lens is showing and wants facts now (just opened, or a verb
+    /// ran).
+    pub fn take_facts_request(&mut self) -> bool {
+        core::mem::take(&mut self.want_facts) && self.lens.is_some()
+    }
+
+    /// The Lens's state (for tests and logs).
+    pub fn lens(&self) -> Option<&lens::Lens> {
+        self.lens.as_ref()
+    }
+
+    /// New facts from the host: the Lens shows them.
+    pub fn set_facts(&mut self, p: &mut dyn Platform, facts: lens::Facts) {
+        if facts != self.facts {
+            self.facts = facts;
+            self.draw_lens(p);
+        }
+    }
+
+    fn open_lens(&mut self, p: &mut dyn Platform, latched: bool) {
+        let selected = if latched {
+            self.model.focused().map(lens::Item::Window)
+        } else {
+            None
+        };
+        self.lens = Some(lens::Lens {
+            latched,
+            selected,
+            ..lens::Lens::default()
+        });
+        if self.lens_surface.is_none() {
+            let o = self.output;
+            self.lens_surface = p.create_surface(o.width, o.height, false).ok();
+        }
+        self.want_facts = true;
+        self.draw_lens(p);
+        if let Some(id) = self.lens_surface {
+            let _ = p.place(
+                id,
+                Placement {
+                    x: 0,
+                    y: 0,
+                    opacity: 255,
+                    z: Z_LENS,
+                },
+            );
+        }
+        self.unsettled = true;
+    }
+
+    fn close_lens(&mut self, p: &mut dyn Platform) {
+        if self.lens.take().is_some()
+            && let Some(id) = self.lens_surface
+        {
+            let _ = p.place(
+                id,
+                Placement {
+                    x: 0,
+                    y: 0,
+                    opacity: 0,
+                    z: Z_LENS,
+                },
+            );
+            self.unsettled = true;
+        }
+    }
+
+    fn draw_lens(&mut self, p: &mut dyn Platform) {
+        let (Some(l), Some(id)) = (self.lens.as_mut(), self.lens_surface) else {
+            return;
+        };
+        // A selection whose item has gone is dropped.
+        let items = lens::items(&self.model, &self.facts);
+        if l.selected.as_ref().is_some_and(|i| !items.contains(i)) {
+            l.selected = None;
+            l.asking = None;
+        }
+        let scale = self.output.scale;
+        let rail_w = Layout::new(&self.tokens, &self.output).rail.w;
+        let (t, fonts, raster, grid, model, facts) = (
+            &self.tokens,
+            &self.fonts,
+            &mut self.raster,
+            &self.grid,
+            &self.model,
+            &self.facts,
+        );
+        let full = Rect::new(0, 0, self.output.width as i32, self.output.height as i32);
+        let _ = p.draw(id, &[full], &mut |c| {
+            lens::draw(c, t, scale, fonts, raster, grid, rail_w, model, facts, l)
+        });
+        self.unsettled = true;
+    }
+
+    /// A key (without `Super`) while the Lens is latched.
+    fn lens_key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, k: Key) {
+        let Some(l) = self.lens.as_mut() else { return };
+        if k.usage == usage::ESCAPE {
+            if l.asking.take().is_none() {
+                self.close_lens(p);
+                return;
+            }
+            self.draw_lens(p);
+            return;
+        }
+        if let (Some(item), Some((ask, typed))) = (l.selected.clone(), l.asking.as_mut()) {
+            match k.usage {
+                usage::ENTER => {
+                    let ask = *ask;
+                    let typed = core::mem::take(typed);
+                    l.asking = None;
+                    if let Some(line) = lens::asked_line(&item, ask, &typed, &self.model) {
+                        match Command::parse(&line) {
+                            Ok(cmd) => self.lens_run(p, host, &cmd),
+                            Err(e) => {
+                                if let Some(l) = self.lens.as_mut() {
+                                    l.said = Some((line, alloc::format!("{e}")));
+                                }
+                            }
+                        }
+                    }
+                }
+                usage::BACKSPACE => {
+                    typed.pop();
+                }
+                _ => {
+                    if let Some(c) = k.ch
+                        && lens::value_char(*ask, c)
+                        && typed.len() < 16
+                    {
+                        typed.push(c);
+                    }
+                }
+            }
+            self.draw_lens(p);
+            return;
+        }
+        let Some(c) = k.ch else { return };
+        let items = lens::items(&self.model, &self.facts);
+        if let Some(i) = lens::HINTS.find(c).filter(|&i| i < items.len()) {
+            l.selected = Some(items[i].clone());
+            l.said = None;
+        } else if let Some(item) = l.selected.clone() {
+            match lens::verb(&item, c, &self.model, &self.facts) {
+                Some(Ok(cmd)) => self.lens_run(p, host, &cmd),
+                Some(Err(ask)) => l.asking = Some((ask, String::new())),
+                None => {}
+            }
+        }
+        self.draw_lens(p);
+    }
+
+    /// Runs a Lens verb's command; its line and answer show at the bottom.
+    fn lens_run(&mut self, p: &mut dyn Platform, host: &mut dyn Host, cmd: &Command) {
+        let answer = self.execute(p, host, cmd);
+        let said = match answer {
+            Ok(text) => text,
+            Err((_, why)) => why,
+        };
+        if let Some(l) = self.lens.as_mut() {
+            l.said = Some((alloc::format!("{cmd}"), said));
+        }
+        self.want_facts = true;
+    }
+
     /// Runs `cmd` (from a key, the Command surface or a control client)
     /// and tells the host its line. Task and app commands change the
     /// model here; the rest go to [`Host::system`].
     pub fn execute(&mut self, p: &mut dyn Platform, host: &mut dyn Host, cmd: &Command) -> Answer {
+        // The logged line names the task, so it means the same on replay.
+        let cmd = match cmd {
+            Command::Run { app, task: None } => &Command::Run {
+                app: app.clone(),
+                task: Some(self.model.current as u32 + 1),
+            },
+            other => other,
+        };
         let answer = self.carry_out(p, host, cmd);
         let line = alloc::format!("{cmd}");
         host.ran(&line, answer.as_ref().err().map(|(_, why)| why.as_str()));
@@ -1165,8 +1376,31 @@ impl<'a> Shell<'a> {
     fn key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, k: Key) {
         let sup = k.modifiers & modifier::SUPER != 0;
         let shift = k.modifiers & modifier::SHIFT != 0;
+        let is_super = matches!(k.usage, usage::LEFT_SUPER | usage::RIGHT_SUPER);
+        let peeking = self.lens.as_ref().is_some_and(|l| !l.latched);
+        if is_super && k.pressed {
+            if !k.repeat {
+                self.super_down = Some(p.now_ns());
+            }
+        } else if k.pressed || is_super {
+            // Super released, or another key: no peek.
+            self.super_down = None;
+            if peeking {
+                self.close_lens(p);
+            }
+        }
+        if k.pressed && self.lens.as_ref().is_some_and(|l| l.latched) && !is_super {
+            self.keep(k.usage);
+            if !sup {
+                self.lens_key(p, host, k);
+                return;
+            }
+            self.close_lens(p);
+            if k.usage == usage::I {
+                return;
+            }
+        }
         if !k.pressed {
-            let is_super = matches!(k.usage, usage::LEFT_SUPER | usage::RIGHT_SUPER);
             if matches!(self.panel, Panel::Switcher(_)) && (is_super || !sup) {
                 self.switch_to_selected(p, host);
             }
@@ -1247,6 +1481,10 @@ impl<'a> Shell<'a> {
                     host.close(win);
                     changed = self.model.close(win);
                 }
+            }
+            usage::I => {
+                self.set_panel(p, Panel::Closed);
+                self.open_lens(p, true);
             }
             _ => {}
         }

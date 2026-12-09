@@ -72,6 +72,8 @@ struct Apps {
     closed: Vec<WinId>,
     arranged: BTreeMap<WinId, Arrange>,
     ran: Vec<String>,
+    /// Commands that reached the host.
+    system: Vec<String>,
 }
 
 impl Host for Apps {
@@ -89,6 +91,10 @@ impl Host for Apps {
     }
     fn arrange(&mut self, win: WinId, a: Arrange) {
         self.arranged.insert(win, a);
+    }
+    fn system(&mut self, cmd: &Command, _: &Model) -> Answer {
+        self.system.push(alloc::format!("{cmd}"));
+        Ok("done".into())
     }
     fn ran(&mut self, line: &str, failed: Option<&str>) {
         assert_eq!(failed, None, "{line}");
@@ -355,4 +361,81 @@ fn ui_actions_log_command_lines_that_replay_the_same_state() {
             .0,
         Fail::Unsupported
     );
+}
+
+/// Types text into the latched Lens: letters, digits and `%`-free values.
+fn lens_type(s: &mut Shell<'_>, p: &mut Fake, h: &mut Apps, text: &str) {
+    for c in text.chars() {
+        let u = match c {
+            'a'..='z' => usage::A + (c as u8 - b'a') as u16,
+            '0' => 0x27,
+            '1'..='9' => usage::ONE + (c as u8 - b'1') as u16,
+            _ => 0x37,
+        };
+        tap(s, p, h, u, 0, Some(c));
+    }
+}
+
+#[test]
+fn the_lens_peeks_latches_and_runs_verbs_as_commands() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    type_text(&mut s, &mut p, &mut h, "term");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    // Holding Super alone peeks after 300 ms; releasing hides it.
+    p.now = 1_000_000_000;
+    s.tick(&mut p, 900_000_000);
+    s.tick(&mut p, 900_000_000);
+    s.handle(
+        &mut p,
+        &mut h,
+        key(usage::LEFT_SUPER, modifier::SUPER, None, true),
+    );
+    assert_eq!(s.deadline(p.now), Some(p.now + lens::PEEK_NS));
+    let t = p.now + lens::PEEK_NS;
+    s.tick(&mut p, t);
+    assert!(s.lens().is_some_and(|l| !l.latched));
+    assert!(s.take_facts_request());
+    s.handle(&mut p, &mut h, key(usage::LEFT_SUPER, 0, None, false));
+    assert!(s.lens().is_none());
+    // A Super combination does not peek.
+    s.handle(
+        &mut p,
+        &mut h,
+        key(usage::LEFT_SUPER, modifier::SUPER, None, true),
+    );
+    tap(&mut s, &mut p, &mut h, usage::H, modifier::SUPER, None);
+    let t = p.now + 2 * lens::PEEK_NS;
+    s.tick(&mut p, t);
+    assert!(s.lens().is_none());
+    // Super+I latches with the focused window selected; m asks for a
+    // limit; Enter runs its command line.
+    tap(&mut s, &mut p, &mut h, usage::I, modifier::SUPER, None);
+    let l = s.lens().unwrap();
+    assert!(l.latched);
+    assert_eq!(l.selected, Some(lens::Item::Window(WinId(1))));
+    lens_type(&mut s, &mut p, &mut h, "m10");
+    let l = s.lens().unwrap();
+    assert_eq!(l.asking, Some((lens::Ask::Limit, "10".into())));
+    assert!(
+        lens::bottom_line(l, s.model(), &lens::Facts::default())
+            .starts_with("vros proc limit task1/term --cpu 10%")
+    );
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(h.system, ["vros proc limit task1/term --cpu 10%"]);
+    assert_eq!(
+        s.lens().unwrap().said,
+        Some(("vros proc limit task1/term --cpu 10%".into(), "done".into()))
+    );
+    // The task's letter (after the one window), then k: stop the task.
+    lens_type(&mut s, &mut p, &mut h, "sk");
+    assert_eq!(h.system[1], "vros task stop 1");
+    assert_eq!(h.ran[h.ran.len() - 1], "vros task stop 1");
+    // Keys in the latched Lens never reach the app; Escape closes it.
+    assert!(h.keys.is_empty());
+    tap(&mut s, &mut p, &mut h, usage::ESCAPE, 0, None);
+    assert!(s.lens().is_none());
+    assert!(h.keys.is_empty());
 }

@@ -56,6 +56,7 @@ use vros_rt::{
     AccountLimits, Error, MESSAGE_BYTES_MAX, class, clock_ns, controlproto, env, perm, println,
     signal, superproto,
 };
+use vros_shell::lens::{Annotation, Facts, Ground, Usage};
 use vros_shell::model::{Model, WinId};
 use vros_shell::{Answer, App, Arrange, Command, Fail, Fonts, Host, Shell, Target};
 use vros_ui::Rect;
@@ -179,6 +180,11 @@ struct Apps {
     controls: Vec<Option<Handle>>,
     /// Receive buffer for logs and control requests.
     scratch: Vec<u8>,
+    /// For the Lens's CPU shares: CPU time at the last facts, by account
+    /// id and by pid, and when that was.
+    last_account_cpu: BTreeMap<u64, u64>,
+    last_pid_cpu: BTreeMap<u64, u64>,
+    last_facts_ns: u64,
 }
 
 fn send(channel: Handle, kind: u32, body: &[u8]) {
@@ -618,6 +624,107 @@ impl Apps {
         Ok(out)
     }
 
+    /// What the Lens shows: each window's app (and what it started), each
+    /// task, and the processes without a window, with CPU shares since
+    /// the last call.
+    fn facts(&mut self, model: &Model) -> Facts {
+        let now = clock_ns();
+        let interval = now.saturating_sub(self.last_facts_ns).max(1);
+        self.last_facts_ns = now;
+        let mut account_cpu = BTreeMap::new();
+        let mut pid_cpu = BTreeMap::new();
+        let share = |map: &mut BTreeMap<u64, u64>, last: &BTreeMap<u64, u64>, id: u64, cpu: u64| {
+            map.insert(id, cpu);
+            let used = cpu.saturating_sub(last.get(&id).copied().unwrap_or(cpu));
+            (used * 1000 / interval) as u32
+        };
+        let mut facts = Facts {
+            cpus: vros_rt::thread::cpus() as u32,
+            ..Facts::default()
+        };
+        let mut records = [vros_rt::ProcessRecord::default(); 32];
+        for (&id, w) in &self.windows {
+            let Ok(st) = sys::account_stats(w.account) else {
+                continue;
+            };
+            let l = st.limits;
+            let mut a = Annotation {
+                pid: w.pid,
+                cause: String::from(vros_inspect::cause_name(
+                    sys::process_record(w.process).map_or(0, |r| r.cause),
+                )),
+                usage: Usage {
+                    cpu_permille: share(&mut account_cpu, &self.last_account_cpu, st.id, st.cpu_ns),
+                    memory: st.committed,
+                },
+                limit: (l.cpu_budget_ns != 0)
+                    .then(|| (l.cpu_budget_ns * 1000 / l.cpu_period_ns.max(1)) as u32),
+                paused: st.suspended != 0,
+                background: l.class == class::BACKGROUND,
+                children: Vec::new(),
+            };
+            let n = sys::account_processes(w.account, &mut records).unwrap_or(0);
+            for r in records[..n.min(records.len())]
+                .iter()
+                .filter(|r| r.state == vros_rt::state::RUNNING && r.pid != w.pid)
+                .take(3)
+            {
+                let cpu = share(&mut pid_cpu, &self.last_pid_cpu, r.pid, r.cpu_ns);
+                a.children.push((String::from(r.name_str()), r.pid, cpu));
+            }
+            facts.windows.insert(id, a);
+        }
+        // Tasks, and which processes they hold.
+        let mut in_tasks = Vec::new();
+        for i in 0..model.tasks.len() {
+            let Some(Some(account)) = self.accounts.get(i).copied() else {
+                facts.tasks.push(Usage::default());
+                continue;
+            };
+            let Ok(st) = sys::account_stats(account) else {
+                facts.tasks.push(Usage::default());
+                continue;
+            };
+            facts.tasks.push(Usage {
+                cpu_permille: share(&mut account_cpu, &self.last_account_cpu, st.id, st.cpu_ns),
+                memory: st.committed,
+            });
+            let n = sys::account_processes(account, &mut records).unwrap_or(0);
+            in_tasks.extend(records[..n.min(records.len())].iter().map(|r| r.pid));
+        }
+        // The ground: everything else the shell can see.
+        let services: Vec<String> = self
+            .ask_supervisor(superproto::SERVICES, "")
+            .map(|list| {
+                list.lines()
+                    .filter_map(|l| l.split(' ').next().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(view) = self.inspect
+            && let Ok(all) = vros_inspect::processes(view)
+        {
+            for r in all
+                .iter()
+                .filter(|r| r.state == vros_rt::state::RUNNING && !in_tasks.contains(&r.pid))
+            {
+                let name = String::from(r.name_str());
+                facts.ground.push(Ground {
+                    service: services.contains(&name),
+                    usage: Usage {
+                        cpu_permille: share(&mut pid_cpu, &self.last_pid_cpu, r.pid, r.cpu_ns),
+                        memory: r.memory,
+                    },
+                    name,
+                    pid: r.pid,
+                });
+            }
+        }
+        self.last_account_cpu = account_cpu;
+        self.last_pid_cpu = pid_cpu;
+        facts
+    }
+
     /// `vros ps`: the apps the shell started, by task.
     fn ps(&mut self, model: &Model) -> Answer {
         let all = (1u64 << vros_rt::thread::cpus().min(64)).wrapping_sub(1);
@@ -935,6 +1042,9 @@ fn run() -> Result<(), &'static str> {
         to_watch: Vec::new(),
         controls: Vec::new(),
         scratch: alloc::vec![0; MESSAGE_BYTES_MAX],
+        last_account_cpu: BTreeMap::new(),
+        last_pid_cpu: BTreeMap::new(),
+        last_facts_ns: clock_ns(),
     };
     let start = clock_ns();
     let tokens = Tokens::base();
@@ -945,11 +1055,15 @@ fn run() -> Result<(), &'static str> {
     let mut settled = 0u32;
     let mut say_settled = false;
     let mut next_stats = clock_ns() + STATS_NS;
+    let mut next_facts = 0;
     loop {
         let now = clock_ns();
         let mut deadline = shell.deadline(now);
         if !apps.windows.is_empty() {
             deadline = Some(deadline.map_or(next_stats, |d| d.min(next_stats)));
+        }
+        if shell.lens_open() {
+            deadline = Some(deadline.map_or(next_facts, |d| d.min(next_facts)));
         }
         if exit_when_shown && shown {
             deadline = Some(now + 3_000_000_000);
@@ -1016,6 +1130,11 @@ fn run() -> Result<(), &'static str> {
             next_stats = now + STATS_NS;
         }
         say_settled |= shell.tick(&mut p, now);
+        if shell.take_facts_request() || (shell.lens_open() && now >= next_facts) {
+            let facts = apps.facts(shell.model());
+            shell.set_facts(&mut p, facts);
+            next_facts = now + STATS_NS;
+        }
         if say_settled && input.is_some() && apps.all_placed() {
             say_settled = false;
             settled += 1;
