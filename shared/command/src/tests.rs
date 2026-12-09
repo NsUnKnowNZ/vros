@@ -98,6 +98,22 @@ fn values_are_parsed() {
     assert!(Command::parse("vros display 1 scale 3.5").is_err());
     assert!(Command::parse("vros display one scale 1.5").is_err());
     assert!(Command::parse("vros display 1 mode big").is_err());
+    assert_eq!(round_trip("vros theme list"), Command::ThemeList);
+    assert_eq!(
+        round_trip("vros theme check /media/stick/paper"),
+        Command::ThemeCheck("/media/stick/paper".into())
+    );
+    assert_eq!(
+        round_trip("vros theme install /volume/home/paper"),
+        Command::ThemeInstall("/volume/home/paper".into())
+    );
+    assert_eq!(
+        round_trip("vros theme use paper"),
+        Command::ThemeUse("paper".into())
+    );
+    assert!(Command::parse("vros theme use ../x").is_err());
+    assert!(Command::parse("vros theme install paper").is_err());
+    assert!(Command::parse("vros theme paint").is_err());
     assert_eq!(parse_cpus("0-1,3"), Some(0b1011));
     assert_eq!(print_cpus(0b1011), "0-1,3");
     assert_eq!(print_cpus(1 << 63 | 1), "0,63");

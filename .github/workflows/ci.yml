@@ -125,7 +125,7 @@ jobs:
       matrix:
         group:
           - { name: "M4-M7, metrics", tests: "m4 m5 m6 m7 metrics" }
-          - { name: "M8", tests: "m8" }
+          - { name: "M8 M13", tests: "m8 m13" }
           - { name: "M9 M11 M12", tests: "m9 m11 m12" }
           - { name: "M10", tests: "m10" }
     steps:
@@ -166,7 +166,7 @@ jobs:
       matrix:
         group:
           - { name: "M4-M7, metrics", tests: "m4 m5 m6 m7 metrics" }
-          - { name: "M8", tests: "m8" }
+          - { name: "M8 M13", tests: "m8 m13" }
           - { name: "M9 M11 M12", tests: "m9 m11 m12" }
           - { name: "M10", tests: "m10" }
     steps:

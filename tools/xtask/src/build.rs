@@ -559,8 +559,13 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&std_program("m8check", target_dir)?)?,
         ));
     }
-    if matches!(kind, Kind::Normal | Kind::Metrics) {
+    if matches!(kind, Kind::Normal | Kind::Metrics | Kind::M13) {
         owned.extend(themes()?);
+        owned.push((
+            "bin/theme".into(),
+            vros_archive::EXECUTABLE,
+            read(&std_program("theme", target_dir)?)?,
+        ));
     }
     owned.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<(&str, u16, &[u8])> = owned
@@ -678,6 +683,9 @@ pub enum Kind {
     /// `build/vros-m12-anim.img`: `m5check --outputs`, an animation on
     /// two outputs at once (`tools/m12/anim.toml`).
     M12Anim,
+    /// `build/vros-m13.img`: the default system (with its themes and
+    /// `bin/theme`), for the M13 theme scenario.
+    M13,
     /// `build/vros-metrics.img`: the default system with the idle flag:
     /// `init` measures the settled desktop (ARCHITECTURE.md §12; M13).
     Metrics,
@@ -730,6 +738,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M11
         | Kind::M12
         | Kind::M12Anim
+        | Kind::M13
         | Kind::Metrics => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
@@ -795,6 +804,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M11 => "vros-m11.img".into(),
         Kind::M12 => "vros-m12.img".into(),
         Kind::M12Anim => "vros-m12-anim.img".into(),
+        Kind::M13 => "vros-m13.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

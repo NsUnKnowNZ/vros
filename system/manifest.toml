@@ -5,7 +5,7 @@
 [[service]]
 name = "fs"
 image = "bin/fs"
-reason = "file service for the boot archive and the root volume"
+reason = "file service for the boot archive, the root volume and USB media"
 args = ["{boot-archive}", "{accept}", "--volume"]
 capabilities = ["boot-archive", "accept", "connect:devmgr"]
 restart = "always"
@@ -92,6 +92,29 @@ name = "input-ps2"
 image = "bin/input-ps2"
 legacy = "i8042"
 provides = "input"
+
+# USB (M11): the xHCI controller, and keyboards, pointers and storage on it.
+[[driver]]
+name = "usb-xhci"
+image = "bin/usb-xhci"
+pci = { vendor = 0x1b36, device = 0x000d }
+bus = "usb"
+provides = "usb"
+memory_mib = 32
+
+[[driver]]
+name = "usb-hid"
+image = "bin/usb-hid"
+usb = { class = 3 }
+provides = "input"
+memory_mib = 16
+
+[[driver]]
+name = "usb-storage"
+image = "bin/usb-storage"
+usb = { class = 8, subclass = 6, protocol = 0x50 }
+provides = "block"
+memory_mib = 32
 
 # The display service drives the virtio-gpu function itself (ARCHITECTURE.md
 # §10.5). Its reservation keeps composition on time under load.

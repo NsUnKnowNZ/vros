@@ -140,11 +140,16 @@ fn messages(
 ) -> Result<bool, &'static str> {
     let mut buf = [0u8; appproto::MAX];
     loop {
-        let got = match sys::channel_recv(app, &mut buf, &mut [], 1) {
+        let mut handles = [0; 1];
+        let got = match sys::channel_recv(app, &mut buf, &mut handles, 1) {
             Ok(got) => got,
             Err(vros_rt::Error::ShouldWait | vros_rt::Error::TimedOut) => return Ok(true),
             Err(_) => return Ok(false),
         };
+        // It keeps the base theme (a test load): handles are not kept.
+        for &h in &handles[..got.handles] {
+            let _ = sys::handle_close(h);
+        }
         let Some((kind, body)) = buf[..got.bytes].split_first_chunk::<4>() else {
             continue;
         };

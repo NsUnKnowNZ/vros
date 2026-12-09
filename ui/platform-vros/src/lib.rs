@@ -318,6 +318,19 @@ impl VrosPlatform {
     }
 }
 
+/// The tokens an `appproto::THEME` message carries: its memory object
+/// holds `len` bytes of `theme.toml`. Closes the handle. `None` if it
+/// cannot be read or does not resolve (the app keeps its tokens).
+pub fn theme_tokens(mo: Handle, len: u32) -> Option<vros_ui::tokens::Tokens> {
+    let mut text = alloc::vec![0u8; len.min(1 << 20) as usize];
+    let read = sys::mo_read(mo, 0, &mut text).is_ok();
+    let _ = sys::handle_close(mo);
+    if !read {
+        return None;
+    }
+    vros_ui::tokens::Tokens::from_toml(core::str::from_utf8(&text).ok()?).ok()
+}
+
 /// The platform event for an input record.
 pub fn event_of(r: &Record, o: &Output) -> Option<Event> {
     let px = |v: u16, side: u32| (u64::from(v) * u64::from(side) / 32768) as i32;
@@ -394,6 +407,12 @@ impl Platform for VrosPlatform {
                 refresh_mhz: m.refresh_mhz,
             })
             .collect()
+    }
+
+    fn set_background(&mut self, color: u32) -> Result<(), Error> {
+        let mut req = Writer::<8>::new();
+        req.u32(op::BACKGROUND).u32(color);
+        self.call(req.bytes(), &mut []).map(|_| ())
     }
 
     fn configure(&mut self, index: u32, mode: Mode, scale_milli: u32) -> Result<(), Error> {

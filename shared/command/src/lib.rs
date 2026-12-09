@@ -140,6 +140,16 @@ pub enum Command {
         output: u32,
         scale_milli: u32,
     },
+    /// The themes there are (in the boot archive and installed), the one
+    /// in use marked.
+    ThemeList,
+    /// Checks the theme package in a directory (DESIGN.md §9.4, §10).
+    ThemeCheck(String),
+    /// Checks, then installs the package in a directory to
+    /// `/volume/themes/<name>/`.
+    ThemeInstall(String),
+    /// Switches to a theme by name: everything is drawn again with it.
+    ThemeUse(String),
     /// Sets output `output`'s mode (refresh in millihertz; `None` keeps
     /// the rate).
     DisplayMode {
@@ -479,6 +489,37 @@ impl Command {
                 }
             }
             "net" => Command::Net,
+            "theme" => match w.next("list, check, install or use")? {
+                "list" => Command::ThemeList,
+                verb @ ("check" | "install") => {
+                    let dir = w.next("a theme folder, such as /media/stick/paper")?;
+                    if !dir.starts_with('/') {
+                        w.at -= 1;
+                        return w.err("expected a path starting with /");
+                    }
+                    if verb == "check" {
+                        Command::ThemeCheck(dir.to_string())
+                    } else {
+                        Command::ThemeInstall(dir.to_string())
+                    }
+                }
+                "use" => {
+                    let name = w.next("a theme name, such as graphite")?;
+                    if name.is_empty()
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
+                        w.at -= 1;
+                        return w.err("expected a theme name (letters, digits, - and _)");
+                    }
+                    Command::ThemeUse(name.to_string())
+                }
+                _ => {
+                    w.at -= 1;
+                    return w.err("expected list, check, install or use");
+                }
+            },
             "display" => match w.words.get(w.at) {
                 None => Command::Display,
                 Some(_) => {
@@ -612,6 +653,8 @@ impl Command {
                 | Command::Net
                 | Command::Audio
                 | Command::Display
+                | Command::ThemeList
+                | Command::ThemeCheck(_)
                 | Command::SvcList
                 | Command::Proc(Verb::Why | Verb::Log, _)
                 | Command::Svc(SvcVerb::Log, _)
@@ -653,6 +696,10 @@ impl fmt::Display for Command {
             Command::Audio => write!(f, "vros audio"),
             Command::Copy { from, to } => write!(f, "vros copy {from} {to}"),
             Command::Display => write!(f, "vros display"),
+            Command::ThemeList => write!(f, "vros theme list"),
+            Command::ThemeCheck(dir) => write!(f, "vros theme check {dir}"),
+            Command::ThemeInstall(dir) => write!(f, "vros theme install {dir}"),
+            Command::ThemeUse(name) => write!(f, "vros theme use {name}"),
             Command::DisplayScale {
                 output,
                 scale_milli,

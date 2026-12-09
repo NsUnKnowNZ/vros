@@ -120,6 +120,8 @@ fn main() -> ExitCode {
                 build::Kind::M11
             } else if flag("--m12") {
                 build::Kind::M12
+            } else if flag("--m13") {
+                build::Kind::M13
             } else {
                 build::Kind::Normal
             };
@@ -164,6 +166,7 @@ fn main() -> ExitCode {
         Some("test") if flag("--m10") => test::run_m10(),
         Some("test") if flag("--m11") => test::run_m11(flag("--bless")),
         Some("test") if flag("--m12") => test::run_m12(flag("--bless")),
+        Some("test") if flag("--m13") => test::run_m13(),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),

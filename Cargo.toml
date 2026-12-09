@@ -63,6 +63,7 @@ members = [
     "user/mkfs",
     "user/m8check",
     "user/m9check",
+    "user/theme",
     "user/m10check",
     "ui/platform-vros",
     "ui/platform-host",

@@ -176,7 +176,8 @@ impl Monitor {
     fn shell_messages(&mut self) -> Result<bool, &'static str> {
         let mut buf = [0u8; appproto::MAX];
         loop {
-            let got = match sys::channel_recv(self.app, &mut buf, &mut [], 1) {
+            let mut handles = [0; 1];
+            let got = match sys::channel_recv(self.app, &mut buf, &mut handles, 1) {
                 Ok(got) => got,
                 Err(vros_rt::Error::ShouldWait | vros_rt::Error::TimedOut) => return Ok(true),
                 Err(_) => return Ok(false),
@@ -208,8 +209,20 @@ impl Monitor {
                         self.redraw()?;
                     }
                 }
+                appproto::THEME if body.len() >= 4 && got.handles == 1 => {
+                    let len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
+                    if let Some(t) = platform_vros::theme_tokens(handles[0], len) {
+                        println!("monitor: theme {} {}", t.name, t.version);
+                        self.tokens = t;
+                        self.redraw()?;
+                    }
+                }
                 appproto::CLOSE => return Ok(false),
-                _ => {}
+                _ => {
+                    for &h in &handles[..got.handles] {
+                        let _ = sys::handle_close(h);
+                    }
+                }
             }
         }
     }

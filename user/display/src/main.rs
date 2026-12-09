@@ -842,6 +842,18 @@ impl Display {
                 }
                 Ok(())
             }
+            op::BACKGROUND => {
+                if !is_wm {
+                    return Err(Error::AccessDenied);
+                }
+                let c = r.u32().ok_or(bad)?;
+                self.background = Paint(c | 0xff00_0000);
+                let all: Vec<Rect> = self.outputs.iter().flatten().map(|o| o.rect()).collect();
+                for rect in all {
+                    self.damage(rect);
+                }
+                Ok(())
+            }
             op::CONFIGURE => {
                 if !is_wm {
                     return Err(Error::AccessDenied);

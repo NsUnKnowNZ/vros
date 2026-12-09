@@ -565,6 +565,9 @@ pub enum Fail {
 /// A command's answer: text to show, or why it did not run.
 pub type Answer = Result<String, (Fail, String)>;
 
+/// A theme as the host reads it: tokens and the wallpaper (QOI), if any.
+pub type Theme = (Tokens, Option<&'static [u8]>);
+
 /// What the shell needs from the system for app windows.
 pub trait Host {
     /// Starts `app` as window `win` in task `task`, with the intent of the
@@ -588,6 +591,10 @@ pub trait Host {
     fn ran(&mut self, line: &str, failed: Option<&str>) {
         let _ = (line, failed);
     }
+    /// What command `line` answered (every command, queries too).
+    fn answered(&mut self, line: &str, answer: &Answer) {
+        let _ = (line, answer);
+    }
     /// The log the drawer shows (the last part of it is enough).
     fn log_text(&mut self, of: &LogOf) -> String {
         let _ = of;
@@ -597,6 +604,12 @@ pub trait Host {
     fn services(&mut self) -> Vec<Service> {
         Vec::new()
     }
+    /// Theme `name`'s tokens and wallpaper (QOI), for `vros theme use`;
+    /// on success the host also tells its apps (`appproto::THEME`).
+    fn theme(&mut self, name: &str) -> Result<Theme, (Fail, String)> {
+        Err((Fail::NotFound, alloc::format!("no theme {name}")))
+    }
+
     /// The entries of directory `path` (`/` first), for the files scope.
     fn list_dir(&mut self, path: &str) -> Vec<command::Entry> {
         let _ = path;
@@ -655,8 +668,9 @@ struct Screen {
     task: usize,
     rail: SurfaceId,
     grid: Grid,
-    /// Its wallpaper surface, once scaled, and the size it was made for.
-    wall: Option<(SurfaceId, (u32, u32))>,
+    /// Its wallpaper surface, once scaled, the size it was made for and
+    /// the wallpaper's generation (`Shell::wall_gen`).
+    wall: Option<(SurfaceId, (u32, u32), u32)>,
 }
 
 /// Output rows of a wallpaper scaled per step of the event loop, so input
@@ -668,6 +682,7 @@ const WALL_ROWS_PER_STEP: u32 = 8;
 struct WallJob<'a> {
     /// The output's index.
     output: u32,
+    generation: u32,
     size: (u32, u32),
     surface: SurfaceId,
     scaler: vros_qoi::Scaler<'a>,
@@ -732,6 +747,9 @@ pub struct Shell<'a> {
     drawer_text: String,
     /// The theme's wallpaper (QOI), if it has one.
     wallpaper: Option<&'a [u8]>,
+    /// Counts wallpaper changes: a screen's wallpaper of an older one is
+    /// made again (and shown until then).
+    wall_gen: u32,
     wall_job: Option<WallJob<'a>>,
     /// Outputs whose wallpaper was shown since the host last asked.
     walls_shown: Vec<u32>,
@@ -802,6 +820,7 @@ impl<'a> Shell<'a> {
             drawer_surface: None,
             drawer_text: String::new(),
             wallpaper: None,
+            wall_gen: 0,
             wall_job: None,
             walls_shown: Vec::new(),
         };
@@ -845,19 +864,78 @@ impl<'a> Shell<'a> {
 
     /// Shows `qoi` (the theme's wallpaper, a QOI image) behind everything
     /// on every output, scaled to cover each around the theme's
-    /// `wallpaper.focus`. Until it is ready the display's background
-    /// colour shows. `None` takes it away.
+    /// `wallpaper.focus`. Until it is ready the wallpaper before it (or
+    /// the background colour) shows. `None` takes it away.
     pub fn set_wallpaper(&mut self, p: &mut dyn Platform, qoi: Option<&'a [u8]>) {
         self.wallpaper = qoi.filter(|d| vros_qoi::Header::read(d).is_some());
+        self.wall_gen = self.wall_gen.wrapping_add(1);
         if let Some(job) = self.wall_job.take() {
             let _ = p.destroy_surface(job.surface);
         }
-        for s in &mut self.screens {
-            if let Some((id, _)) = s.wall.take() {
-                let _ = p.destroy_surface(id);
+        if self.wallpaper.is_none() {
+            for s in &mut self.screens {
+                if let Some((id, ..)) = s.wall.take() {
+                    let _ = p.destroy_surface(id);
+                }
             }
         }
         self.unsettled = true;
+    }
+
+    /// Whether screen `s` needs its wallpaper made (again).
+    fn wall_stale(&self, s: &Screen) -> bool {
+        s.wall.is_none_or(|(_, size, generation)| {
+            size != (s.at.output.width, s.at.output.height) || generation != self.wall_gen
+        })
+    }
+
+    /// Draws everything again with `tokens` (a theme change at run time):
+    /// rails, panel and window frames are made again, the display's
+    /// background follows `surface.sunken`, and `wallpaper` replaces the
+    /// wallpaper once it is scaled (the old one shows until then). The
+    /// host tells the apps (`appproto::THEME`).
+    pub fn set_theme(
+        &mut self,
+        p: &mut dyn Platform,
+        host: &mut dyn Host,
+        tokens: Tokens,
+        wallpaper: Option<&'a [u8]>,
+    ) {
+        self.tokens = tokens;
+        let _ = p.set_background(Paint::from(&self.tokens.surface.sunken).0);
+        let mut retired = Vec::new();
+        for s in &mut self.screens {
+            let layout = Layout::new(&self.tokens, &s.at.output);
+            if let Ok(rail) = p.create_surface(layout.rail.w as u32, layout.rail.h as u32, true) {
+                retired.push(core::mem::replace(&mut s.rail, rail));
+            }
+            s.grid = Grid::new(&self.tokens, &s.at.output);
+        }
+        for f in self.frames.values_mut() {
+            f.drawn = None;
+        }
+        if self.drawer.is_some() {
+            self.close_drawer(p);
+        }
+        // Made again by `sync_focus` whatever it was made for.
+        self.panel_for = (u32::MAX, 0, 0);
+        self.draw_rails(p);
+        self.sync_focus(p, &mut retired);
+        self.arrange(p, host, false);
+        if self.pointer.is_some() {
+            self.pointer_scale = 0.0;
+            let (x, y) = self.pointer_at;
+            self.pointer(p, x, y);
+        }
+        for id in retired {
+            let _ = p.destroy_surface(id);
+        }
+        self.set_wallpaper(p, wallpaper);
+    }
+
+    /// The tokens it draws with.
+    pub fn tokens(&self) -> &Tokens {
+        &self.tokens
     }
 
     /// The outputs whose wallpaper was shown since the last call.
@@ -869,11 +947,7 @@ impl<'a> Shell<'a> {
     /// back at once).
     fn wallpaper_pending(&self) -> bool {
         self.wallpaper.is_some()
-            && (self.wall_job.is_some()
-                || self.screens.iter().any(|s| {
-                    s.wall
-                        .is_none_or(|(_, size)| size != (s.at.output.width, s.at.output.height))
-                }))
+            && (self.wall_job.is_some() || self.screens.iter().any(|s| self.wall_stale(s)))
     }
 
     /// One step of making wallpapers: starts the next output's, or scales
@@ -883,10 +957,7 @@ impl<'a> Shell<'a> {
             return;
         };
         if self.wall_job.is_none() {
-            let Some(s) = self.screens.iter().find(|s| {
-                s.wall
-                    .is_none_or(|(_, size)| size != (s.at.output.width, s.at.output.height))
-            }) else {
+            let Some(s) = self.screens.iter().find(|s| self.wall_stale(s)) else {
                 return;
             };
             let size = (s.at.output.width, s.at.output.height);
@@ -910,6 +981,7 @@ impl<'a> Shell<'a> {
             };
             self.wall_job = Some(WallJob {
                 output: s.at.index,
+                generation: self.wall_gen,
                 size,
                 surface,
                 scaler: vros_qoi::Scaler::new(decoder, cover),
@@ -954,7 +1026,7 @@ impl<'a> Shell<'a> {
                         z: Z_WALLPAPER,
                     },
                 );
-                if let Some((old, _)) = s.wall.replace((job.surface, job.size)) {
+                if let Some((old, ..)) = s.wall.replace((job.surface, job.size, job.generation)) {
                     let _ = p.destroy_surface(old);
                 }
                 self.walls_shown.push(job.output);
@@ -987,7 +1059,7 @@ impl<'a> Shell<'a> {
             } else {
                 let s = self.screens.remove(i);
                 retired.push(s.rail);
-                retired.extend(s.wall.map(|(id, _)| id));
+                retired.extend(s.wall.map(|(id, ..)| id));
                 if self.focus >= i && self.focus > 0 {
                     self.focus -= 1;
                 }
@@ -1007,7 +1079,7 @@ impl<'a> Shell<'a> {
                     // Same size elsewhere in the plane: move it; another
                     // size is made again (`wallpaper_step`), the old one
                     // showing until then.
-                    if let Some((id, size)) = self.screens[i].wall
+                    if let Some((id, size, _)) = self.screens[i].wall
                         && size == (at.output.width, at.output.height)
                     {
                         let _ = p.place(
@@ -1805,10 +1877,11 @@ impl<'a> Shell<'a> {
             other => other,
         };
         let answer = self.carry_out(p, host, cmd);
+        let line = alloc::format!("{cmd}");
         if !cmd.is_query() {
-            let line = alloc::format!("{cmd}");
             host.ran(&line, answer.as_ref().err().map(|(_, why)| why.as_str()));
         }
+        host.answered(&line, &answer);
         answer
     }
 
@@ -1861,6 +1934,23 @@ impl<'a> Shell<'a> {
                 }))
             }
             Command::Display => Ok(self.display_text(p)),
+            Command::ThemeUse(name) => {
+                let start = p.now_ns();
+                let (tokens, wallpaper) = host.theme(name)?;
+                let has_wallpaper = wallpaper.is_some();
+                self.set_theme(p, host, tokens, wallpaper);
+                let us = p.now_ns().saturating_sub(start) / 1000;
+                Ok(alloc::format!(
+                    "theme {name}: redrawn in {}.{} ms{}",
+                    us / 1000,
+                    us % 1000 / 100,
+                    if has_wallpaper {
+                        ", wallpaper follows"
+                    } else {
+                        ""
+                    }
+                ))
+            }
             Command::DisplayScale {
                 output,
                 scale_milli,

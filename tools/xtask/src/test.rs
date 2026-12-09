@@ -19,6 +19,7 @@ mod default;
 mod m10;
 mod m11;
 mod m12;
+mod m13;
 mod m7;
 mod m8;
 mod m9;
@@ -1765,6 +1766,12 @@ pub fn run_metrics() -> Result<()> {
 /// the golden images from this run.
 pub fn run_m12(bless: bool) -> Result<()> {
     m12::run(bless)
+}
+
+/// `cargo xtask test --m13`: the M13 theme scenario (docs/plans/M13.md
+/// step 3).
+pub fn run_m13() -> Result<()> {
+    m13::run()
 }
 
 /// `cargo xtask test --m11` (docs/plans/M11.md step 7). `bless`

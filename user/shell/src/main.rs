@@ -127,16 +127,16 @@ const THEME: &str = "graphite";
 /// The theme's tokens and wallpaper from `themes/<THEME>/` in the boot
 /// archive (installed form: the wallpaper as QOI); the base theme, with
 /// no wallpaper, if it is missing or does not resolve.
-fn theme(archive: &Archive<'static>) -> (Tokens, Option<&'static [u8]>) {
+fn theme(archive: &Archive<'static>) -> (Tokens, Option<&'static [u8]>, &'static [u8]) {
     let dir = alloc::format!("themes/{THEME}");
     let Some(text) = file(archive, &alloc::format!("{dir}/theme.toml")) else {
-        return (Tokens::base(), None);
+        return (Tokens::base(), None, &[]);
     };
     let tokens = match Tokens::from_toml(core::str::from_utf8(text).unwrap_or("")) {
         Ok(t) => t,
         Err(e) => {
             println!("shell: {dir}/theme.toml: {e}; using the base theme");
-            return (Tokens::base(), None);
+            return (Tokens::base(), None, &[]);
         }
     };
     let wallpaper = tokens.wallpaper.as_ref().and_then(|w| {
@@ -154,7 +154,7 @@ fn theme(archive: &Archive<'static>) -> (Tokens, Option<&'static [u8]>) {
         }
     });
     println!("shell: theme {} {}", tokens.name, tokens.version);
-    (tokens, wallpaper)
+    (tokens, wallpaper, text)
 }
 
 fn apps(archive: &Archive<'static>) -> Vec<App> {
@@ -224,6 +224,28 @@ struct Apps {
     last_account_cpu: BTreeMap<u64, u64>,
     last_pid_cpu: BTreeMap<u64, u64>,
     last_facts_ns: u64,
+    /// The theme's `theme.toml` (empty: the base theme), sent to every app.
+    theme: &'static [u8],
+    /// Its name.
+    theme_name: String,
+    /// Themes read so far: `theme.toml` and wallpaper (read once each;
+    /// switching back costs nothing).
+    loaded: BTreeMap<String, ThemeFiles>,
+}
+
+/// Sends the theme (`appproto::THEME`): `text` in a new memory object.
+fn send_theme(channel: Handle, text: &[u8]) {
+    if text.is_empty() {
+        return;
+    }
+    let Ok(mo) = sys::mo_create(text.len() as u64) else {
+        return;
+    };
+    let mut m = Vec::from(appproto::THEME.to_le_bytes());
+    m.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    if sys::mo_write(mo, 0, text).is_err() || sys::channel_send(channel, &m, &[mo]).is_err() {
+        let _ = sys::handle_close(mo);
+    }
 }
 
 fn send(channel: Handle, kind: u32, body: &[u8]) {
@@ -905,6 +927,215 @@ impl Apps {
     }
 }
 
+impl Apps {
+    /// Theme `name`'s `theme.toml` and wallpaper: installed
+    /// (`/volume/themes/<name>/`) first, else the boot archive's.
+    fn read_theme(
+        &self,
+        name: &str,
+    ) -> Result<ThemeFiles, (Fail, String)> {
+        let installed = format!("volume/themes/{name}");
+        let from_volume = read_file(&format!("{installed}/theme.toml")).ok();
+        let (text, dir): (&'static [u8], String) = match from_volume {
+            Some(t) => (t.leak(), installed),
+            None => {
+                let dir = format!("themes/{name}");
+                match file(&self.archive, &format!("{dir}/theme.toml")) {
+                    Some(t) => (t, dir),
+                    None => {
+                        return Err((Fail::NotFound, format!("no theme {name} (vros theme list)")));
+                    }
+                }
+            }
+        };
+        let tokens = Tokens::from_toml(core::str::from_utf8(text).unwrap_or(""))
+            .map_err(|e| (Fail::Failed, format!("theme {name}: theme.toml: {e}")))?;
+        let wallpaper = match &tokens.wallpaper {
+            None => None,
+            Some(w) => {
+                let path = format!("{dir}/{}", w.file);
+                let data: Option<&'static [u8]> = if dir.starts_with("volume/") {
+                    read_file(&path).ok().map(|d| &*d.leak())
+                } else {
+                    file(&self.archive, &path)
+                };
+                match data.filter(|d| vros_shell::qoi_size(d).is_some()) {
+                    Some(d) => Some(d),
+                    None => {
+                        return Err((
+                            Fail::Failed,
+                            format!(
+                                "theme {name}: wallpaper {path} missing or not QOI (install it with vros theme install)"
+                            ),
+                        ));
+                    }
+                }
+            }
+        };
+        Ok((text, wallpaper))
+    }
+
+    /// The themes there are, the one in use marked.
+    fn theme_list(&self) -> String {
+        let mut names: Vec<(String, &str)> = self
+            .archive
+            .list(b"themes")
+            .filter(|e| e.dir)
+            .map(|e| (String::from_utf8_lossy(e.name).into_owned(), "built in"))
+            .collect();
+        for e in list_dir("/volume/themes").unwrap_or_default() {
+            if !e.dir {
+                continue;
+            }
+            match names.iter_mut().find(|(n, _)| *n == e.name) {
+                Some(n) => n.1 = "installed, replaces the built-in one",
+                None => names.push((e.name, "installed")),
+            }
+        }
+        names.sort();
+        let lines: Vec<String> = names
+            .iter()
+            .map(|(n, from)| {
+                let mark = if *n == self.theme_name { "* " } else { "  " };
+                format!("{mark}{n} ({from})")
+            })
+            .collect();
+        lines.join("\n")
+    }
+
+    /// Runs `bin/theme <verb> <dir>` (a std program) with the shell's
+    /// namespace and answers with what it printed.
+    fn run_theme(&mut self, verb: &[u8], dir: &str) -> Answer {
+        let failed = |why: &str| Err((Fail::Failed, format!("theme: {why}")));
+        let Some(Node::File(f)) = self.archive.lookup(b"bin/theme") else {
+            return failed("bin/theme is not in the boot archive");
+        };
+        let Some(parent) = self.spawn else {
+            return failed("no account to run it in");
+        };
+        let Ok(account) = sys::account_create(parent, "theme") else {
+            return failed("cannot make its account");
+        };
+        let Ok(image) = sys::mo_copy(self.archive_mo, f.offset as u64, f.data.len() as u64) else {
+            let _ = sys::handle_close(account);
+            return failed("cannot copy its program");
+        };
+        let Ok((out, out_theirs)) = sys::channel_create() else {
+            let _ = sys::handle_close(account);
+            let _ = sys::handle_close(image);
+            return failed("no channel");
+        };
+        let root = vros_rt::fs::connect_at(b"").ok();
+        let s = Spawn {
+            image,
+            image_len: f.data.len() as u64,
+            account,
+            name: b"theme",
+            reason: b"vros theme",
+            args: &[b"theme", verb, dir.as_bytes()],
+            env: &[],
+            stdio: [
+                Stdio::Null,
+                Stdio::Channel(out_theirs),
+                Stdio::Channel(out_theirs),
+            ],
+            namespace: root,
+            spawn_account: None,
+            network: None,
+            extra: &[],
+            intent: None,
+        };
+        let started = process::spawn_with_caps(&s, &[]);
+        for h in [Some(image), Some(out_theirs), root].into_iter().flatten() {
+            let _ = sys::handle_close(h);
+        }
+        let process = match started {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = sys::handle_close(out);
+                let _ = sys::handle_close(account);
+                return failed(&format!("did not start: {e:?}"));
+            }
+        };
+        // Its output until it ends (decoding a 5120 x 2880 wallpaper takes
+        // a few seconds; the shell waits, as for vros copy).
+        let deadline = clock_ns() + 120_000_000_000;
+        let mut text = Vec::new();
+        loop {
+            match sys::channel_recv(out, &mut self.scratch, &mut [], 1) {
+                Ok(got) => {
+                    text.extend_from_slice(&self.scratch[..got.bytes]);
+                    continue;
+                }
+                Err(Error::ShouldWait | Error::TimedOut) => {}
+                Err(_) => break,
+            }
+            if clock_ns() >= deadline {
+                let _ = sys::process_kill(process, -1);
+                text.extend_from_slice(b"\n(stopped after 120 s)");
+                break;
+            }
+            let _ = sys::object_wait_one(out, signal::READABLE | signal::PEER_CLOSED, deadline);
+        }
+        let _ = sys::object_wait_one(process, signal::TERMINATED, clock_ns() + 1_000_000_000);
+        let code = sys::process_record(process).map_or(-1, |r| r.exit_code);
+        for h in [out, process, account] {
+            let _ = sys::handle_close(h);
+        }
+        let text = String::from(String::from_utf8_lossy(&text).trim_end());
+        if code == 0 {
+            Ok(text)
+        } else {
+            Err((Fail::Failed, text))
+        }
+    }
+}
+
+/// A theme's `theme.toml` and wallpaper (QOI), as read.
+type ThemeFiles = (&'static [u8], Option<&'static [u8]>);
+
+/// The whole of file `path` (from the namespace's root).
+fn read_file(path: &str) -> Result<Vec<u8>, Error> {
+    use vros_rt::fs::{Opened, close, open_file, read_at};
+    use vros_rt::fsproto::{DATA_MAX, kind};
+    let (stat, opened) = open_file(path.trim_start_matches('/').as_bytes(), 0)?;
+    if stat.kind == kind::DIR {
+        return Err(Error::IsADirectory);
+    }
+    let size = stat.size as usize;
+    let mut out = alloc::vec![0u8; size];
+    let result = match &opened {
+        Opened::Object(mo) => sys::mo_read(*mo, 0, &mut out),
+        Opened::Session(s) => {
+            let mut buf = alloc::vec![0u8; DATA_MAX + 4];
+            let mut at = 0;
+            loop {
+                if at >= size {
+                    break Ok(());
+                }
+                match read_at(*s, at as u64, &mut buf) {
+                    Ok(0) => break Err(Error::IoError),
+                    Ok(n) => {
+                        let n = n.min(size - at);
+                        out[at..at + n].copy_from_slice(&buf[..n]);
+                        at += n;
+                    }
+                    Err(e) => break Err(e),
+                }
+            }
+        }
+    };
+    match opened {
+        Opened::Session(s) => {
+            let _ = close(s);
+        }
+        Opened::Object(mo) => {
+            let _ = sys::handle_close(mo);
+        }
+    }
+    result.map(|()| out)
+}
+
 impl Host for Apps {
     fn launch(&mut self, app: &App, task: usize, win: WinId) -> bool {
         match self.start(app, task, win) {
@@ -916,6 +1147,7 @@ impl Host for Apps {
                     task + 1,
                     w.pid
                 );
+                send_theme(w.channel, self.theme);
                 self.windows.insert(win, w);
                 true
             }
@@ -1046,8 +1278,31 @@ impl Host for Apps {
                 };
                 self.ask_supervisor(request, name)
             }
+            Command::ThemeList => Ok(self.theme_list()),
+            Command::ThemeCheck(dir) => self.run_theme(b"check", dir),
+            Command::ThemeInstall(dir) => self.run_theme(b"install", dir),
             _ => Err((Fail::Unsupported, format!("{cmd}: not here"))),
         }
+    }
+
+    fn theme(&mut self, name: &str) -> Result<vros_shell::Theme, (Fail, String)> {
+        let (text, wallpaper) = match self.loaded.get(name) {
+            Some(&t) => t,
+            None => {
+                let t = self.read_theme(name)?;
+                self.loaded.insert(name.into(), t);
+                t
+            }
+        };
+        let tokens = Tokens::from_toml(core::str::from_utf8(text).unwrap_or(""))
+            .map_err(|e| (Fail::Failed, format!("theme {name}: theme.toml: {e}")))?;
+        self.theme = text;
+        self.theme_name = name.into();
+        for w in self.windows.values() {
+            send_theme(w.channel, text);
+        }
+        println!("shell: theme {} {} in use", tokens.name, tokens.version);
+        Ok((tokens, wallpaper))
     }
 
     fn log_text(&mut self, of: &LogOf) -> String {
@@ -1089,6 +1344,15 @@ impl Host for Apps {
 
     fn list_dir(&mut self, path: &str) -> Vec<vros_shell::command::Entry> {
         list_dir(path).unwrap_or_default()
+    }
+
+    fn answered(&mut self, line: &str, answer: &vros_shell::Answer) {
+        let (how, text) = match answer {
+            Ok(t) => ("answered", t),
+            Err((_, t)) => ("refused", t),
+        };
+        let text: Vec<&str> = text.lines().collect();
+        println!("shell: {line} {how}: {}", text.join(" | "));
     }
 
     fn ran(&mut self, line: &str, failed: Option<&str>) {
@@ -1303,9 +1567,16 @@ fn run() -> Result<(), &'static str> {
         last_account_cpu: BTreeMap::new(),
         last_pid_cpu: BTreeMap::new(),
         last_facts_ns: clock_ns(),
+        theme: &[],
+        theme_name: String::from(THEME),
+        loaded: BTreeMap::new(),
     };
     let start = clock_ns();
-    let (tokens, wallpaper) = theme(&archive);
+    let (tokens, wallpaper, theme_text) = theme(&archive);
+    apps.theme = theme_text;
+    if wm.is_some() {
+        let _ = p.set_background(vros_ui::Paint::from(&tokens.surface.sunken).0);
+    }
     let mut shell = Shell::start(&mut p, tokens, fonts, self::apps(&archive), command_open)
         .map_err(|_| "cannot make surfaces")?;
     shell.set_wallpaper(&mut p, wallpaper);

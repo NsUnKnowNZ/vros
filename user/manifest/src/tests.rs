@@ -192,11 +192,14 @@ fn default_manifest_parses() {
             "net-virtio",
             "input-virtio",
             "input-ps2",
+            "usb-xhci",
+            "usb-hid",
+            "usb-storage",
             "display",
             "audio-hda"
         ]
     );
-    assert!(m.driver[4].reserve.is_some());
+    assert!(m.driver[7].reserve.is_some(), "display");
     let audio = m.service.iter().find(|s| s.name == "audio").unwrap();
     assert_eq!(
         audio.reserve,

@@ -70,6 +70,11 @@
 //!   the first), with a frame-time histogram.
 //! - The window manager's event is also set when an output comes, goes or
 //!   changes.
+//!
+//! Themes (M13, docs/plans/M13.md):
+//!
+//! - [`op::BACKGROUND`] `(colour)`: window manager only: what shows where
+//!   no surface is, as opaque `0xFFRRGGBB` (the theme's `surface.sunken`).
 
 /// Request codes.
 pub mod op {
@@ -89,6 +94,7 @@ pub mod op {
     pub const OUTPUTS: u32 = 14;
     pub const MODES: u32 = 15;
     pub const CONFIGURE: u32 = 16;
+    pub const BACKGROUND: u32 = 17;
 }
 
 /// The client name of the one connection that may be the window manager.

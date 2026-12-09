@@ -169,6 +169,12 @@ pub trait Platform {
         draw: &mut dyn FnMut(&mut Canvas<'_>),
     ) -> Result<(), Error>;
 
+    /// What shows where no surface is (opaque `0xFFRRGGBB`). Window
+    /// manager only; platforms without such a colour ignore it.
+    fn set_background(&mut self, _color: u32) -> Result<(), Error> {
+        Ok(())
+    }
+
     /// Draws into the surface's back buffer without showing it: the next
     /// [`Platform::draw`] shows it, with damage that covers what was drawn
     /// here. For work spread over many short steps (scaling a wallpaper).
