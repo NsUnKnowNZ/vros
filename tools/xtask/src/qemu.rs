@@ -179,6 +179,28 @@ fn hda_has_use_timer() -> bool {
     })
 }
 
+/// A USB machine (docs/plans/M11.md): an xHCI controller with a hub
+/// holding a keyboard and a tablet in place of the virtio input devices,
+/// and `stick` (a raw image) as a drive QMP can plug in as `usb-storage`
+/// (`device_add usb-storage,bus=xhci.0,port=2,drive=stick,id=stick`).
+#[derive(Clone)]
+pub struct Usb {
+    pub stick: Option<PathBuf>,
+}
+
+static USB: std::sync::Mutex<Option<Usb>> = std::sync::Mutex::new(None);
+
+/// Makes the next test machines USB machines, or not.
+pub fn set_usb(usb: Option<Usb>) {
+    if let Ok(mut u) = USB.lock() {
+        *u = usb;
+    }
+}
+
+fn usb() -> Option<Usb> {
+    USB.lock().ok().and_then(|u| u.clone())
+}
+
 fn disks() -> Vec<PathBuf> {
     DISKS.lock().map(|d| d.clone()).unwrap_or_default()
 }
@@ -252,13 +274,22 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         "if=none,id=data,format=raw,readonly=on,file={}",
         data.display()
     ));
+    let usb = usb();
     cmd.args([
         "-device",
         "virtio-blk-pci,drive=data,disable-legacy=on,iommu_platform=on",
         "-device",
         "pcie-root-port,id=rp1,chassis=1,slot=1",
         "-device",
-        "virtio-keyboard-pci,bus=rp1,disable-legacy=on,iommu_platform=on",
+    ]);
+    // M11: on a USB machine the keyboard's bus holds the xHCI controller,
+    // with a hub on its first port holding a keyboard and a tablet.
+    cmd.arg(if usb.is_some() {
+        "qemu-xhci,id=xhci,bus=rp1"
+    } else {
+        "virtio-keyboard-pci,bus=rp1,disable-legacy=on,iommu_platform=on"
+    });
+    cmd.args([
         "-device",
         "pcie-root-port,id=rp2,chassis=2,slot=2",
         "-device",
@@ -266,9 +297,31 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         // M6: an absolute pointer, on a bus after the keyboard's.
         "-device",
         "pcie-root-port,id=rp3,chassis=3,slot=3",
-        "-device",
-        "virtio-tablet-pci,bus=rp3,disable-legacy=on,iommu_platform=on",
     ]);
+    match &usb {
+        None => {
+            cmd.args([
+                "-device",
+                "virtio-tablet-pci,bus=rp3,disable-legacy=on,iommu_platform=on",
+            ]);
+        }
+        Some(u) => {
+            cmd.args([
+                "-device",
+                "usb-hub,bus=xhci.0,port=1,id=hub",
+                "-device",
+                "usb-kbd,bus=xhci.0,port=1.1,id=usbkbd",
+                "-device",
+                "usb-tablet,bus=xhci.0,port=1.2,id=usbtablet",
+            ]);
+            if let Some(stick) = &u.stick {
+                cmd.arg("-drive").arg(format!(
+                    "if=none,id=stick,format=raw,file={}",
+                    stick.display()
+                ));
+            }
+        }
+    }
     // M8: writable disks (the root volume, FAT media), when set, behind
     // root ports of their own (buses 4, 5, ...).
     for (i, disk) in disks().iter().enumerate() {

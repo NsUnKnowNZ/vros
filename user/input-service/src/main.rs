@@ -4,7 +4,8 @@
 //! modifier state, applies the keymap (`etc/keymaps/<name>.toml` from the
 //! boot archive, `us` unless `--keymap <name>`), repeats a held key (500 ms,
 //! then 30 per second) and mints an `Intent` for every key and button
-//! press. Clients connect with `connect:input` and get
+//! press. It follows `devmgr`'s changes (`watch`): drivers of USB devices
+//! come and go. Clients connect with `connect:input` and get
 //! `vros_abi::inputproto` records.
 //!
 //! Capabilities: `connect:devmgr`, `accept`, `intent-mint`, `boot-archive`.
@@ -29,6 +30,7 @@ static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
 vros_rt::entry!(main);
 
 const KEY_ACCEPT: u64 = 0;
+const KEY_WATCH: u64 = 1;
 const KEY_DRIVER: u64 = 1 << 32;
 const KEY_CLIENT: u64 = 2 << 32;
 /// How long to wait before opening a driver whose channel closed again.
@@ -107,6 +109,11 @@ fn run() -> Result<(), String> {
     let keymap = keymap(archive, &name)?;
     let waitset = sys::waitset_create().map_err(|_| "no waitset")?;
     sys::waitset_add(waitset, accept, signal::READABLE, KEY_ACCEPT).map_err(|_| "cannot wait")?;
+    // Watch first, then list: no change is missed in between.
+    let watch = process::watch_devices(devmgr).ok();
+    if let Some(w) = watch {
+        let _ = sys::waitset_add(waitset, w, signal::READABLE, KEY_WATCH);
+    }
     let mut names = [0u8; 1024];
     let n = process::list_devices(devmgr, "input", &mut names)
         .map_err(|e| alloc::format!("devmgr cannot list class input: {e:?}"))?;
@@ -169,6 +176,13 @@ fn run() -> Result<(), String> {
         for r in &results[..n] {
             match r.key {
                 KEY_ACCEPT => s.accept(accept),
+                KEY_WATCH => {
+                    if let Some(w) = watch {
+                        let mut b = [0u8; 16];
+                        while sys::channel_recv(w, &mut b, &mut [], 1).is_ok() {}
+                    }
+                    s.relist();
+                }
                 k if k >= KEY_CLIENT => s.serve((k - KEY_CLIENT) as usize),
                 k => s.driver_events((k - KEY_DRIVER) as usize),
             }
@@ -177,10 +191,48 @@ fn run() -> Result<(), String> {
 }
 
 impl Service {
+    /// Drivers came or went: open new ones, forget gone ones.
+    fn relist(&mut self) {
+        let mut names = [0u8; 1024];
+        let Ok(n) = process::list_devices(self.devmgr, "input", &mut names) else {
+            return;
+        };
+        let listed: Vec<String> = String::from_utf8_lossy(&names[..n])
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(String::from)
+            .collect();
+        for i in 0..self.drivers.len() {
+            let d = &mut self.drivers[i];
+            if !d.name.is_empty() && !listed.contains(&d.name) {
+                println!("input: {} gone", d.name);
+                if let Some(ch) = d.channel.take() {
+                    let _ = sys::waitset_remove(self.waitset, KEY_DRIVER + i as u64);
+                    let _ = sys::handle_close(ch);
+                }
+                d.name.clear();
+                d.reopen_at = None;
+            }
+        }
+        for name in listed {
+            if !self.drivers.iter().any(|d| d.name == name) {
+                println!("input: new driver {name}");
+                self.drivers.push(Driver {
+                    name,
+                    channel: None,
+                    reopen_at: Some(0),
+                });
+            }
+        }
+    }
+
     /// Opens driver `i` and waits until it has taken the connection on.
     fn open(&mut self, i: usize) {
         let d = &mut self.drivers[i];
         d.reopen_at = None;
+        if d.name.is_empty() {
+            return;
+        }
         let opened = process::open_device(self.devmgr, &d.name).and_then(|ch| {
             let mut buf = *b"sync";
             match sys::channel_call(ch, &mut buf, 4, &mut [], 0, clock_ns() + 2_000_000_000) {

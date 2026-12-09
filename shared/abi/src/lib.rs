@@ -373,6 +373,7 @@ pub mod netproto;
 pub mod superproto;
 #[cfg(test)]
 mod tests;
+pub mod usbproto;
 
 /// Handle values no handle table hands out (real values stay below
 /// 2^31). A program that lacks a capability uses the matching value to

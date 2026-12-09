@@ -298,6 +298,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         Kind::M8Stress | Kind::M8Crash => root().join("tools").join("m8").join("manifest.toml"),
         Kind::M9 => root().join("tools").join("m9").join("manifest.toml"),
         Kind::M10 => root().join("tools").join("m10").join("manifest.toml"),
+        Kind::M11 => root().join("tools").join("m11").join("manifest.toml"),
         _ => root().join("system").join("manifest.toml"),
     };
     let mut manifest = read(&manifest)?;
@@ -383,6 +384,16 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             "bin/audio".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("audio", target_dir)?)?,
+        ),
+        (
+            "bin/usb-xhci".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("usb-xhci", target_dir)?)?,
+        ),
+        (
+            "bin/usb-hid".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("usb-hid", target_dir)?)?,
         ),
         (
             "bin/input-ps2".into(),
@@ -614,6 +625,9 @@ pub enum Kind {
     /// `build/vros-m10.img`: audio with `m10check` playing a tone
     /// (`tools/m10/manifest.toml`, the M10 exit criterion).
     M10,
+    /// `build/vros-m11.img`: the system with the real shell on a USB
+    /// machine (`tools/m11/manifest.toml`, the M11 exit criterion).
+    M11,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -659,7 +673,8 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M8Stress
         | Kind::M8Crash
         | Kind::M9
-        | Kind::M10 => Some(system_archive(&target_dir, kind)?),
+        | Kind::M10
+        | Kind::M11 => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -720,6 +735,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M8Crash => "vros-m8-crash.img".into(),
         Kind::M9 => "vros-m9.img".into(),
         Kind::M10 => "vros-m10.img".into(),
+        Kind::M11 => "vros-m11.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

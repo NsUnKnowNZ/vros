@@ -1,0 +1,21 @@
+[package]
+name = "usb-hid"
+description = "USB HID class driver (keyboards, mice, tablets) serving the VROS input protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "usb-hid"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-usb = { path = "../usb" }
+vros-hid = { path = "../../shared/hid" }
+vros-input = { path = "../input" }
+
+[lints]
+workspace = true

@@ -18,7 +18,7 @@ pub use vros_abi::{
 };
 pub use vros_abi::{
     appproto, audioproto, blkproto, block, controlproto, devproto, dispproto, fsproto, inputproto,
-    netproto, nr, pci, superproto,
+    netproto, nr, pci, superproto, usbproto,
 };
 
 pub mod alloc;

@@ -1,0 +1,13 @@
+[package]
+name = "vros-usb"
+description = "Client side of the VROS USB session protocol, for USB class drivers (docs/plans/M11.md)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-rt = { path = "../rt" }
+
+[lints]
+workspace = true

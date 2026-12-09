@@ -10,6 +10,16 @@
 //! - `accept`: a channel bringing client connections. `devmgr` keeps both
 //!   ends, so connections wait there while a driver restarts.
 //!
+//! A host controller driver (`bus = "usb"`) also gets `bus`, a channel on
+//! which it announces the interfaces of the devices it found
+//! (`vros_abi::usbproto`). Each interface a `[[driver]]` entry's `usb`
+//! match fits gets an instance of that driver, named after the controller
+//! and the port path (`usb-hid@00:04.0-1.1:0`), with `usb` (a session with
+//! the controller, made fresh for every start) and `accept`. When the
+//! controller closes the interface's opener (the device left), or the
+//! controller ends, the instance is gone: its driver is ended and not
+//! restarted. Clients may `watch` for such changes (`devproto`).
+//!
 //! The i8042 driver (`legacy = "i8042"`) gets `status` and `data` (its
 //! two ports), `irq` (IRQ 1) and `accept` instead; `devmgr` makes them
 //! once and keeps them across restarts.
@@ -36,6 +46,7 @@ use vros_archive::{Archive, Node};
 use vros_manifest::{Driver, Manifest};
 use vros_rt::process::{self, Spawn, Stdio};
 use vros_rt::sys::{self, Handle};
+use vros_rt::usbproto::{self, Attach};
 use vros_rt::{AccountLimits, Error, WaitResult, block, devproto, pci, perm, println, signal};
 
 #[global_allocator]
@@ -51,6 +62,8 @@ const STABLE_MS: u64 = 30_000;
 const KEY_ACCEPT: u64 = 0;
 const KEY_DRIVER: u64 = 1 << 32;
 const KEY_CLIENT: u64 = 2 << 32;
+const KEY_BUS: u64 = 3 << 32;
+const KEY_OPENER: u64 = 4 << 32;
 
 struct Given {
     archive: Archive<'static>,
@@ -64,6 +77,8 @@ struct Given {
     /// grants one (`reserve`).
     sched_control: Option<Handle>,
     test_controls: bool,
+    /// The manifest's USB class drivers.
+    manifest_usb: Vec<Driver>,
 }
 
 struct Instance {
@@ -94,6 +109,24 @@ struct Drv {
     restart_at: Option<u64>,
     /// Set once a reset was found impossible, so it is said only once.
     no_reset: bool,
+    /// A host controller driver: our end of its `bus` channel (new for
+    /// every start).
+    bus: Option<Handle>,
+    /// A USB interface's driver.
+    usb: Option<UsbDev>,
+}
+
+/// The USB interface a driver instance is for.
+struct UsbDev {
+    /// The controller's driver (index in the driver list).
+    host: usize,
+    /// The controller's PCI function, for the instance name.
+    host_name: String,
+    /// Its opener: sessions are sent on it.
+    opener: Handle,
+    attach: Attach,
+    /// The device left (or its controller ended): never started again.
+    gone: bool,
 }
 
 struct Client {
@@ -102,7 +135,7 @@ struct Client {
 }
 
 fn main() -> i32 {
-    let given = match given() {
+    let mut given = match given() {
         Ok(g) => g,
         Err(why) => {
             println!("devmgr: {why}");
@@ -119,6 +152,12 @@ fn main() -> i32 {
         println!("devmgr: no usable etc/manifest.toml in the boot archive");
         return 1;
     };
+    given.manifest_usb = manifest
+        .driver
+        .iter()
+        .filter(|d| d.usb.is_some())
+        .cloned()
+        .collect();
     let Ok(waitset) = sys::waitset_create() else {
         println!("devmgr: no waitset");
         return 1;
@@ -187,6 +226,7 @@ fn given() -> Result<Given, &'static str> {
         stdout,
         sched_control: vros_rt::env::capability("sched-control"),
         test_controls: vros_rt::env::args().any(|a| a == b"--test-controls"),
+        manifest_usb: Vec::new(),
     })
 }
 
@@ -288,6 +328,8 @@ fn new_drv(given: &Given, spec: &Driver, device: Handle) -> Result<Drv, Error> {
         restart_at: None,
         no_reset: false,
         reservation: None,
+        bus: None,
+        usb: None,
     })
 }
 
@@ -299,7 +341,14 @@ fn start(given: &Given, drivers: &mut [Drv], i: usize, waitset: Handle) {
                 "devmgr: started {} (pid {}) for {}{}",
                 d.spec.name,
                 inst.pid,
-                bdf(d.address),
+                match &d.usb {
+                    Some(u) => format!(
+                        "USB {}-{}",
+                        u.host_name,
+                        String::from_utf8_lossy(u.attach.path())
+                    ),
+                    None => bdf(d.address),
+                },
                 if d.restarts > 0 {
                     format!(", restart {}", d.restarts)
                 } else {
@@ -312,6 +361,9 @@ fn start(given: &Given, drivers: &mut [Drv], i: usize, waitset: Handle) {
                 signal::TERMINATED,
                 KEY_DRIVER | i as u64,
             );
+            if let Some(bus) = d.bus {
+                let _ = sys::waitset_add(waitset, bus, signal::READABLE, KEY_BUS | i as u64);
+            }
             d.instance = Some(inst);
         }
         Err(why) => {
@@ -333,7 +385,8 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
     };
     // A fresh domain for every instance: nothing the last one mapped stays
     // reachable by the device.
-    if d.domain.is_none() && d.legacy.is_none() {
+    let mut bus_theirs: Option<Handle> = None;
+    if d.domain.is_none() && d.legacy.is_none() && d.usb.is_none() {
         let domain =
             sys::iommu_domain_create(given.root).map_err(|e| format!("no domain: {e:?}"))?;
         if let Err(e) = sys::iommu_attach(domain, d.device) {
@@ -357,15 +410,43 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
     }
     let mut names: Vec<&[u8]> = Vec::new();
     let mut extra: Vec<Handle> = Vec::new();
-    match d.legacy {
-        Some(legacy) => {
+    // Closed when this function returns: what the new process got are
+    // copies.
+    let mut session = None;
+    match (d.legacy, &d.usb) {
+        (Some(legacy), _) => {
             names.extend([&b"VROS_CAP_status"[..], b"VROS_CAP_data", b"VROS_CAP_irq"]);
             extra.extend(legacy);
         }
-        None => {
+        (None, Some(u)) => {
+            // A new session with the controller, sent through the opener.
+            let (ours, theirs) =
+                sys::channel_create().map_err(|e| format!("no session channel: {e:?}"))?;
+            if let Err(e) = sys::channel_send(u.opener, usbproto::SESSION, &[theirs]) {
+                let _ = sys::handle_close(ours);
+                let _ = sys::handle_close(theirs);
+                return Err(format!("the controller takes no session: {e:?}"));
+            }
+            names.push(b"VROS_CAP_usb");
+            extra.push(ours);
+            session = Some(ours);
+        }
+        (None, None) => {
             names.extend([&b"VROS_CAP_device"[..], b"VROS_CAP_domain"]);
             extra.extend([d.device, d.domain.unwrap_or_default()]);
         }
+    }
+    if d.spec.bus.is_some() {
+        // A fresh bus channel: announcements of the last instance are
+        // stale.
+        if let Some(old) = d.bus.take() {
+            let _ = sys::handle_close(old);
+        }
+        let (ours, theirs) = sys::channel_create().map_err(|e| format!("no bus channel: {e:?}"))?;
+        names.push(b"VROS_CAP_bus");
+        extra.push(theirs);
+        d.bus = Some(ours);
+        bus_theirs = Some(theirs);
     }
     names.push(b"VROS_CAP_accept");
     extra.push(d.accept.1);
@@ -400,12 +481,17 @@ fn spawn(given: &Given, d: &mut Drv) -> Result<Instance, String> {
         .map(|(n, v)| (*n, v.as_bytes()))
         .collect();
     env.push((b"VROS_RESTARTS", restarts.as_bytes()));
+    let instance = instance_name(d);
+    env.push((b"VROS_INSTANCE", instance.as_bytes()));
     let mut args: Vec<&[u8]> = alloc::vec![d.spec.image.as_bytes()];
     args.extend(d.spec.args.iter().map(|a| a.as_bytes()));
     s.env = &env;
     s.args = &args;
     let process = process::spawn(&s);
     let _ = sys::handle_close(image);
+    for h in session.into_iter().chain(bus_theirs) {
+        let _ = sys::handle_close(h);
+    }
     let process = process.map_err(|e| format!("process_spawn: {e:?}"))?;
     Ok(Instance {
         process,
@@ -456,6 +542,14 @@ fn ended(d: &mut Drv, inst: Instance) {
         Err(_) => "reset failed",
     };
     let ran_ms = (vros_rt::clock_ns() - inst.started_ns) / 1_000_000;
+    if d.usb.as_ref().is_some_and(|u| u.gone) {
+        println!(
+            "devmgr: {} (pid {}) {why} after {ran_ms} ms; its device left",
+            instance_name(d),
+            inst.pid
+        );
+        return;
+    }
     if d.stopped {
         println!(
             "devmgr: {} (pid {}) {why} after {ran_ms} ms; {reset}; stopped as asked",
@@ -474,9 +568,10 @@ fn ended(d: &mut Drv, inst: Instance) {
     );
 }
 
-fn run(given: &Given, drivers: &mut [Drv], waitset: Handle) -> i32 {
+fn run(given: &Given, drivers: &mut Vec<Drv>, waitset: Handle) -> i32 {
     let mut clients: Vec<Option<Client>> = Vec::new();
     let mut results = [WaitResult::default(); 16];
+    let mut watchers: Vec<Handle> = Vec::new();
     loop {
         let next = drivers
             .iter()
@@ -509,8 +604,40 @@ fn run(given: &Given, drivers: &mut [Drv], waitset: Handle) -> i32 {
                     if let Some(inst) = d.instance.take() {
                         ended(d, inst);
                     }
+                    // A controller that ended takes its devices along.
+                    if let Some(bus) = drivers[index].bus.take() {
+                        let _ = sys::waitset_remove(waitset, KEY_BUS | index as u64);
+                        let _ = sys::handle_close(bus);
+                        let children: Vec<usize> = (0..drivers.len())
+                            .filter(|&c| {
+                                drivers[c]
+                                    .usb
+                                    .as_ref()
+                                    .is_some_and(|u| u.host == index && !u.gone)
+                            })
+                            .collect();
+                        for c in children {
+                            gone(drivers, c, waitset);
+                        }
+                        notify(&mut watchers);
+                    }
                 }
-                _ => serve(given, drivers, &mut clients, index, waitset),
+                KEY_BUS => {
+                    if bus(given, drivers, index, waitset) {
+                        notify(&mut watchers);
+                    }
+                }
+                KEY_OPENER => {
+                    if drivers
+                        .get(index)
+                        .and_then(|d| d.usb.as_ref())
+                        .is_some_and(|u| !u.gone)
+                    {
+                        gone(drivers, index, waitset);
+                        notify(&mut watchers);
+                    }
+                }
+                _ => serve(given, drivers, &mut clients, &mut watchers, index, waitset),
             }
         }
         let now = vros_rt::clock_ns();
@@ -553,6 +680,7 @@ fn serve(
     given: &Given,
     drivers: &mut [Drv],
     clients: &mut [Option<Client>],
+    watchers: &mut Vec<Handle>,
     index: usize,
     waitset: Handle,
 ) {
@@ -576,6 +704,14 @@ fn serve(
         let (status, handle) = if let Some(class) = request.strip_prefix(devproto::OPEN) {
             match open(drivers, class, &client.name) {
                 Ok(h) => (Ok(()), Some(h)),
+                Err(e) => (Err(e), None),
+            }
+        } else if request == devproto::WATCH {
+            match sys::channel_create() {
+                Ok((ours, theirs)) => {
+                    watchers.push(ours);
+                    (Ok(()), Some(theirs))
+                }
                 Err(e) => (Err(e), None),
             }
         } else if let Some(class) = request.strip_prefix(devproto::LIST) {
@@ -610,6 +746,14 @@ fn serve(
 /// The driver's instance name: its name, and `@` and the PCI function for
 /// a PCI driver.
 fn instance_name(d: &Drv) -> String {
+    if let Some(u) = &d.usb {
+        return format!(
+            "{}@{}-{}",
+            d.spec.name,
+            u.host_name,
+            String::from_utf8_lossy(u.attach.path())
+        );
+    }
     match d.address {
         Some(_) => format!("{}@{}", d.spec.name, bdf(d.address)),
         None => d.spec.name.clone(),
@@ -618,9 +762,10 @@ fn instance_name(d: &Drv) -> String {
 
 /// Whether `selector` (a class, driver name or instance name) names `d`.
 fn selects(d: &Drv, selector: &[u8]) -> bool {
-    d.spec.provides.as_bytes() == selector
-        || d.spec.name.as_bytes() == selector
-        || instance_name(d).as_bytes() == selector
+    !d.usb.as_ref().is_some_and(|u| u.gone)
+        && (d.spec.provides.as_bytes() == selector
+            || d.spec.name.as_bytes() == selector
+            || instance_name(d).as_bytes() == selector)
 }
 
 /// A channel to the first driver `class` selects (a class, driver name or
@@ -637,6 +782,99 @@ fn open(drivers: &[Drv], class: &[u8], client: &str) -> Result<Handle, Error> {
         return Err(e);
     }
     Ok(ours)
+}
+
+/// Announcements on host controller `host`'s bus: a driver instance for
+/// each interface a manifest entry matches. Whether any was added.
+fn bus(given: &Given, drivers: &mut Vec<Drv>, host: usize, waitset: Handle) -> bool {
+    let Some(channel) = drivers.get(host).and_then(|d| d.bus) else {
+        return false;
+    };
+    let host_name = bdf(drivers[host].address);
+    let mut added = false;
+    let mut b = [0u8; Attach::SIZE];
+    let mut h = [0; 1];
+    while let Ok(got) = sys::channel_recv(channel, &mut b, &mut h, 1) {
+        if got.handles != 1 {
+            continue;
+        }
+        let opener = h[0];
+        let Some(a) = Attach::decode(&b[..got.bytes]) else {
+            let _ = sys::handle_close(opener);
+            continue;
+        };
+        let path = String::from_utf8_lossy(a.path()).into_owned();
+        let what = format!(
+            "{host_name}-{path} ({:04x}:{:04x}, class {:02x}/{:02x}/{:02x}, {})",
+            a.vendor,
+            a.product,
+            a.class,
+            a.subclass,
+            a.protocol,
+            usbproto::speed::name(a.speed)
+        );
+        let Some(spec) = given.manifest_usb.iter().find(|d| {
+            d.enabled
+                && d.usb
+                    .is_some_and(|m| m.matches(a.class, a.subclass, a.protocol))
+        }) else {
+            println!("devmgr: USB {what}: no driver");
+            let _ = sys::handle_close(opener);
+            continue;
+        };
+        let mut d = match new_drv(given, spec, 0) {
+            Ok(d) => d,
+            Err(e) => {
+                println!("devmgr: USB {what}: cannot prepare {}: {e:?}", spec.name);
+                let _ = sys::handle_close(opener);
+                continue;
+            }
+        };
+        d.usb = Some(UsbDev {
+            host,
+            host_name: host_name.clone(),
+            opener,
+            attach: a,
+            gone: false,
+        });
+        println!("devmgr: USB {what}: {}", instance_name(&d));
+        let i = drivers.len();
+        let _ = sys::waitset_add(waitset, opener, signal::PEER_CLOSED, KEY_OPENER | i as u64);
+        drivers.push(d);
+        start(given, drivers, i, waitset);
+        added = true;
+    }
+    added
+}
+
+/// USB driver instance `i`'s device left: end it for good.
+fn gone(drivers: &mut [Drv], i: usize, waitset: Handle) {
+    let d = &mut drivers[i];
+    let Some(u) = d.usb.as_mut() else {
+        return;
+    };
+    if core::mem::replace(&mut u.gone, true) {
+        return;
+    }
+    let _ = sys::waitset_remove(waitset, KEY_OPENER | i as u64);
+    let _ = sys::handle_close(u.opener);
+    d.restart_at = None;
+    println!("devmgr: {} gone (its device left)", instance_name(d));
+    if let Some(inst) = &d.instance {
+        let _ = process::kill(inst.process);
+    }
+}
+
+/// Tells every watcher that the set of drivers changed, dropping those
+/// that went away.
+fn notify(watchers: &mut Vec<Handle>) {
+    watchers.retain(|&w| match sys::channel_send(w, b"changed", &[]) {
+        Ok(()) | Err(Error::ShouldWait) => true,
+        Err(_) => {
+            let _ = sys::handle_close(w);
+            false
+        }
+    });
 }
 
 /// Ends a driver; `stop`: for good.

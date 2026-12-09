@@ -17,6 +17,7 @@
 
 mod default;
 mod m10;
+mod m11;
 mod m7;
 mod m8;
 mod m9;
@@ -1722,6 +1723,12 @@ pub fn run_default() -> Result<()> {
     }
 }
 
+/// `cargo xtask test --m11` (docs/plans/M11.md step 7). `bless`
+/// replaces golden images.
+pub fn run_m11(bless: bool) -> Result<()> {
+    m11::run(bless)
+}
+
 /// `cargo xtask test --m10` (docs/plans/M10.md step 6).
 pub fn run_m10() -> Result<()> {
     m10::run()
@@ -1910,7 +1917,7 @@ fn golden(
 /// Golden screenshots (live statistics blanked) after typing `term`, once
 /// the terminal is up, and after the move. Key-to-glyph latency (median)
 /// at most 1 frame + 2 ms on hardware acceleration; reported under TCG.
-fn m6_exit_check(image: &build::Image, smp: u32, bless: bool) -> Result<bool> {
+pub(super) fn m6_exit_check(image: &build::Image, smp: u32, bless: bool) -> Result<bool> {
     let shots_dir = root().join("build");
     let shot_path = |name: &str| shots_dir.join(format!("m6-{name}.ppm"));
     for name in ["command", "term", "moved"] {

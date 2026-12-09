@@ -1,0 +1,13 @@
+[package]
+name = "vros-hid"
+description = "USB HID report descriptors and reports (docs/plans/M11.md): keyboards, mice and tablets to vros-input events."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-input = { path = "../../user/input" }
+
+[lints]
+workspace = true

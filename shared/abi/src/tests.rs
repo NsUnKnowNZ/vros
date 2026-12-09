@@ -313,3 +313,73 @@ fn network_errors_have_codes() {
         assert_eq!(crate::Error::decode(e.to_raw()), Err(e));
     }
 }
+
+#[test]
+fn usb_messages_round_trip() {
+    use crate::usbproto::*;
+    let h = Head {
+        op: op::TRANSFER,
+        endpoint: 0x81,
+        buffer: 2,
+        tag: 77,
+        offset: 4096,
+        len: 512,
+    };
+    let mut b = [0u8; Head::SIZE];
+    h.encode(&mut b);
+    assert_eq!(Head::decode(&b), Some(h));
+    assert_eq!(h.answer(status::STALL, 13).status(), status::STALL);
+    let mut a = Attach {
+        vendor: 0x46f4,
+        product: 1,
+        class: 8,
+        subclass: 6,
+        protocol: 0x50,
+        interface: 0,
+        speed: speed::HIGH,
+        ..Attach::default()
+    };
+    a.set_path(b"1.3:0");
+    let mut ab = [0u8; Attach::SIZE];
+    a.encode(&mut ab);
+    assert_eq!(Attach::decode(&ab), Some(a));
+    assert_eq!(
+        Attach::decode(&ab).map(|x| x.path().to_vec()),
+        Some(b"1.3:0".to_vec())
+    );
+    let info = Info {
+        attach: a,
+        config_len: 32,
+    };
+    let mut ib = [0u8; Info::SIZE];
+    info.encode(&mut ib);
+    assert_eq!(Info::decode(&ib), Some(info));
+}
+
+#[test]
+fn usb_endpoints_are_found_per_interface() {
+    use crate::usbproto::*;
+    // Configuration with interface 0 (bulk IN 0x81, bulk OUT 0x02) and
+    // interface 1 (interrupt IN 0x83).
+    let config = [
+        9, 2, 46, 0, 2, 1, 0, 0x80, 50, // configuration
+        9, 4, 0, 0, 2, 8, 6, 0x50, 0, // interface 0
+        7, 5, 0x81, 2, 0, 2, 0, // bulk IN 512
+        7, 5, 0x02, 2, 0, 2, 0, // bulk OUT 512
+        9, 4, 1, 0, 1, 3, 1, 1, 0, // interface 1
+        7, 5, 0x83, 3, 8, 0, 10, // interrupt IN 8, 10 ms
+    ];
+    let e0: Vec<Endpoint> = endpoints(&config, 0).collect();
+    assert_eq!(e0.len(), 2);
+    assert_eq!(
+        (e0[0].address, e0[0].kind, e0[0].max_packet),
+        (0x81, kind::BULK, 512)
+    );
+    assert_eq!((e0[1].address, e0[1].kind), (0x02, kind::BULK));
+    let e1: Vec<Endpoint> = endpoints(&config, 1).collect();
+    assert_eq!(e1.len(), 1);
+    assert_eq!(
+        (e1[0].address, e1[0].kind, e1[0].interval),
+        (0x83, kind::INTERRUPT, 10)
+    );
+}

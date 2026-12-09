@@ -258,6 +258,21 @@ pub fn list_devices(channel: Handle, class: &str, out: &mut [u8]) -> Result<usiz
 }
 
 /// Asks `devmgr` (through `channel`, a `connect:devmgr` capability) for a
+/// channel on which it says when drivers come or go (`devproto::WATCH`).
+pub fn watch_devices(channel: Handle) -> Result<Handle, Error> {
+    let mut buf = [0u8; 64];
+    let request = crate::devproto::WATCH;
+    buf[..request.len()].copy_from_slice(request);
+    let mut handles = [0; 1];
+    let got = sys::channel_call(channel, &mut buf, request.len(), &mut handles, 0, 0)?;
+    crate::fsproto::reply_status(&buf[..got.bytes])?;
+    match got.handles {
+        1 => Ok(handles[0]),
+        _ => Err(Error::InvalidArgument),
+    }
+}
+
+/// Asks `devmgr` (through `channel`, a `connect:devmgr` capability) for a
 /// channel to a driver offering `class` (`vros_abi::devproto`).
 pub fn open_device(channel: Handle, class: &str) -> Result<Handle, Error> {
     let mut buf = [0u8; 64];

@@ -30,3 +30,5 @@
 "user/vros" = 0         # the vros CLI (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/audio-hda" = 0  # driver (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/audio" = 0     # system service (unsafe only via vros_rt::entry! and #[global_allocator])
+"user/usb-xhci" = 0  # driver (unsafe only via vros_rt::entry! and #[global_allocator])
+"user/usb-hid" = 0   # driver (unsafe only via vros_rt::entry! and #[global_allocator])

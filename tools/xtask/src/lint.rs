@@ -165,6 +165,7 @@ fn clippy() -> Result<()> {
                 "net",
                 "audio-hda",
                 "audio",
+                "usb-xhci",
                 "input-virtio",
                 "input-ps2",
                 "input",
@@ -247,7 +248,7 @@ fn clippy() -> Result<()> {
 }
 
 /// Crates that go into VROS images (bootloader, kernel, programs).
-const IMAGE_CRATES: [&str; 34] = [
+const IMAGE_CRATES: [&str; 35] = [
     "vros-boot",
     "vros-kernel",
     "vros-keel",
@@ -265,6 +266,7 @@ const IMAGE_CRATES: [&str; 34] = [
     "net",
     "audio-hda",
     "audio",
+    "usb-xhci",
     "input-virtio",
     "input-ps2",
     "input",

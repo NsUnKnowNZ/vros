@@ -1,0 +1,78 @@
+# Manifest of the M11 test image (`cargo xtask test --m11`, docs/plans/M11.md
+# step 7): the system with the real shell on a USB machine. Input comes
+# only from USB (no virtio input or i8042 driver); the root volume takes the
+# copy of a file from a USB stick the harness plugs in.
+
+[[service]]
+name = "fs"
+image = "bin/fs"
+reason = "file service for the boot archive, the root volume and USB media"
+args = ["{boot-archive}", "{accept}", "--volume"]
+capabilities = ["boot-archive", "accept", "connect:devmgr"]
+restart = "always"
+threads = 4
+memory_mib = 192
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept", "sched-control"]
+restart = "always"
+memory_mib = 256
+processes = 32
+
+[[service]]
+name = "input"
+image = "bin/input"
+reason = "keyboard and pointer events, the keymap and intents"
+capabilities = ["connect:devmgr", "accept", "intent-mint", "boot-archive"]
+depends = ["devmgr"]
+restart = "always"
+
+[[service]]
+name = "shell"
+image = "bin/shell"
+reason = "tasks, windows, the rail, the Command surface and the switcher"
+capabilities = ["boot-archive", "connect:devmgr", "connect:input", "spawn", "inspect", "namespace:fs"]
+depends = ["devmgr", "input"]
+restart = "never"
+memory_mib = 256
+processes = 32
+
+[[driver]]
+name = "blk-virtio"
+image = "bin/blk-virtio"
+pci = { vendor = 0x1af4, device = 0x1042 }
+provides = "block"
+memory_mib = 32
+
+[[driver]]
+name = "usb-xhci"
+image = "bin/usb-xhci"
+pci = { vendor = 0x1b36, device = 0x000d }
+bus = "usb"
+provides = "usb"
+memory_mib = 32
+
+[[driver]]
+name = "usb-hid"
+image = "bin/usb-hid"
+usb = { class = 3 }
+provides = "input"
+memory_mib = 16
+
+[[driver]]
+name = "usb-storage"
+image = "bin/usb-storage"
+usb = { class = 8, subclass = 6, protocol = 0x50 }
+provides = "block"
+memory_mib = 32
+
+[[driver]]
+name = "display"
+image = "bin/display"
+pci = { vendor = 0x1af4, device = 0x1050 }
+provides = "display"
+memory_mib = 96
+reserve = { budget_us = 4000, period_us = 16667 }

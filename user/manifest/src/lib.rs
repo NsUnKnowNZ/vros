@@ -150,6 +150,27 @@ pub struct PciMatch {
     pub device: u16,
 }
 
+/// Which USB interfaces a driver is for (docs/plans/M11.md): the
+/// interface class, and if given its subclass and protocol.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UsbMatch {
+    pub class: u8,
+    #[serde(default)]
+    pub subclass: Option<u8>,
+    #[serde(default)]
+    pub protocol: Option<u8>,
+}
+
+impl UsbMatch {
+    /// Whether an interface of `class`, `subclass`, `protocol` matches.
+    pub fn matches(&self, class: u8, subclass: u8, protocol: u8) -> bool {
+        self.class == class
+            && self.subclass.is_none_or(|s| s == subclass)
+            && self.protocol.is_none_or(|p| p == protocol)
+    }
+}
+
 /// A CPU reservation (ARCHITECTURE.md §5.2, the Reserved class) granted to
 /// a driver or service: `budget_us` of CPU time every `period_us`.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -173,6 +194,13 @@ pub struct Driver {
     /// Or a legacy device: only `i8042` so far.
     #[serde(default)]
     pub legacy: Option<String>,
+    /// Or USB interfaces a host controller driver announces.
+    #[serde(default)]
+    pub usb: Option<UsbMatch>,
+    /// The bus whose devices it announces (`usb`): it gets a `bus`
+    /// channel to `devmgr` (`vros_abi::usbproto`).
+    #[serde(default)]
+    pub bus: Option<String>,
     /// The service class it offers clients (`block`, `input`, `display`).
     pub provides: String,
     /// Arguments after the program name.
@@ -207,7 +235,8 @@ pub enum ManifestError {
     Cycle(String),
     /// An unknown capability.
     UnknownCapability(String),
-    /// A driver names neither a PCI match nor a legacy device.
+    /// A driver names neither a PCI match, a legacy device nor a USB
+    /// match (or more than one), or an unknown bus.
     NoDevice(String),
     /// A driver's reservation has no budget, or more budget than period.
     BadReserve(String),
@@ -290,7 +319,13 @@ impl Manifest {
             }
         }
         for d in &m.driver {
-            if d.pci.is_none() && d.legacy.as_deref() != Some("i8042") {
+            let kinds = usize::from(d.pci.is_some())
+                + usize::from(d.legacy.is_some())
+                + usize::from(d.usb.is_some());
+            if kinds != 1
+                || d.legacy.as_deref().is_some_and(|l| l != "i8042")
+                || d.bus.as_deref().is_some_and(|b| b != "usb")
+            {
                 return Err(ManifestError::NoDevice(d.name.clone()));
             }
             if let Some(r) = d.reserve

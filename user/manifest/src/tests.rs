@@ -243,3 +243,39 @@ fn too_many_capabilities_are_refused() {
         Err(ManifestError::TooManyCapabilities("a".into()))
     );
 }
+
+#[test]
+fn usb_drivers_match_interfaces() {
+    let text = format!(
+        "{SAMPLE}\n[[driver]]\nname = \"usb-xhci\"\nimage = \"bin/usb-xhci\"\npci = {{ vendor = 0x1b36, device = 0x000d }}\nbus = \"usb\"\nprovides = \"usb\"\n\n[[driver]]\nname = \"usb-storage\"\nimage = \"bin/usb-storage\"\nusb = {{ class = 8, subclass = 6, protocol = 0x50 }}\nprovides = \"block\"\n\n[[driver]]\nname = \"usb-hid\"\nimage = \"bin/usb-hid\"\nusb = {{ class = 3 }}\nprovides = \"input\"\n"
+    );
+    let m = Manifest::parse(&text).unwrap();
+    let xhci = m.driver.iter().find(|d| d.name == "usb-xhci").unwrap();
+    assert_eq!(xhci.bus.as_deref(), Some("usb"));
+    let storage = m.driver.iter().find(|d| d.name == "usb-storage").unwrap();
+    let usb = storage.usb.unwrap();
+    assert!(usb.matches(8, 6, 0x50));
+    assert!(!usb.matches(8, 6, 0x62));
+    let hid = m
+        .driver
+        .iter()
+        .find(|d| d.name == "usb-hid")
+        .unwrap()
+        .usb
+        .unwrap();
+    assert!(hid.matches(3, 1, 1) && hid.matches(3, 0, 0) && !hid.matches(8, 6, 0x50));
+    // One kind of device per driver; only the USB bus.
+    let both = text.replace(
+        "usb = { class = 3 }",
+        "usb = { class = 3 }\nlegacy = \"i8042\"",
+    );
+    assert_eq!(
+        Manifest::parse(&both),
+        Err(ManifestError::NoDevice("usb-hid".into()))
+    );
+    let bus = text.replace("bus = \"usb\"", "bus = \"firewire\"");
+    assert_eq!(
+        Manifest::parse(&bus),
+        Err(ManifestError::NoDevice("usb-xhci".into()))
+    );
+}

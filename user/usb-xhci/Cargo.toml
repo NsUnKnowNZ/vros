@@ -1,0 +1,18 @@
+[package]
+name = "usb-xhci"
+description = "xHCI USB host controller driver: enumeration, hubs, hot-plug; announces interfaces to devmgr and serves class drivers the VROS USB session protocol."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "usb-xhci"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+
+[lints]
+workspace = true
