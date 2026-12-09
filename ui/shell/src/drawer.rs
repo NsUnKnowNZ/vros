@@ -64,7 +64,7 @@ pub fn draw(
         baseline(pad),
         Paint::from(&t.text.secondary),
     );
-    let top = pad + line + s.px(t.space[2]);
+    let top = text_top(t, scale);
     c.fill(
         Rect::new(1, top - s.px(t.space[1]), w - 2, 1),
         Paint::from(&t.line.hairline),
@@ -95,6 +95,12 @@ pub fn draw(
         );
     }
     c.set_clip(all);
+}
+
+/// Where the log's lines start, from the drawer's top (pixels).
+pub fn text_top(t: &Tokens, scale: f32) -> i32 {
+    let s = Scale(scale);
+    s.px(t.space[4]) + s.px(t.scale.small.line_height) + s.px(t.space[2])
 }
 
 /// The drawer's title for a log.

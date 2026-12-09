@@ -44,6 +44,7 @@ members = [
     "user/inspect",
     "user/vros",
     "user/monitor",
+    "user/hog",
     "ui/platform-vros",
     "ui/platform-host",
     "tools/shell-host",

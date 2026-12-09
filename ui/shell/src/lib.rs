@@ -1005,8 +1005,10 @@ impl<'a> Shell<'a> {
 
     /// The parts of the screen that change by themselves (the shown
     /// windows' live statistics), output pixels.
+    /// The log drawer's lines are live too, while it is open.
     pub fn live_regions(&self) -> Vec<Rect> {
-        self.frames
+        let mut out: Vec<Rect> = self
+            .frames
             .values()
             .filter(|f| f.shown)
             .map(|f| {
@@ -1017,7 +1019,20 @@ impl<'a> Shell<'a> {
                     self.grid.strip,
                 )
             })
-            .collect()
+            .collect();
+        if self.drawer.is_some() {
+            let r = self.drawer_rect();
+            let top = drawer::text_top(&self.tokens, self.output.scale);
+            out.push(Rect::new(r.x, r.y + top, r.w, r.h - top));
+        }
+        out
+    }
+
+    /// The open drawer's log: how many lines it has and the last one.
+    pub fn drawer_summary(&self) -> Option<(usize, &str)> {
+        self.drawer.as_ref()?;
+        let lines = self.drawer_text.lines();
+        Some((lines.clone().count(), lines.last().unwrap_or("")))
     }
 
     /// Whether the Lens is showing (the host then measures facts each

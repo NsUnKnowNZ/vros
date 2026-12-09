@@ -294,6 +294,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         Kind::M5Shell(_) => root().join("tools").join("m5").join("shell.toml"),
         Kind::M6 => root().join("tools").join("m6").join("manifest.toml"),
         Kind::M6Shell => root().join("tools").join("m6").join("shell.toml"),
+        Kind::M7 => root().join("tools").join("m7").join("manifest.toml"),
         _ => root().join("system").join("manifest.toml"),
     };
     let mut manifest = read(&manifest)?;
@@ -337,7 +338,17 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         (
             "etc/apps.toml".into(),
             0,
-            read(&root().join("system").join("apps.toml"))?,
+            // The M7 image adds the CPU hog to the apps.
+            read(&if kind == Kind::M7 {
+                root().join("tools").join("m7").join("apps.toml")
+            } else {
+                root().join("system").join("apps.toml")
+            })?,
+        ),
+        (
+            "bin/hog".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("hog", target_dir)?)?,
         ),
         (
             "bin/display".into(),
@@ -425,6 +436,9 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     if kind != Kind::M6 {
         owned.retain(|(path, _, _)| path != "bin/m6check");
     }
+    if kind != Kind::M7 {
+        owned.retain(|(path, _, _)| path != "bin/hog");
+    }
     owned.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<(&str, u16, &[u8])> = owned
         .iter()
@@ -469,6 +483,10 @@ pub enum Kind {
     /// `build/vros-m6-shell.img`: the system with the real shell, driven
     /// by the harness (`tools/m6/shell.toml`, the M6 exit criterion).
     M6Shell,
+    /// `build/vros-m7.img`: the system with the real shell and the CPU
+    /// hog app, driven by the harness (`tools/m7/manifest.toml`, the M7
+    /// exit criterion).
+    M7,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -504,9 +522,13 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let archive = match kind {
         Kind::Std | Kind::Exit => Some(std_archive(&target_dir, kind)?),
-        Kind::Normal | Kind::M4 | Kind::M5 | Kind::M5Shell(_) | Kind::M6 | Kind::M6Shell => {
-            Some(system_archive(&target_dir, kind)?)
-        }
+        Kind::Normal
+        | Kind::M4
+        | Kind::M5
+        | Kind::M5Shell(_)
+        | Kind::M6
+        | Kind::M6Shell
+        | Kind::M7 => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -562,6 +584,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M5 => "vros-m5.img".into(),
         Kind::M6 => "vros-m6.img".into(),
         Kind::M6Shell => "vros-m6-shell.img".into(),
+        Kind::M7 => "vros-m7.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

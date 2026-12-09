@@ -1,0 +1,33 @@
+# The apps of the M7 exit image: system/apps.toml plus the CPU hog
+# (docs/plans/M7.md step 10). The build puts this file in that image's boot
+# archive as etc/apps.toml.
+#
+# name          what is typed and shown
+# description   one line, shown next to the name
+# image         the program in the boot archive
+# capabilities  what the shell gives it, from the ones it knows:
+#               display       its own connection to the display service
+#               app           the channel to the shell (keys, size, close)
+#               boot-archive  the boot archive, read-only (fonts)
+#               inspect       a read-only view of every account (ps, why)
+#               control       a connection to the shell's command executor
+#                             (the vros CLI)
+#               spawn         an account below its own to start programs in
+
+[[app]]
+name = "term"
+description = "Terminal: ps, why and other commands"
+image = "bin/term"
+capabilities = ["display", "app", "boot-archive", "inspect", "control", "spawn"]
+
+[[app]]
+name = "monitor"
+description = "Every process by task: CPU, memory, wake-ups, why it runs"
+image = "bin/monitor"
+capabilities = ["display", "app", "boot-archive", "inspect", "control"]
+
+[[app]]
+name = "hog"
+description = "Spins on one CPU and prints a line a second (M7 test)"
+image = "bin/hog"
+capabilities = ["display", "app", "boot-archive", "spawn"]

@@ -15,6 +15,8 @@
 //! 4. the framebuffer region showing the process table matches the golden image;
 //! 5. QEMU exits through `isa-debug-exit` with the success status.
 
+mod m7;
+
 use crate::screen::{Rgb, screendump};
 use crate::{Result, build, qemu, root};
 use std::io::{Read, Write};
@@ -1677,6 +1679,12 @@ pub fn run_m6(bless: bool) -> Result<()> {
     }
 }
 
+/// `cargo xtask test --m7`: the M7 exit criterion (docs/plans/M7.md step
+/// 10). `bless` replaces its golden image.
+pub fn run_m7(bless: bool) -> Result<()> {
+    m7::run(bless)
+}
+
 /// The input service: keymap and modifiers, auto-repeat, intents (m6check).
 fn m6_input_check(image: &build::Image, smp: u32) -> Result<bool> {
     let mut hook = |line: &str| -> Vec<String> {
@@ -1802,6 +1810,57 @@ fn blank(img: &mut Rgb, regions: &[Region]) {
     }
 }
 
+/// Compares the screenshot at `shot` (PPM), with `regions` blanked, to
+/// `tests/golden/<name>.png` (or replaces the golden image if `bless`):
+/// whether it matches, and how.
+fn golden(
+    name: &str,
+    shot: &std::path::Path,
+    regions: &[Region],
+    bless: bool,
+) -> Result<(bool, String)> {
+    let golden_path = root()
+        .join("tests")
+        .join("golden")
+        .join(format!("{name}.png"));
+    let screen = std::fs::read(shot)
+        .map_err(|e| e.to_string())
+        .and_then(|b| crate::screen::Rgb::parse_ppm(&b));
+    let mut actual = match screen {
+        Err(e) => return Ok((false, format!("no screenshot: {e}"))),
+        Ok(a) => a,
+    };
+    blank(&mut actual, regions);
+    if bless {
+        actual.save_png(&golden_path)?;
+        return Ok((true, format!("blessed {}", golden_path.display())));
+    }
+    Ok(match crate::screen::Rgb::load_png(&golden_path) {
+        Ok(g) if g == actual => (
+            true,
+            format!(
+                "tests/golden/{name}.png, exact match ({} live region(s) blanked)",
+                regions.len()
+            ),
+        ),
+        Ok(g) => {
+            let differ = g
+                .data
+                .chunks(3)
+                .zip(actual.data.chunks(3))
+                .filter(|(a, b)| a != b)
+                .count();
+            let out = root().join("build").join(format!("{name}-actual.png"));
+            let _ = actual.save_png(&out);
+            (
+                false,
+                format!("{differ} pixels differ (actual saved as {})", out.display()),
+            )
+        }
+        Err(e) => (false, format!("cannot load the golden image: {e}")),
+    })
+}
+
 /// The M6 exit criterion on the real shell, driven by keys through QMP:
 /// `Super+Space`, type `term`, `Enter`: a terminal in the current task;
 /// `ps`, `why <its pid>` (`UserIntent`), `clear`; `Super+N` makes task 2,
@@ -1925,51 +1984,7 @@ fn m6_exit_check(image: &build::Image, smp: u32, bless: bool) -> Result<bool> {
     );
     // Golden screenshots.
     for (name, regions) in &live {
-        let golden_path = root()
-            .join("tests")
-            .join("golden")
-            .join(format!("m6-{name}.png"));
-        let screen = std::fs::read(shot_path(name))
-            .map_err(|e| e.to_string())
-            .and_then(|b| crate::screen::Rgb::parse_ppm(&b));
-        let (ok, detail) = match screen {
-            Err(e) => (false, format!("no screenshot: {e}")),
-            Ok(mut actual) => {
-                blank(&mut actual, regions);
-                if bless {
-                    actual.save_png(&golden_path)?;
-                    (true, format!("blessed {}", golden_path.display()))
-                } else {
-                    match crate::screen::Rgb::load_png(&golden_path) {
-                        Ok(g) if g == actual => (
-                            true,
-                            format!(
-                                "tests/golden/m6-{name}.png, exact match ({} live region(s) blanked)",
-                                regions.len()
-                            ),
-                        ),
-                        Ok(g) => {
-                            let differ = g
-                                .data
-                                .chunks(3)
-                                .zip(actual.data.chunks(3))
-                                .filter(|(a, b)| a != b)
-                                .count();
-                            let out = root().join("build").join(format!("m6-{name}-actual.png"));
-                            let _ = actual.save_png(&out);
-                            (
-                                false,
-                                format!(
-                                    "{differ} pixels differ (actual saved as {})",
-                                    out.display()
-                                ),
-                            )
-                        }
-                        Err(e) => (false, format!("cannot load the golden image: {e}")),
-                    }
-                }
-            }
-        };
+        let (ok, detail) = golden(&format!("m6-{name}"), &shot_path(name), regions, bless)?;
         checks.push(Check {
             name: match *name {
                 "command" => "screen with \"term\" typed matches its golden image",

@@ -1,0 +1,21 @@
+[package]
+name = "hog"
+description = "A CPU hog for the M7 exit criterion: a window, a child that waits, and a spinning loop that prints a line a second."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hog"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-ui = { path = "../../ui/ui" }
+platform-vros = { path = "../../ui/platform-vros" }
+vros-archive = { path = "../../shared/archive" }
+
+[lints]
+workspace = true

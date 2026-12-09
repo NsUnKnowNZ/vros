@@ -312,6 +312,13 @@ impl App<'_> {
     }
 
     fn run(&mut self, line: &str) {
+        // `a; b` runs a, then b.
+        if line.contains(';') {
+            for part in line.split(';') {
+                self.run(part.trim());
+            }
+            return;
+        }
         let mut words = line.split_whitespace();
         match words.next() {
             None => {}
@@ -321,7 +328,8 @@ impl App<'_> {
                  clear       clear the window\n\
                  ps          processes: pid, name, cause, CPU time, memory\n\
                  why PID     how a process came to run (its provenance)\n\
-                 vros ...    a shell command (vros help lists them)",
+                 vros ...    a shell command (vros help lists them)\n\
+                 a; b        run a, then b",
             ),
             Some("echo") => {
                 let rest: Vec<&str> = words.collect();

@@ -874,7 +874,21 @@ impl Host for Apps {
             Command::TaskStop(n) => {
                 let account = self.task_account(*n, model)?;
                 let ended = sys::account_kill(account, -1).map_err(failed)?;
-                Ok(format!("task {n}: {ended} process(es) ended"))
+                // Wait (briefly) until they are gone, and say how many are
+                // left.
+                let deadline = clock_ns() + 2_000_000_000;
+                let left = loop {
+                    let left = sys::account_stats(account).map_or(0, |st| st.processes);
+                    if left == 0 || clock_ns() >= deadline {
+                        break left;
+                    }
+                    if let Ok(t) = sys::timer_create() {
+                        let _ = sys::timer_set(t, clock_ns() + 5_000_000, 0);
+                        let _ = sys::object_wait_one(t, signal::SIGNALED, deadline);
+                        let _ = sys::handle_close(t);
+                    }
+                };
+                Ok(format!("task {n}: {ended} process(es) ended, {left} left"))
             }
             Command::TaskLimit { task, cpu_permille } => {
                 let account = self.task_account(*task, model)?;
@@ -1194,8 +1208,12 @@ fn run() -> Result<(), &'static str> {
             } else {
                 "closed".into()
             };
+            let drawer = match shell.drawer_summary() {
+                Some((n, last)) => format!(", drawer {n} line(s) last {last:?}"),
+                None => String::new(),
+            };
             println!(
-                "shell: settled {settled}: task {} of {}, {} window(s), command {command} (live{live})",
+                "shell: settled {settled}: task {} of {}, {} window(s), command {command}{drawer} (live{live})",
                 m.current + 1,
                 m.tasks.len(),
                 m.task().windows.len(),

@@ -39,6 +39,8 @@ jobs:
         run: cargo xtask test --m5
       - name: M6 checks (input, tasks, Command surface)
         run: cargo xtask test --m6
+      - name: M7 checks (Lens, limits, log drawer, vros CLI replay)
+        run: cargo xtask test --m7
       - name: Reproducibility (two clean builds)
         run: cargo xtask repro
       - name: Rebuild the test image for comparison
@@ -55,6 +57,8 @@ jobs:
             build/footprint.md
             build/screen.png
             build/process-table.actual.png
+            build/m*-report.txt
+            build/*-actual.png
             build/vros-test.img.sha256
             build/pieces/
 
@@ -109,6 +113,13 @@ jobs:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg
           VROS_TEST_TIMEOUT: "90"
+      - name: M7 checks (TCG)
+        timeout-minutes: 20
+        run: cargo xtask test --m7
+        env:
+          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
+          VROS_ACCEL: tcg
+          VROS_TEST_TIMEOUT: "90"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -121,6 +132,8 @@ jobs:
             build/footprint.md
             build/screen.png
             build/process-table.actual.png
+            build/m*-report.txt
+            build/*-actual.png
             build/vros-test.img.sha256
             build/pieces/
 
