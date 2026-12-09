@@ -15,6 +15,7 @@ use vros_rt::{
 
 vros_rt::entry!(main);
 
+mod control;
 mod devices;
 mod ipc;
 mod procs;
@@ -110,6 +111,18 @@ const TESTS: &[Test] = &[
     ),
     ("accounts::commit_limit_64mib", procs::commit_limit),
     ("accounts::cpu_quota_20pct", procs::cpu_quota),
+    (
+        "sched::background_runs_when_fair_cannot",
+        control::background_class,
+    ),
+    (
+        "accounts::suspend_resume_and_kill",
+        control::suspend_and_kill,
+    ),
+    (
+        "accounts::charges_bill_the_client",
+        control::charges_bill_the_client,
+    ),
     ("ipc::bytes_and_handles", ipc::bytes_and_handles),
     ("ipc::bounded_and_charged", ipc::bounded_and_charged),
     ("ipc::recv_deadline_and_size", ipc::recv_deadline_and_size),

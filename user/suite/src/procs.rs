@@ -171,7 +171,7 @@ fn spawn_args(account: Handle, role: u64, parameter: u64, reason: &str) -> Spawn
     a
 }
 
-fn spawn(account: Handle, role: u64, parameter: u64) -> Result<Handle, &'static str> {
+pub fn spawn(account: Handle, role: u64, parameter: u64) -> Result<Handle, &'static str> {
     spawn_with(account, role, parameter, &[])
 }
 

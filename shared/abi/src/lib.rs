@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 7;
+pub const ABI_VERSION: u32 = 8;
 
 /// System call numbers.
 pub mod nr {
@@ -81,6 +81,10 @@ pub mod nr {
     /// thread pointer through which user code finds its thread-local data
     /// (`addr` must be in the user half).
     pub const THREAD_SET_POINTER: usize = 47;
+    /// `thread_bill_to(charge)`: the calling thread's CPU time is billed to
+    /// the charge's account from now on (it works for that client), until
+    /// called again with 0 (ARCHITECTURE.md §7.3).
+    pub const THREAD_BILL_TO: usize = 48;
 
     /// `mo_create(size) -> h`: a demand-zero memory object, committed in full.
     pub const MO_CREATE: usize = 50;
@@ -136,6 +140,15 @@ pub mod nr {
     pub const ACCOUNT_MOVE: usize = 82;
     /// `object_inspect(h, topic, buf, cap) -> len`: needs `INSPECT`.
     pub const OBJECT_INSPECT: usize = 83;
+    /// `account_suspend(h, on)`: pauses (`on` = 1) or resumes (0) every
+    /// thread below the account (needs `MANAGE`).
+    pub const ACCOUNT_SUSPEND: usize = 84;
+    /// `account_kill(h, code)`: ends every process below the account with
+    /// exit code `code` (needs `MANAGE`); returns how many it ended.
+    pub const ACCOUNT_KILL: usize = 85;
+    /// `charge_create(account) -> h`: a charge for the account (needs
+    /// `READ` on it), to pass to a service that works for it.
+    pub const CHARGE_CREATE: usize = 86;
 
     /// `pci_device_get(root, address) -> h`: the function at
     /// [`pci::address`](super::pci::address) (needs `MANAGE` on the
@@ -283,6 +296,8 @@ pub mod object_type {
     pub const INTENT_MINT: u32 = 17;
     /// A one-shot proof that a real input event led to a spawn.
     pub const INTENT: u32 = 18;
+    /// The right to bill CPU time to an account (`thread_bill_to`).
+    pub const CHARGE: u32 = 19;
 }
 
 /// PCI Express functions (ARCHITECTURE.md §8.2).
@@ -794,11 +809,13 @@ pub struct ProcessRecord {
     /// Bytes of the memory objects it made itself that still exist (its
     /// loaded image and first stack, made by the kernel, not included).
     pub memory: u64,
+    /// Times one of its threads was woken from sleep.
+    pub wakeups: u64,
 }
 
 impl ProcessRecord {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 80;
+    pub const SIZE: usize = 88;
 
     /// Encodes into `out`.
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
@@ -813,7 +830,8 @@ impl ProcessRecord {
             .u32(self.cause)
             .u32(0)
             .u64(self.cpu_ns)
-            .u64(self.memory);
+            .u64(self.memory)
+            .u64(self.wakeups);
     }
 
     /// Decodes from `bytes`.
@@ -833,6 +851,7 @@ impl ProcessRecord {
                 g.u64()
             },
             memory: g.u64(),
+            wakeups: g.u64(),
         }
     }
 
@@ -864,11 +883,22 @@ pub struct AccountLimits {
     pub threads: u64,
     /// Most processes that have not exited.
     pub processes: u64,
+    /// Scheduling class of the subtree's Fair threads: [`class::FAIR`] or
+    /// [`class::BACKGROUND`] (runs only when no Fair thread is runnable on
+    /// that CPU). An ancestor's Background applies below it.
+    pub class: u64,
+}
+
+/// Scheduling classes for [`AccountLimits::class`] (ARCHITECTURE.md §5.2;
+/// Reserved is per thread, through a reservation).
+pub mod class {
+    pub const FAIR: u64 = 0;
+    pub const BACKGROUND: u64 = 1;
 }
 
 impl AccountLimits {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 64;
+    pub const SIZE: usize = 72;
 
     fn put(&self, p: &mut Put<'_>) {
         p.u64(self.cpu_weight)
@@ -878,7 +908,8 @@ impl AccountLimits {
             .u64(self.memory_commit)
             .u64(self.handles)
             .u64(self.threads)
-            .u64(self.processes);
+            .u64(self.processes)
+            .u64(self.class);
     }
 
     fn get(g: &mut Get<'_>) -> Self {
@@ -891,6 +922,7 @@ impl AccountLimits {
             handles: g.u64(),
             threads: g.u64(),
             processes: g.u64(),
+            class: g.u64(),
         }
     }
 
@@ -929,11 +961,19 @@ pub struct AccountStats {
     pub handles: u64,
     /// The account's own limits.
     pub limits: AccountLimits,
+    /// Paused (`account_suspend`), by itself or an ancestor: 1, else 0.
+    pub suspended: u64,
+    /// CPU time services spent on this subtree's behalf (`thread_bill_to`
+    /// with one of its charges), ns. Included in `cpu_ns`.
+    pub billed_cpu_ns: u64,
+    /// CPU time this subtree's threads spent working for others (billed
+    /// to their charges), ns. Not included in `cpu_ns`.
+    pub cpu_for_others_ns: u64,
 }
 
 impl AccountStats {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 160;
+    pub const SIZE: usize = 192;
 
     /// Encodes into `out`.
     pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
@@ -948,6 +988,9 @@ impl AccountStats {
             .u64(self.processes)
             .u64(self.handles);
         self.limits.put(&mut p);
+        p.u64(self.suspended)
+            .u64(self.billed_cpu_ns)
+            .u64(self.cpu_for_others_ns);
     }
 
     /// Decodes from `bytes`.
@@ -964,6 +1007,9 @@ impl AccountStats {
             processes: g.u64(),
             handles: g.u64(),
             limits: AccountLimits::get(&mut g),
+            suspended: g.u64(),
+            billed_cpu_ns: g.u64(),
+            cpu_for_others_ns: g.u64(),
         }
     }
 

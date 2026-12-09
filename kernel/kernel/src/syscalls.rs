@@ -134,6 +134,7 @@ typed_get! {
     reservation => Reservation(crate::reserve::Reservation),
     intent_mint => IntentMint(crate::intent::IntentMint),
     intent => Intent(crate::intent::Intent),
+    charge => Charge(crate::account::Charge),
 }
 
 fn handle(call: Call) -> u64 {
@@ -161,6 +162,18 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::CLOCK_GET => Ok(clock::now_ns() as usize),
         nr::PROCESS_EXIT => process_exit(cx, a0 as i64),
         nr::RANDOM_GET => random_get(&cx, a0, a1),
+        nr::THREAD_BILL_TO => {
+            let to = match a0 {
+                0 => None,
+                h => Some(cx.charge(h, rights::READ)?.0.clone()),
+            };
+            sched::current().bill_to(to);
+            Ok(0)
+        }
+        nr::CHARGE_CREATE => {
+            let a = cx.account(a0, rights::READ)?;
+            cx.add(Object::Charge(Arc::new(account::Charge(a))))
+        }
         nr::THREAD_SET_POINTER => vros_keel::task::set_thread_pointer(a0)
             .map(|()| 0)
             .map_err(|_| Error::InvalidArgument),
@@ -216,6 +229,18 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         }
         nr::FUTEX_WAKE => crate::futex::wake(&cx.process, a0, a1 as usize),
         nr::ACCOUNT_SET_LIMITS => account_set_limits(&cx, a0, a1, a2),
+        nr::ACCOUNT_SUSPEND => {
+            let target = cx.account(a0, rights::MANAGE)?;
+            target.set_suspended(a1 != 0);
+            sched::kick_all();
+            Ok(0)
+        }
+        nr::ACCOUNT_KILL => {
+            let target = cx.account(a0, rights::MANAGE)?;
+            let n = process::kill_within(&target, a1 as i64, &cx.process);
+            sched::kick_all();
+            Ok(n)
+        }
         nr::ACCOUNT_MOVE => {
             let target = cx.account(a0, rights::MANAGE)?;
             cx.process(a1, rights::MANAGE)?.move_to(&target).map(|()| 0)
@@ -511,6 +536,8 @@ fn account_set_limits(cx: &Cx, h: u64, ptr: u64, len: u64) -> Result<usize, Erro
         return Err(Error::InvalidArgument);
     }
     target.set_limits(limits);
+    // A class change takes effect at once.
+    sched::kick_all();
     Ok(0)
 }
 

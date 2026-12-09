@@ -202,8 +202,30 @@ fn process_records_round_trip() {
         cause: crate::cause::USER_INTENT,
         cpu_ns: 123_456_789,
         memory: 8 << 20,
+        wakeups: 42,
     };
     let mut b = [0u8; crate::ProcessRecord::SIZE];
     r.encode(&mut b);
     assert_eq!(crate::ProcessRecord::decode(&b), r);
+}
+
+#[test]
+fn account_stats_round_trip() {
+    let s = crate::AccountStats {
+        id: 5,
+        parent: 1,
+        cpu_ns: 10,
+        limits: crate::AccountLimits {
+            cpu_weight: 1024,
+            class: crate::class::BACKGROUND,
+            ..Default::default()
+        },
+        suspended: 1,
+        billed_cpu_ns: 7,
+        cpu_for_others_ns: 3,
+        ..Default::default()
+    };
+    let mut b = [0u8; crate::AccountStats::SIZE];
+    s.encode(&mut b);
+    assert_eq!(crate::AccountStats::decode(&b), s);
 }

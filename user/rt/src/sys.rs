@@ -453,6 +453,34 @@ pub fn account_set_limits(account: Handle, limits: &AccountLimits) -> Result<(),
     .map(|_| ())
 }
 
+/// Pauses (`on`) or resumes every thread below an account (needs
+/// `MANAGE`).
+pub fn account_suspend(account: Handle, on: bool) -> Result<(), Error> {
+    call(
+        nr::ACCOUNT_SUSPEND,
+        [account as usize, usize::from(on), 0, 0, 0],
+    )
+    .map(|_| ())
+}
+
+/// Ends every process below an account with exit `code` (needs `MANAGE`;
+/// the caller is spared); how many it ended.
+pub fn account_kill(account: Handle, code: i64) -> Result<usize, Error> {
+    call(nr::ACCOUNT_KILL, [account as usize, code as usize, 0, 0, 0])
+}
+
+/// A charge for `account` (needs `READ` on it): pass it to a service so
+/// it can bill the work it does for you (`thread_bill_to`).
+pub fn charge_create(account: Handle) -> Result<Handle, Error> {
+    call(nr::CHARGE_CREATE, [account as usize, 0, 0, 0, 0]).map(h)
+}
+
+/// Bills the calling thread's CPU time to `charge`'s account from now on
+/// (0: back to its own).
+pub fn thread_bill_to(charge: Handle) -> Result<(), Error> {
+    call(nr::THREAD_BILL_TO, [charge as usize, 0, 0, 0, 0]).map(|_| ())
+}
+
 /// Moves a process into an account (needs `MANAGE` on both).
 pub fn account_move(account: Handle, process: Handle) -> Result<(), Error> {
     call(

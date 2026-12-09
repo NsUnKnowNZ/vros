@@ -78,6 +78,8 @@ pub struct Process {
     pub cpu_ns: AtomicU64,
     /// Bytes of the memory objects it made that still exist.
     pub memory: Arc<AtomicU64>,
+    /// Times one of its threads was woken from sleep.
+    pub wakeups: AtomicU64,
 }
 
 /// The process table. A process stays listed while it runs or while
@@ -354,6 +356,7 @@ impl Process {
             cause: self.provenance.cause,
             cpu_ns: self.cpu_ns.load(Ordering::Relaxed),
             memory: self.memory.load(Ordering::Relaxed),
+            wakeups: self.wakeups.load(Ordering::Relaxed),
         }
     }
 }
@@ -474,6 +477,7 @@ pub fn create(
         signals: Signals::new(),
         cpu_ns: AtomicU64::new(0),
         memory: Arc::new(AtomicU64::new(0)),
+        wakeups: AtomicU64::new(0),
     });
     let account_rights = if origin.cause == cause::BOOT {
         rights::ALL
@@ -591,6 +595,21 @@ pub fn records(within: &Account) -> Vec<ProcessRecord> {
         .filter(|p| p.account().is_within(within))
         .map(|p| p.record())
         .collect()
+}
+
+/// Kills every process in `within`'s subtree that has not exited, except
+/// `spare` (the caller); returns how many.
+pub fn kill_within(within: &Account, code: i64, spare: &Process) -> usize {
+    let table: Vec<Arc<Process>> = TABLE.lock().iter().filter_map(Weak::upgrade).collect();
+    let mut n = 0;
+    for p in table.iter().filter(|p| p.account().is_within(within)) {
+        if core::ptr::eq(&**p, spare) || p.exited() {
+            continue;
+        }
+        p.kill(code);
+        n += 1;
+    }
+    n
 }
 
 /// The provenance of every process in `within`'s subtree.

@@ -71,6 +71,9 @@ pub struct Thread {
     /// While serving a `channel_call`: the caller's account, billed for this
     /// thread's CPU time and bound by its quota (ARCHITECTURE.md §6.3).
     donated: SpinLock<Option<Arc<Account>>>,
+    /// While working for a client through its charge (`thread_bill_to`):
+    /// that client's account, billed for this thread's CPU time.
+    billed: SpinLock<Option<Arc<Account>>>,
     /// CPU time used, in nanoseconds.
     pub cpu_ns: AtomicU64,
     started: AtomicBool,
@@ -101,7 +104,24 @@ impl Thread {
         if let Some(a) = self.donated.lock().as_ref() {
             return a.clone();
         }
+        if let Some(a) = self.billed.lock().as_ref() {
+            return a.clone();
+        }
         self.account.lock().clone()
+    }
+
+    /// Bills the running thread's CPU time to `to` (a client's account)
+    /// from now on, or again to its own account (`None`).
+    pub fn bill_to(&self, to: Option<Arc<Account>>) {
+        let c = this_cpu().lock();
+        if c.current
+            .as_ref()
+            .is_some_and(|t| core::ptr::eq(&**t, self))
+        {
+            charge(self, clock::raw_tsc());
+        }
+        *self.billed.lock() = to;
+        drop(c);
     }
 
     /// Bills the running thread to `caller` from now on (it started serving
@@ -279,6 +299,7 @@ pub fn create(
         process,
         account: SpinLock::new(account),
         donated: SpinLock::new(None),
+        billed: SpinLock::new(None),
         cpu_ns: AtomicU64::new(0),
         timed_out: AtomicBool::new(false),
         exit_code: AtomicI64::new(0),
@@ -343,6 +364,7 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         process: None,
         account: SpinLock::new(account.clone()),
         donated: SpinLock::new(None),
+        billed: SpinLock::new(None),
         cpu_ns: AtomicU64::new(0),
         timed_out: AtomicBool::new(false),
         exit_code: AtomicI64::new(0),
@@ -369,6 +391,7 @@ pub fn init_cpu(name: &str, account: Arc<Account>) -> Result<(), task::OutOfMemo
         process: None,
         account: SpinLock::new(account),
         donated: SpinLock::new(None),
+        billed: SpinLock::new(None),
         cpu_ns: AtomicU64::new(0),
         timed_out: AtomicBool::new(false),
         exit_code: AtomicI64::new(0),
@@ -419,7 +442,41 @@ fn reap() {
 }
 
 fn runnable_here(t: &Thread) -> bool {
-    !t.account().throttled(clock::raw_tsc())
+    !held(t, clock::raw_tsc())
+}
+
+/// Whether `t` may not run now: its account (or an ancestor) used up its
+/// quota, or is paused (a thread being killed still runs, to exit).
+fn held(t: &Thread, now: u64) -> bool {
+    let a = t.account();
+    a.throttled(now) || (a.is_suspended() && !stop_requested(t))
+}
+
+/// Whether `t` runs in the Background class.
+fn background(t: &Thread) -> bool {
+    t.account().is_background()
+}
+
+/// Whether a Fair (not Background) thread queued on `c` may run now.
+fn fair_waiting(c: &Cpu, now: u64) -> bool {
+    c.queue.iter().any(|t| !held(t, now) && !background(t))
+}
+
+/// Makes every CPU look at what it runs again soon (after a pause or a
+/// class change): an interrupt to the others, a reschedule here.
+pub fn kick_all() {
+    let me = cpu::index();
+    for (i, c) in CPUS.iter().enumerate() {
+        let mut c = c.lock();
+        if !c.online {
+            continue;
+        }
+        if i == me {
+            c.need_resched = true;
+        } else {
+            interrupts::send_wake(c.apic_id);
+        }
+    }
 }
 
 /// Charges the running thread for the time since it last started running.
@@ -451,6 +508,11 @@ fn charge(t: &Thread, now: u64) {
         p.cpu_ns.fetch_add(ns, Ordering::Relaxed);
     }
     t.account().charge_cpu(ns, now);
+    if t.donated.lock().is_none()
+        && let Some(client) = t.billed.lock().as_ref()
+    {
+        client.record_billed(&t.account.lock(), ns);
+    }
 }
 
 /// Bills every running thread for its time up to now, so statistics read
@@ -472,7 +534,7 @@ fn earliest_reserved(c: &Cpu, now: u64) -> Option<(usize, u64)> {
     c.queue
         .iter()
         .enumerate()
-        .filter(|(_, t)| !t.account().throttled(now))
+        .filter(|(_, t)| !held(t, now))
         .filter_map(|(i, t)| {
             let r = t.sched.lock().reservation.clone()?;
             let (left, deadline) = r.refresh(now);
@@ -503,11 +565,13 @@ fn reserved_preempts(c: &Cpu, now: u64) -> bool {
 /// throttled, those with `vruntime` at or below the queue average are
 /// eligible, and the one with the earliest virtual deadline wins.
 fn pick(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
+    // Background threads run only when no Fair thread may.
+    let fair = fair_waiting(c, now);
     let candidates: Vec<(usize, u64, u64)> = c
         .queue
         .iter()
         .enumerate()
-        .filter(|(_, t)| !t.account().throttled(now))
+        .filter(|(_, t)| !held(t, now) && !(fair && background(t)))
         .map(|(i, t)| {
             let s = t.sched.lock();
             (i, s.vruntime, s.vruntime + SLICE_NS * NICE0 / s.weight)
@@ -528,7 +592,7 @@ fn pick(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
 /// The hand-off thread, if it is still queued here and may run.
 fn take_handoff(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
     let n = c.next.take()?;
-    if n.account().throttled(now) {
+    if held(&n, now) || (background(&n) && fair_waiting(c, now)) {
         return None;
     }
     let i = c.queue.iter().position(|t| Arc::ptr_eq(t, &n))?;
@@ -767,6 +831,9 @@ fn wake_with(t: &Arc<Thread>, handoff: bool) -> bool {
                     .is_ok()
                 {
                     t.account().count_wakeup();
+                    if let Some(p) = &t.process {
+                        p.wakeups.fetch_add(1, Ordering::Relaxed);
+                    }
                     enqueue_on(t, handoff);
                     return true;
                 }
@@ -1004,16 +1071,17 @@ fn on_timer(from_user: bool) {
             charge(&cur, now);
             let others = !c.queue.is_empty();
             let reserved = cur.sched.lock().as_reserved;
-            if ((others || reserved) && now >= c.slice_end) || cur.account().throttled(now) {
+            if ((others || reserved) && now >= c.slice_end)
+                || held(&cur, now)
+                || (background(&cur) && fair_waiting(&c, now))
+            {
                 c.need_resched = true;
             }
         }
         if reserved_preempts(&c, now) {
             c.need_resched = true;
         }
-        if c.queue.iter().any(|t| !t.account().throttled(now))
-            && c.current.as_ref().is_none_or(|t| t.idle)
-        {
+        if c.queue.iter().any(|t| !held(t, now)) && c.current.as_ref().is_none_or(|t| t.idle) {
             c.need_resched = true;
         }
         program_timer(&mut c, now);
@@ -1042,6 +1110,12 @@ fn on_wake(from_user: bool) {
         // the slice timer is armed.
         if (c.current.as_ref().is_none_or(|t| t.idle) && !c.queue.is_empty())
             || reserved_preempts(&c, now)
+        {
+            c.need_resched = true;
+        }
+        // A pause, or a Fair thread queued behind a Background one.
+        if let Some(cur) = c.current.clone().filter(|t| !t.idle)
+            && (held(&cur, now) || (background(&cur) && fair_waiting(&c, now)))
         {
             c.need_resched = true;
         }

@@ -2,7 +2,7 @@
 //! limits and collect statistics (ARCHITECTURE.md §7.1).
 
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use vros_abi::Error;
 use vros_keel::sync::SpinLock;
 
@@ -22,6 +22,7 @@ pub const NO_LIMITS: Limits = Limits {
     handles: 0,
     threads: 0,
     processes: 0,
+    class: vros_abi::class::FAIR,
 };
 
 /// Checks limits before they are set.
@@ -30,7 +31,13 @@ pub fn valid(l: &Limits) -> bool {
         && (1_000_000..=10_000_000_000).contains(&l.cpu_period_ns)
         && l.cpu_budget_ns <= l.cpu_period_ns * vros_keel::layout::MAX_CPUS as u64
         && l.affinity != 0
+        && l.class <= vros_abi::class::BACKGROUND
 }
+
+/// A charge: the right to bill CPU time to an account (ARCHITECTURE.md
+/// §7.3). A client gives one to a service; the service's worker calls
+/// `thread_bill_to` with it while it works for that client.
+pub struct Charge(pub Arc<Account>);
 
 /// Counted objects with a per-account limit.
 #[derive(Clone, Copy, Debug)]
@@ -70,6 +77,14 @@ pub struct Account {
     threads: AtomicU64,
     processes: AtomicU64,
     handles: AtomicU64,
+    /// Paused by `account_suspend` (applies to the subtree).
+    suspended: AtomicBool,
+    /// `limits.class == BACKGROUND`, readable without the lock.
+    background: AtomicBool,
+    /// CPU time services spent for this subtree (through its charges).
+    pub billed_ns: AtomicU64,
+    /// CPU time this subtree's threads spent for others.
+    pub for_others_ns: AtomicU64,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -104,6 +119,10 @@ impl Account {
             threads: AtomicU64::new(0),
             processes: AtomicU64::new(0),
             handles: AtomicU64::new(0),
+            suspended: AtomicBool::new(false),
+            background: AtomicBool::new(false),
+            billed_ns: AtomicU64::new(0),
+            for_others_ns: AtomicU64::new(0),
         })
     }
 
@@ -118,6 +137,36 @@ impl Account {
         *l = limits;
         self.budget_ns
             .store(limits.cpu_budget_ns, Ordering::Relaxed);
+        self.background.store(
+            limits.class == vros_abi::class::BACKGROUND,
+            Ordering::Relaxed,
+        );
+    }
+
+    /// Pauses (`true`) or resumes the subtree's threads.
+    pub fn set_suspended(&self, on: bool) {
+        self.suspended.store(on, Ordering::SeqCst);
+    }
+
+    /// Whether this account or an ancestor is paused.
+    pub fn is_suspended(&self) -> bool {
+        self.chain().any(|a| a.suspended.load(Ordering::Relaxed))
+    }
+
+    /// Records `ns` of CPU time a service spent for this account, done by a
+    /// thread of `worker`.
+    pub fn record_billed(&self, worker: &Account, ns: u64) {
+        for a in self.chain() {
+            a.billed_ns.fetch_add(ns, Ordering::Relaxed);
+        }
+        for a in worker.chain() {
+            a.for_others_ns.fetch_add(ns, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether this account or an ancestor is in the Background class.
+    pub fn is_background(&self) -> bool {
+        self.chain().any(|a| a.background.load(Ordering::Relaxed))
     }
 
     /// This account and its ancestors, nearest first.
@@ -154,6 +203,9 @@ impl Account {
             processes: self.processes.load(Ordering::Relaxed),
             handles: self.handles.load(Ordering::Relaxed),
             limits: self.limits(),
+            suspended: u64::from(self.is_suspended()),
+            billed_cpu_ns: self.billed_ns.load(Ordering::Relaxed),
+            cpu_for_others_ns: self.for_others_ns.load(Ordering::Relaxed),
         }
     }
 

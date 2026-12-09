@@ -270,6 +270,7 @@ fn new_drv(given: &Given, spec: &Driver, device: Handle) -> Result<Drv, Error> {
             handles: 4096,
             threads: spec.limits.threads,
             processes: spec.limits.processes,
+            class: vros_rt::class::FAIR,
         },
     )?;
     Ok(Drv {

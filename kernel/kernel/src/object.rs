@@ -100,6 +100,8 @@ pub enum Object {
     IntentMint(Arc<IntentMint>),
     /// A one-shot intent.
     Intent(Arc<Intent>),
+    /// The right to bill CPU time to an account.
+    Charge(Arc<crate::account::Charge>),
 }
 
 impl Object {
@@ -124,6 +126,7 @@ impl Object {
             Object::Reservation(_) => object_type::RESERVATION,
             Object::IntentMint(_) => object_type::INTENT_MINT,
             Object::Intent(_) => object_type::INTENT,
+            Object::Charge(_) => object_type::CHARGE,
         }
     }
 
@@ -147,7 +150,8 @@ impl Object {
             | Object::SchedControl(_)
             | Object::Reservation(_)
             | Object::IntentMint(_)
-            | Object::Intent(_) => None,
+            | Object::Intent(_)
+            | Object::Charge(_) => None,
         }
     }
 }
@@ -176,6 +180,7 @@ pub fn default_rights(object: &Object) -> u32 {
         Object::Reservation(_) => rights::READ | rights::WRITE,
         Object::IntentMint(_) => rights::MANAGE,
         Object::Intent(_) => rights::READ,
+        Object::Charge(_) => rights::READ,
     }
 }
 

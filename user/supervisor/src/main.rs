@@ -172,6 +172,7 @@ fn make_account(given: &Given, s: &Service) -> Result<Handle, Error> {
         handles: 4096,
         threads: s.limits.threads,
         processes: s.limits.processes,
+        class: vros_rt::class::FAIR,
     };
     sys::account_set_limits(account, &limits)?;
     Ok(account)

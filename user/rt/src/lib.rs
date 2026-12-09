@@ -14,7 +14,7 @@ pub use vros_abi::{
     AccountLimits, AccountStats, Denial, Error, INTENT_LIFETIME_NS, MESSAGE_BYTES_MAX,
     MESSAGE_HANDLES_MAX, MessageArgs, ProcessRecord, ProvenanceRecord, RANDOM_MAX, REASON_MAX,
     RegionInfo, ReservationStats, SPAWN_HANDLES_MAX, SpawnArgs, SystemStats, WaitResult, cause,
-    init_arg, object_type, perm, rights, signal, startup, state, topic,
+    class, init_arg, object_type, perm, rights, signal, startup, state, topic,
 };
 pub use vros_abi::{appproto, blkproto, block, devproto, dispproto, fsproto, inputproto, nr, pci};
 
