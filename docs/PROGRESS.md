@@ -318,6 +318,49 @@ still being built counted as free), so one driver never saw its
 interrupts. This was the "QEMU dropped the keys" flake seen since M4
 (about one run in three locally before the fix, none in nine since).
 
+### Milestone 7: transparency tools
+
+Exit criterion run by `cargo xtask test --m7` (two boots of
+`build/vros-m7.img`, the system with the real shell and a test app `hog`,
+driven by keys through QMP) on CI with KVM (run 48222459252, commit
+`9483f8d`, Intel Xeon 6975P-C), 4 vCPUs, 1920×1080, branch
+`m7-transparency`:
+
+| Exit criterion (ROADMAP.md M7, docs/plans/M7.md step 10) | Result |
+|---|---|
+| A scripted scenario starts a CPU hog in a task | PASS: `hog` from Command in task 2 (it starts one child that waits) |
+| Through the Lens (`Super+I`, hint letter, `m`) it is limited to 10% | PASS: `Super+I`, `a`, `m`, `10`, `Enter` runs `vros proc limit task2/hog --cpu 10%` |
+| Measured 9-11% over 10 s | PASS: 10.0% over 10.97 s (two `vros ps` in `term`) |
+| The log drawer shows its output with one keystroke | PASS: `` Super+` `` slides up the hog's log (16 lines, last `hog: second 14, spinning`); golden `tests/golden/m7-drawer.png` exact, its lines blanked |
+| Stopping the task ends every process it started | PASS: the Lens's `k` on task 2 runs `vros task stop 2`; the hog and its child exit, `vros ps` shows no task 2 process |
+| Each UI action logged its command form | PASS: `vros run term --task 1`, `vros task new`, `vros run hog --task 2`, `vros proc limit task2/hog --cpu 10%`, `vros task switch 1`, `vros task switch 2`, `vros task stop 2`, `vros task switch 1` |
+| Those commands through the `vros` CLI on a fresh boot reproduce the same state | PASS: typed into `term` in two lines (`a; b; ...`, each ending back in task 1, then `vros ps`); both `vros ps` tables equal the first boot's (task 2 with `hog` at 10.0%, then no task 2 process) |
+
+Windows CI (TCG, QEMU 11.1.3) passes the same checks (hog 10.0% over
+10.96 s, reported). Locally under TCG (QEMU 8.2): all pass, 10.0%.
+
+The suite checks the kernel parts on 1 and 4 vCPUs (KVM): a Background
+spinner gets 0‰ next to a Fair one and 999‰ alone; a paused account uses
+0‰ and gets 999‰ back on resume; `account_kill` ends a subtree; 200 ms
+billed through a charge shows as 200 ms in the client's account and as
+done for others in the worker's, and the worker is not held by the
+client's 10% quota; the accounts topic lists every account with live
+processes, parents first.
+
+Built (steps of `docs/plans/M7.md`): ABI 8 (`account_suspend`,
+`account_kill`, `charge_create`, `thread_bill_to`, the Background class,
+billed time and wake-ups in the statistics, the accounts topic); the
+command grammar (`shared/command`) with `bin/vros`, both run by one
+executor in the shell, which logs every action as `shell: command: ...`;
+a log per app (64 KiB ring) and the supervisor's control requests
+(`vros svc list|on|off|log`); the Lens (peek on `Super` held, `Super+I`
+latched, hint letters, `k p m c` and the log and monitor verbs); the log
+drawer; `vros` lines, `why` and `:services` in Command; `monitor`
+(processes by task then tree, kernel-measured CPU, memory, wake-ups,
+provenance, services with on/off, work done for others and billed);
+`display` bills frames made for one client to that client's charge.
+Departures in `docs/plans/M7.md`.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
@@ -420,9 +463,11 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   memory objects stay charged to the account that created them.
 - **A fault** in a thread ends that thread only (there is no user-level
   exception handling yet); the process ends when its last thread does.
-- **IPC round trip** is 2.5–3.3 µs on KVM against the 2 µs target
-  (ARCHITECTURE.md §12; within the 5 µs ceiling). PCIDs and a direct call
-  path are the next steps if the target is to be met.
+- **IPC round trip** was 2.5–3.3 µs on KVM at M2 and has grown to
+  3.7–4.1 µs by M7 (AMD EPYC 7763, Xeon 6975P-C), against the 2 µs target
+  (ARCHITECTURE.md §12). One run on a Xeon Platinum 8573C host measured
+  5.1–5.2 µs, over the 5 µs ceiling, and passed on re-run. PCIDs and a
+  direct call path are the next steps if the target is to be met.
 - **Idle and footprint measurements** use a test image whose `init` sleeps;
   the "desktop idle" condition of ARCHITECTURE.md §12 needs the desktop
   (Phase 2).
@@ -431,5 +476,9 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   client's; the shell has no input yet (keyboard focus and the Command
   surface's search come with the input service); output changes (size,
   scale) need a restart.
+- **Transparency tools** (M7): turning a service off lasts until reboot
+  (the manifest is not written back until M8 storage); the Lens's `i`
+  opens `monitor` without selecting the item; `display` bills a frame to
+  a client only when that client alone made it.
 - Kernel panic messages carry no file/line (`-Zlocation-detail=none` keeps
   images identical across build machines).
