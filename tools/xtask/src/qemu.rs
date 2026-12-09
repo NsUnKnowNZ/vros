@@ -204,6 +204,11 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         "pcie-root-port,id=rp2,chassis=2,slot=2",
         "-device",
         "virtio-rng-pci,bus=rp2,disable-legacy=on,iommu_platform=on",
+        // M6: an absolute pointer, on a bus after the keyboard's.
+        "-device",
+        "pcie-root-port,id=rp3,chassis=3,slot=3",
+        "-device",
+        "virtio-tablet-pci,bus=rp3,disable-legacy=on,iommu_platform=on",
     ]);
     match mode {
         Mode::Interactive => {

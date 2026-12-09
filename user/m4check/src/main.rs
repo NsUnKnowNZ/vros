@@ -159,6 +159,13 @@ fn check() -> i32 {
     {
         fail("block", &e);
     }
+    // 6a. The virtio tablet: a move and a click through QMP arrive as a
+    // pointer event and button events.
+    if let Some(devmgr) = env::capability("connect:devmgr")
+        && let Err(e) = pointer(devmgr)
+    {
+        fail("pointer", &e);
+    }
     // 6. Keys typed through QMP arrive from input-virtio, then, once it is
     // stopped, from input-ps2.
     if let Some(devmgr) = env::capability("connect:devmgr")
@@ -622,6 +629,63 @@ fn expect_keys(ch: Handle, want: &[Event]) -> Result<(), &'static str> {
 /// Press and release of each usage, in order.
 fn typed(usages: [u16; 3]) -> [Event; 6] {
     core::array::from_fn(|i| Event::key(usages[i / 2], i % 2 == 0))
+}
+
+/// The tablet is the second `input-virtio` instance (the harness puts it
+/// on a bus after the keyboard's). The harness moves it to (16384, 8192)
+/// and clicks the left button.
+fn pointer(devmgr: Handle) -> Result<(), &'static str> {
+    let mut names = [0u8; 256];
+    let n = process::list_devices(devmgr, "input", &mut names)
+        .map_err(|_| "devmgr cannot list class input")?;
+    let text = core::str::from_utf8(&names[..n]).map_err(|_| "instance names are not UTF-8")?;
+    for name in text.lines() {
+        println!("m4check: input instance {name}");
+    }
+    let tablet = text
+        .lines()
+        .filter(|l| l.starts_with("input-virtio@"))
+        .nth(1)
+        .ok_or("no second input-virtio instance")?;
+    let ch = open_keyboard(devmgr, tablet)?;
+    println!("m4check: ready for pointer on {tablet}");
+    let deadline = clock_ns() + 10_000_000_000;
+    let mut buf = [0u8; 256];
+    let mut at = None;
+    let mut buttons = [Event::default(); 2];
+    let mut pressed = 0;
+    while pressed < 2 {
+        let got = sys::channel_recv(ch, &mut buf, &mut [], deadline)
+            .map_err(|_| "pointer events did not arrive within 10 s")?;
+        for chunk in buf[..got.bytes].as_chunks::<{ Event::SIZE }>().0 {
+            let e = Event::decode(chunk);
+            match e.page {
+                vros_input::PAGE_DESKTOP => at = Some((e.x, e.y)),
+                vros_input::PAGE_BUTTON if pressed < 2 => {
+                    buttons[pressed] = e;
+                    pressed += 1;
+                }
+                vros_input::PAGE_BUTTON => return Err("more than two button events arrived"),
+                _ => return Err("a non-pointer event came from the tablet"),
+            }
+        }
+    }
+    let close = |a: u16, b: u16| a.abs_diff(b) <= 1;
+    let Some((x, y)) = at else {
+        return Err("no pointer move arrived");
+    };
+    if !close(x, 16384) || !close(y, 8192) {
+        println!("m4check: pointer at ({x}, {y})");
+        return Err("the pointer is not where QMP put it");
+    }
+    let want = [Event::button(1, true, x, y), Event::button(1, false, x, y)];
+    if buttons != want {
+        println!("m4check: buttons {buttons:?}");
+        return Err("the left button's press and release did not arrive");
+    }
+    println!("m4check: pointer at ({x}, {y}), left button pressed and released");
+    let _ = sys::handle_close(ch);
+    Ok(())
 }
 
 fn keys(devmgr: Handle) -> Result<(), &'static str> {

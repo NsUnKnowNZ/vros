@@ -254,6 +254,13 @@ impl Transport {
             .and_then(|p| self.regs(p).read::<T>(p.1 + at))
             .unwrap_or_default()
     }
+
+    /// Writes a device-specific configuration field.
+    pub fn config_write<T: sys::Register>(&self, at: usize, value: T) {
+        if let Some(p) = self.device {
+            self.regs(p).write::<T>(p.1 + at, value);
+        }
+    }
 }
 
 #[cold]

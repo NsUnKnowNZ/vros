@@ -26,8 +26,29 @@ fn set1_make_break_and_extended() {
 
 #[test]
 fn event_round_trips() {
-    let e = Event::key(0x04, true);
-    let mut b = [0u8; Event::SIZE];
-    e.encode(&mut b);
-    assert_eq!(Event::decode(&b), e);
+    for e in [
+        Event::key(0x04, true),
+        Event::pointer(123, POINTER_MAX),
+        Event::button(2, true, 7, 9),
+    ] {
+        let mut b = [0u8; Event::SIZE];
+        e.encode(&mut b);
+        assert_eq!(Event::decode(&b), e);
+    }
+    assert!(Event::button(1, true, 0, 0).is_press());
+    assert!(!Event::pointer(1, 1).is_press());
+    assert!(!Event::key(4, false).is_press());
+}
+
+#[test]
+fn axes_and_buttons() {
+    assert_eq!(scale_axis(0, 0, 32767), 0);
+    assert_eq!(scale_axis(32767, 0, 32767), POINTER_MAX);
+    assert_eq!(scale_axis(50, 0, 100), POINTER_MAX / 2);
+    assert_eq!(scale_axis(-5, 0, 100), 0);
+    assert_eq!(scale_axis(500, 0, 100), POINTER_MAX);
+    assert_eq!(scale_axis(3, 5, 5), 0);
+    assert_eq!(button_from_linux(0x110), Some(1));
+    assert_eq!(button_from_linux(0x112), Some(3));
+    assert_eq!(button_from_linux(0x113), None);
 }

@@ -183,6 +183,25 @@ pub fn spawn_account() -> Result<Handle, Error> {
     }
 }
 
+/// The instance names of the drivers of `class` (or of one driver), one
+/// per line, written to `out`; the number of bytes written (cut at
+/// `out.len()`).
+pub fn list_devices(channel: Handle, class: &str, out: &mut [u8]) -> Result<usize, Error> {
+    let mut buf = [0u8; 1024];
+    let request = crate::devproto::LIST;
+    let len = request.len() + class.len();
+    if len > 64 {
+        return Err(Error::InvalidArgument);
+    }
+    buf[..request.len()].copy_from_slice(request);
+    buf[request.len()..len].copy_from_slice(class.as_bytes());
+    let got = sys::channel_call(channel, &mut buf, len, &mut [], 0, 0)?;
+    let body = crate::fsproto::reply_status(&buf[..got.bytes])?;
+    let n = body.len().min(out.len());
+    out[..n].copy_from_slice(&body[..n]);
+    Ok(n)
+}
+
 /// Asks `devmgr` (through `channel`, a `connect:devmgr` capability) for a
 /// channel to a driver offering `class` (`vros_abi::devproto`).
 pub fn open_device(channel: Handle, class: &str) -> Result<Handle, Error> {

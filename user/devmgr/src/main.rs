@@ -570,11 +570,18 @@ fn serve(
             }
         };
         let request = &buf[..got.bytes];
+        let mut body = Vec::new();
         let (status, handle) = if let Some(class) = request.strip_prefix(devproto::OPEN) {
             match open(drivers, class, &client.name) {
                 Ok(h) => (Ok(()), Some(h)),
                 Err(e) => (Err(e), None),
             }
+        } else if let Some(class) = request.strip_prefix(devproto::LIST) {
+            for d in drivers.iter().filter(|d| selects(d, class)) {
+                body.extend_from_slice(instance_name(d).as_bytes());
+                body.push(b'\n');
+            }
+            (Ok(()), None)
         } else if let Some(name) = request.strip_prefix(devproto::KILL)
             && given.test_controls
         {
@@ -587,8 +594,10 @@ fn serve(
             (Err(Error::InvalidArgument), None)
         };
         let code = status.err().map_or(0, Error::code);
+        let mut reply = code.to_le_bytes().to_vec();
+        reply.extend_from_slice(&body);
         let handles: Vec<Handle> = handle.into_iter().collect();
-        if sys::channel_reply(client.channel, got.call_id, &code.to_le_bytes(), &handles).is_err() {
+        if sys::channel_reply(client.channel, got.call_id, &reply, &handles).is_err() {
             for h in handles {
                 let _ = sys::handle_close(h);
             }
@@ -596,12 +605,28 @@ fn serve(
     }
 }
 
-/// A channel to the first driver of `class`; its other end waits in the
-/// driver's accept channel.
+/// The driver's instance name: its name, and `@` and the PCI function for
+/// a PCI driver.
+fn instance_name(d: &Drv) -> String {
+    match d.address {
+        Some(_) => format!("{}@{}", d.spec.name, bdf(d.address)),
+        None => d.spec.name.clone(),
+    }
+}
+
+/// Whether `selector` (a class, driver name or instance name) names `d`.
+fn selects(d: &Drv, selector: &[u8]) -> bool {
+    d.spec.provides.as_bytes() == selector
+        || d.spec.name.as_bytes() == selector
+        || instance_name(d).as_bytes() == selector
+}
+
+/// A channel to the first driver `class` selects (a class, driver name or
+/// instance name); its other end waits in the driver's accept channel.
 fn open(drivers: &[Drv], class: &[u8], client: &str) -> Result<Handle, Error> {
     let d = drivers
         .iter()
-        .find(|d| d.spec.provides.as_bytes() == class || d.spec.name.as_bytes() == class)
+        .find(|d| selects(d, class))
         .ok_or(Error::NotFound)?;
     let (ours, theirs) = sys::channel_create()?;
     if let Err(e) = sys::channel_send(d.accept.0, client.as_bytes(), &[theirs]) {

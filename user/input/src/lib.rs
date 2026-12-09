@@ -4,6 +4,11 @@
 //! are USB HID usages (page 0x07, keyboard), whatever the hardware
 //! reports, so clients need no per-device tables.
 //!
+//! Pointers report an absolute position scaled to `0..=`[`POINTER_MAX`] on
+//! both axes (page [`PAGE_DESKTOP`], usage [`USAGE_POINTER`]) and buttons
+//! on page [`PAGE_BUTTON`] (usage 1 left, 2 right, 3 middle), each with the
+//! position at the time.
+//!
 //! The tables translate Linux input key codes (what virtio-input reports)
 //! and PC scan code set 1 (what the i8042 delivers with translation on).
 //! They cover the keys of a US 104-key keyboard.
@@ -16,20 +21,34 @@ mod tests;
 /// HID usage page of keyboard keys.
 pub const PAGE_KEYBOARD: u16 = 0x07;
 
-/// One key going down or up.
+/// HID usage page of pointer positions (Generic Desktop).
+pub const PAGE_DESKTOP: u16 = 0x01;
+/// Usage of an absolute pointer position on [`PAGE_DESKTOP`].
+pub const USAGE_POINTER: u16 = 0x01;
+/// HID usage page of pointer buttons.
+pub const PAGE_BUTTON: u16 = 0x09;
+/// Largest pointer coordinate (both axes run `0..=POINTER_MAX`).
+pub const POINTER_MAX: u16 = 32767;
+
+/// One key or button going down or up, or the pointer moving.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Event {
-    /// HID usage page ([`PAGE_KEYBOARD`]).
+    /// HID usage page ([`PAGE_KEYBOARD`], [`PAGE_DESKTOP`] or
+    /// [`PAGE_BUTTON`]).
     pub page: u16,
     /// HID usage within the page.
     pub usage: u16,
-    /// Pressed (true) or released.
+    /// Pressed (true) or released; false for pointer moves.
     pub pressed: bool,
+    /// Pointer events: the position, `0..=POINTER_MAX` on each axis.
+    pub x: u16,
+    /// See [`x`](Self::x).
+    pub y: u16,
 }
 
 impl Event {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 8;
+    pub const SIZE: usize = 12;
 
     /// A keyboard event.
     pub const fn key(usage: u16, pressed: bool) -> Self {
@@ -37,7 +56,37 @@ impl Event {
             page: PAGE_KEYBOARD,
             usage,
             pressed,
+            x: 0,
+            y: 0,
         }
+    }
+
+    /// The pointer now at (`x`, `y`).
+    pub const fn pointer(x: u16, y: u16) -> Self {
+        Self {
+            page: PAGE_DESKTOP,
+            usage: USAGE_POINTER,
+            pressed: false,
+            x,
+            y,
+        }
+    }
+
+    /// Pointer button `button` (1 left, 2 right, 3 middle) going down or up
+    /// with the pointer at (`x`, `y`).
+    pub const fn button(button: u16, pressed: bool, x: u16, y: u16) -> Self {
+        Self {
+            page: PAGE_BUTTON,
+            usage: button,
+            pressed,
+            x,
+            y,
+        }
+    }
+
+    /// A key or button press (the events that carry an intent).
+    pub fn is_press(&self) -> bool {
+        self.pressed && matches!(self.page, PAGE_KEYBOARD | PAGE_BUTTON)
     }
 
     /// Encodes into `out`.
@@ -45,7 +94,9 @@ impl Event {
         out[0..2].copy_from_slice(&self.page.to_le_bytes());
         out[2..4].copy_from_slice(&self.usage.to_le_bytes());
         out[4] = u8::from(self.pressed);
-        out[5..].fill(0);
+        out[5..8].fill(0);
+        out[8..10].copy_from_slice(&self.x.to_le_bytes());
+        out[10..12].copy_from_slice(&self.y.to_le_bytes());
     }
 
     /// Decodes from `b`.
@@ -54,8 +105,31 @@ impl Event {
             page: u16::from_le_bytes([b[0], b[1]]),
             usage: u16::from_le_bytes([b[2], b[3]]),
             pressed: b[4] != 0,
+            x: u16::from_le_bytes([b[8], b[9]]),
+            y: u16::from_le_bytes([b[10], b[11]]),
         }
     }
+}
+
+/// The button number (1 left, 2 right, 3 middle) of Linux key code `code`
+/// (`BTN_LEFT`, `BTN_RIGHT`, `BTN_MIDDLE`).
+pub fn button_from_linux(code: u16) -> Option<u16> {
+    match code {
+        0x110 => Some(1),
+        0x111 => Some(2),
+        0x112 => Some(3),
+        _ => None,
+    }
+}
+
+/// `value` on an axis running `min..=max`, scaled to `0..=POINTER_MAX`.
+pub fn scale_axis(value: i32, min: i32, max: i32) -> u16 {
+    if max <= min {
+        return 0;
+    }
+    let v = i64::from(value.clamp(min, max) - min);
+    let span = i64::from(max) - i64::from(min);
+    (v * i64::from(POINTER_MAX) / span) as u16
 }
 
 /// The keyboard usage of Linux key code `code` (virtio-input `EV_KEY`).

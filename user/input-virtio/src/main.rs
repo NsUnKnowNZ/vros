@@ -1,8 +1,12 @@
-//! `input-virtio`: the virtio-input keyboard driver. Started by `devmgr`
-//! with `device`, `domain` and `accept`. The device's event queue holds 64
-//! eight-byte buffers in a DMA buffer; each `EV_KEY` event becomes a HID
-//! usage event (`vros_input`) sent to every client. A client may call its
-//! channel (any message) to learn that the driver has taken it on.
+//! `input-virtio`: the virtio-input driver, for keyboards and absolute
+//! pointers (tablets). Started by `devmgr` with `device`, `domain` and
+//! `accept`. The device's event queue holds 64 eight-byte buffers in a DMA
+//! buffer. Each `EV_KEY` key becomes a HID usage event (`vros_input`); a
+//! device with absolute axes is a pointer, whose `EV_ABS` X and Y become one
+//! pointer event per report (scaled to `0..=POINTER_MAX`) and whose
+//! `BTN_LEFT`/`RIGHT`/`MIDDLE` become button events. Events go to every
+//! client. A client may call its channel (any message) to learn that the
+//! driver has taken it on.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -10,7 +14,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use vros_input::{Event, usage_from_linux};
+use vros_input::{Event, button_from_linux, scale_axis, usage_from_linux};
 use vros_rt::sys::{self, Handle, Registers};
 use vros_rt::{Error, WaitResult, env, pci, perm, println, signal};
 use vros_virtio::{Part, Queue, Transport};
@@ -21,7 +25,15 @@ static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
 vros_rt::entry!(main);
 
 const QUEUE_SIZE: u16 = 64;
+const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
+const EV_ABS: u16 = 3;
+/// virtio-input configuration selectors.
+const CFG_ID_NAME: u8 = 0x01;
+const CFG_EV_BITS: u8 = 0x11;
+const CFG_ABS_INFO: u8 = 0x12;
+/// Where the configuration's data starts.
+const CFG_DATA: usize = 8;
 const KEY_ACCEPT: u64 = 0;
 const KEY_IRQ: u64 = 1;
 const KEY_CLIENT: u64 = 1 << 32;
@@ -56,6 +68,8 @@ fn run(device: Handle, domain: Handle, accept: Handle) -> Result<(), (&'static s
     .map_err(at("enable decoding and bus mastering"))?;
     let transport = Transport::new(device).map_err(at("virtio transport"))?;
     transport.negotiate(0).map_err(at("feature negotiation"))?;
+    let name = device_name(&transport);
+    let axes = pointer_axes(&transport);
     let size = transport.queue_max(0).min(QUEUE_SIZE);
     let mut queue = Queue::new(domain, size).map_err(at("event queue"))?;
     let irq = sys::interrupt_bind(device, 0).map_err(at("MSI-X entry 0"))?;
@@ -86,7 +100,12 @@ fn run(device: Handle, domain: Handle, accept: Handle) -> Result<(), (&'static s
     let waitset = sys::waitset_create().map_err(at("waitset"))?;
     sys::waitset_add(waitset, accept, signal::READABLE, KEY_ACCEPT).map_err(at("wait"))?;
     sys::waitset_add(waitset, irq, signal::SIGNALED, KEY_IRQ).map_err(at("wait"))?;
-    println!("input-virtio: keyboard ready, {size} event buffers");
+    let kind = if axes.is_some() { "pointer" } else { "keyboard" };
+    println!("input-virtio: {kind} ready ({name}), {size} event buffers");
+    let mut pointer = Pointer {
+        axes: axes.unwrap_or_default(),
+        ..Pointer::default()
+    };
     let mut clients: Vec<Option<Handle>> = Vec::new();
     let mut results = [WaitResult::default(); 16];
     loop {
@@ -103,13 +122,7 @@ fn run(device: Handle, domain: Handle, accept: Handle) -> Result<(), (&'static s
                         let code = bufs.read::<u16>(at + 2).unwrap_or(0);
                         let value = bufs.read::<u32>(at + 4).unwrap_or(0);
                         give(&mut queue, &mut buffer_of, k);
-                        // value 2 is auto-repeat: not a new key change.
-                        if kind == EV_KEY
-                            && value < 2
-                            && let Some(usage) = usage_from_linux(code)
-                        {
-                            events.push(Event::key(usage, value == 1));
-                        }
+                        pointer.feed(kind, code, value, &mut events);
                     }
                     transport.notify(&queue);
                     let _ = sys::interrupt_ack(irq);
@@ -117,6 +130,87 @@ fn run(device: Handle, domain: Handle, accept: Handle) -> Result<(), (&'static s
                 }
                 k => answer(&mut clients, (k - KEY_CLIENT) as usize, waitset),
             }
+        }
+    }
+}
+
+/// The device's name (configuration `ID_NAME`).
+fn device_name(t: &Transport) -> alloc::string::String {
+    let len = select(t, CFG_ID_NAME, 0).min(64);
+    let bytes: Vec<u8> = (0..len).map(|i| t.config::<u8>(CFG_DATA + i)).collect();
+    alloc::string::String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Selects a configuration item; its size in bytes (0: the device has
+/// none).
+fn select(t: &Transport, sel: u8, subsel: u8) -> usize {
+    t.config_write::<u8>(0, sel);
+    t.config_write::<u8>(1, subsel);
+    usize::from(t.config::<u8>(2))
+}
+
+/// `(min, max)` of the X and Y axes if the device reports absolute
+/// positions (`EV_ABS` with `ABS_X` and `ABS_Y`).
+fn pointer_axes(t: &Transport) -> Option<[(i32, i32); 2]> {
+    let size = select(t, CFG_EV_BITS, EV_ABS as u8);
+    // ABS_X and ABS_Y are bits 0 and 1 of the first byte.
+    if size == 0 || t.config::<u8>(CFG_DATA) & 3 != 3 {
+        return None;
+    }
+    let mut axes = [(0, 0); 2];
+    for (axis, range) in axes.iter_mut().enumerate() {
+        if select(t, CFG_ABS_INFO, axis as u8) < 8 {
+            return None;
+        }
+        *range = (
+            t.config::<u32>(CFG_DATA) as i32,
+            t.config::<u32>(CFG_DATA + 4) as i32,
+        );
+    }
+    Some(axes)
+}
+
+/// Pointer state between reports.
+#[derive(Default)]
+struct Pointer {
+    axes: [(i32, i32); 2],
+    x: u16,
+    y: u16,
+    moved: bool,
+}
+
+impl Pointer {
+    /// Turns one virtio-input event into `vros_input` events.
+    fn feed(&mut self, kind: u16, code: u16, value: u32, events: &mut Vec<Event>) {
+        match kind {
+            // value 2 is auto-repeat: not a new key change.
+            EV_KEY if value < 2 => {
+                if let Some(usage) = usage_from_linux(code) {
+                    events.push(Event::key(usage, value == 1));
+                } else if let Some(button) = button_from_linux(code) {
+                    self.flush(events);
+                    events.push(Event::button(button, value == 1, self.x, self.y));
+                }
+            }
+            EV_ABS if code < 2 => {
+                let (min, max) = self.axes[usize::from(code)];
+                let v = scale_axis(value as i32, min, max);
+                if code == 0 {
+                    self.x = v;
+                } else {
+                    self.y = v;
+                }
+                self.moved = true;
+            }
+            EV_SYN => self.flush(events),
+            _ => {}
+        }
+    }
+
+    /// The pending move, if any.
+    fn flush(&mut self, events: &mut Vec<Event>) {
+        if core::mem::take(&mut self.moved) {
+            events.push(Event::pointer(self.x, self.y));
         }
     }
 }

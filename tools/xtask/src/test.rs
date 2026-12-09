@@ -928,6 +928,25 @@ fn m4_extra() -> Duration {
 fn m4_check(image: &build::Image, smp: u32) -> Result<bool> {
     // m4check asks for keys on each keyboard in turn.
     let mut hook = |line: &str| -> Vec<String> {
+        if line.contains("m4check: ready for pointer on") {
+            let abs = |axis: &str, value: u32| {
+                format!("{{\"type\":\"abs\",\"data\":{{\"axis\":\"{axis}\",\"value\":{value}}}}}")
+            };
+            let btn = |down: bool| {
+                format!(
+                    "{{\"execute\":\"input-send-event\",\"arguments\":{{\"events\":[{{\"type\":\"btn\",\"data\":{{\"button\":\"left\",\"down\":{down}}}}}]}}}}"
+                )
+            };
+            return vec![
+                format!(
+                    "{{\"execute\":\"input-send-event\",\"arguments\":{{\"events\":[{},{}]}}}}",
+                    abs("x", 16384),
+                    abs("y", 8192)
+                ),
+                btn(true),
+                btn(false),
+            ];
+        }
         let keys: &[&str] = if line.contains("m4check: ready for keys on input-virtio") {
             &["a", "b", "c"]
         } else if line.contains("m4check: ready for keys on input-ps2") {
@@ -1159,6 +1178,21 @@ fn supervisor_checks(session: &Session, checks: &mut Vec<Check>) {
         } else {
             "no keys line from m4check".into()
         },
+    });
+    let pointer = text
+        .iter()
+        .find_map(|l| l.split("m4check: pointer at ").nth(1));
+    checks.push(Check {
+        name: "a tablet move and click through QMP arrive from input-virtio (pointer and button events)",
+        ok: pointer.is_some(),
+        detail: pointer.map_or_else(
+            || {
+                text.iter()
+                    .find(|l| l.contains("m4check: FAILED: pointer"))
+                    .map_or("no pointer line from m4check".into(), |l| l.trim().to_string())
+            },
+            |p| format!("at {p}"),
+        ),
     });
     process_table_check(&text, checks);
     // A driver's stray DMA: blocked, logged with the pid of the driver
