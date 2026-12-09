@@ -1,10 +1,14 @@
 # The M13 soak (docs/plans/M13.md, step 7): `cargo xtask soak` on Linux with
-# KVM. Run by hand from the Actions tab; hosted jobs stop at 6 hours, so
-# the default is 3 hours (Andre's choice, 2026-12-09). The report is
-# printed to the job log as well as kept as an artifact.
+# KVM. Run by hand from the Actions tab, or by pushing a commit to a
+# branch named soak/<anything> (3 hours; a workflow can only be run by
+# hand once it is on main). Hosted jobs stop at 6 hours, so the default
+# is 3 hours (Andre's choice, 2026-12-09). The report is printed to the
+# job log as well as kept as an artifact.
 name: Soak
 
 on:
+  push:
+    branches: ['soak/**']
   workflow_dispatch:
     inputs:
       hours:
@@ -32,7 +36,7 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Soak
-        run: cargo xtask soak --hours "${{ inputs.hours }}"
+        run: cargo xtask soak --hours "${{ inputs.hours || '3' }}"
       - name: Report
         if: always()
         run: cat build/soak-report.txt | grep -v '^serial log' | head -n 40 || true

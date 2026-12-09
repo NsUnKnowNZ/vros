@@ -123,7 +123,15 @@ pub fn run() -> Result<bool> {
         println!("{}", l.trim());
     }
     let loader = after(&timeline, "bootloader ");
-    let kernel = after(&timeline, "kernel ");
+    // Less the 10 ms timer check that only test images (this one too) run
+    // before init: the default image does not.
+    let check_ms = session
+        .lines
+        .iter()
+        .find(|(_, l)| l.contains("boot phases"))
+        .and_then(|(_, l)| after(l, "timer-check "))
+        .unwrap_or(0.0);
+    let kernel = after(&timeline, "kernel ").map(|k| k - check_ms);
     let init_clock_us = after(&timeline, "clock ");
     let shell_clock_us = after(&ready, "clock ");
     let desktop_ms = match (loader, kernel, init_clock_us, shell_clock_us) {

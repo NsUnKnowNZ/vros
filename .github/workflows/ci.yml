@@ -12,6 +12,8 @@ name: CI
 # tab (workflow_dispatch) when needed.
 on:
   push:
+    # soak/* and release/* branches run only soak.yml or release.yml.
+    branches-ignore: ['soak/**', 'release/**']
     paths-ignore:
       - 'docs/**'
       - '**/*.md'

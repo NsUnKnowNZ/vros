@@ -292,7 +292,16 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         Mode::Test { smp, .. } => *smp,
     };
     cmd.arg("-smp").arg(smp.to_string());
-    let cpu = std::env::var("VROS_QEMU_CPU").unwrap_or_else(|_| "max".into());
+    // With KVM, an invariant TSC lets QEMU state the TSC and APIC bus rates
+    // in CPUID leaf 0x40000010 (vmware-cpuid-freq, on by default), so the
+    // kernel need not measure them at boot (M13 step 6).
+    let cpu = std::env::var("VROS_QEMU_CPU").unwrap_or_else(|_| {
+        if accelerators().first().is_some_and(|a| a == "kvm") {
+            "max,+invtsc".into()
+        } else {
+            "max".into()
+        }
+    });
     cmd.args(["-cpu", &cpu]);
     for accel in accelerators() {
         cmd.args(["-accel", &accel]);

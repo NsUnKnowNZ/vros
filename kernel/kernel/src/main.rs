@@ -61,7 +61,7 @@ fn main(boot_info: u64) -> ! {
     vros_keel::qemu::set_test_image(test_image);
 
     // Where boot time goes (docs/plans/M13.md step 6): each phase's end.
-    let mut phases: [(&str, u64); 10] = [("", 0); 10];
+    let mut phases: [(&str, u64); 11] = [("", 0); 11];
     let mut np = 0;
     let mut phase = |name: &'static str| {
         if np < phases.len() {
@@ -134,6 +134,9 @@ fn main(boot_info: u64) -> ! {
     phase("iommu");
     if test_image {
         timer_check();
+        // Its own phase: test images only, so the metrics run leaves it
+        // out of kernel entry to init.
+        phase("timer-check");
     }
 
     if info.flags & FLAG_KERNEL_TESTS != 0 {

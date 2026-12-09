@@ -1,10 +1,14 @@
 # The acceptance run for a release (docs/plans/M13.md, step 7): every exit
 # test, M1 to M13, and the metrics run in one job on Linux with KVM
 # (`cargo xtask test --all`, one report in build/acceptance.txt). Run by
-# hand from the Actions tab before tagging a release.
+# hand from the Actions tab before tagging a release, or by pushing the
+# candidate to a branch named release/<anything> (a workflow can only be
+# run by hand once it is on main).
 name: Release acceptance
 
 on:
+  push:
+    branches: ['release/**']
   workflow_dispatch:
 
 permissions:
