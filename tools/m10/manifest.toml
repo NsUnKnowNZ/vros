@@ -4,7 +4,10 @@
 # seconds; `shell` (the same program; `audio` lets only the client named
 # shell change another program's volume, as the real shell's `vros audio
 # volume` does) sets the tone to 50% after CHANGESECONDS seconds, then
-# prints the audio panel once the tone has played out.
+# prints the audio panel once the tone has played out. `audio` writes
+# LEADPERIODS periods (10 ms each) ahead of the device: 4 with hardware
+# acceleration, more under TCG, where a thread's wake-up can be tens of
+# milliseconds late (docs/plans/M10.md).
 
 [[service]]
 name = "devmgr"
@@ -19,6 +22,7 @@ processes = 8
 name = "audio"
 image = "bin/audio"
 reason = "plays programs' sound: a mixer with per-stream and master volume"
+args = ["--lead", "LEADPERIODS"]
 capabilities = ["connect:devmgr", "accept"]
 depends = ["devmgr"]
 restart = "always"

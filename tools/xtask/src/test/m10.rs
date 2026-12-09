@@ -205,7 +205,11 @@ pub fn run() -> Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(600);
     let change = seconds / 2;
-    build::set_m10_times(seconds, change);
+    // TCG delays a thread's wake-up by up to ~70 ms at times (M5's
+    // reservation checks saw 56-70 ms on Windows CI), so there `audio`
+    // writes further ahead; the period stays 10 ms.
+    let lead = if qemu::accelerated() { 4 } else { 12 };
+    build::set_m10_times(seconds, change, lead);
     let image = build::image(build::Kind::M10, None)?;
     println!("M10 image: {}", image.summary());
     let wav = root().join("build").join("m10.wav");
@@ -372,7 +376,7 @@ pub fn run() -> Result<()> {
     let ok = checks.iter().all(|c| c.ok);
     let report = session_report(
         &format!(
-            "VROS M10 audio, 4 CPU(s) ({}), {seconds} s tone\nimage sha256 {}",
+            "VROS M10 audio, 4 CPU(s) ({}), {seconds} s tone, lead {lead} periods\nimage sha256 {}",
             accel_label(),
             image.sha256
         ),

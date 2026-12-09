@@ -42,10 +42,10 @@ const MS: u64 = 1_000_000;
 /// Frames per period: 10 ms.
 const PERIOD: u32 = 480;
 const PERIOD_NS: u64 = 10 * MS;
-/// Periods in the device's ring.
-const DEVICE_PERIODS: u32 = 8;
+/// Periods in the device's ring (the lead can be up to one less).
+const DEVICE_PERIODS: u32 = 16;
 /// Periods in a stream's ring.
-const STREAM_PERIODS: u32 = 8;
+const STREAM_PERIODS: u32 = 16;
 /// How long the device keeps running after the last stream ends.
 const IDLE_STOP_NS: u64 = 1000 * MS;
 /// First retry interval for the driver; it doubles up to a minute, so a
@@ -146,7 +146,7 @@ fn run() -> Result<(), String> {
                 .next()
                 .and_then(|v| core::str::from_utf8(v).ok()?.parse().ok())
                 .filter(|l| (2..DEVICE_PERIODS).contains(l))
-                .ok_or("--lead wants a number of periods from 2 to 7")?;
+                .ok_or("--lead wants a number of periods from 2 to 15")?;
         }
     }
     let reserved = match env::capability("reservation") {

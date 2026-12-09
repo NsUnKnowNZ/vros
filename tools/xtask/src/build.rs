@@ -322,12 +322,18 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             .into_bytes();
     }
     if kind == Kind::M10 {
-        // How long the tone plays and when its volume changes (the test
-        // sets them; `cargo xtask build --m10` plays 600 s, change at 300).
-        let (seconds, change) = M10_TIMES.lock().ok().and_then(|t| *t).unwrap_or((600, 300));
+        // How long the tone plays, when its volume changes and how many
+        // periods `audio` writes ahead (the test sets them; `cargo xtask
+        // build --m10` plays 600 s, changes at 300, lead 4).
+        let (seconds, change, lead) = M10_TIMES
+            .lock()
+            .ok()
+            .and_then(|t| *t)
+            .unwrap_or((600, 300, 4));
         manifest = String::from_utf8_lossy(&manifest)
             .replace("TONESECONDS", &seconds.to_string())
             .replace("CHANGESECONDS", &change.to_string())
+            .replace("LEADPERIODS", &lead.to_string())
             .into_bytes();
     }
     let role = match kind {
@@ -546,13 +552,13 @@ pub fn set_m9_ports(http: u16, dns: u16, udp: u16) {
     }
 }
 
-static M10_TIMES: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+static M10_TIMES: std::sync::Mutex<Option<(u32, u32, u32)>> = std::sync::Mutex::new(None);
 
-/// How many seconds the M10 image's tone plays, and after how many its
-/// volume changes.
-pub fn set_m10_times(seconds: u32, change: u32) {
+/// How many seconds the M10 image's tone plays, after how many its volume
+/// changes, and `audio`'s lead in periods.
+pub fn set_m10_times(seconds: u32, change: u32, lead: u32) {
     if let Ok(mut t) = M10_TIMES.lock() {
-        *t = Some((seconds, change));
+        *t = Some((seconds, change, lead));
     }
 }
 
