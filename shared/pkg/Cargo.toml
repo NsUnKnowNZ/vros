@@ -1,0 +1,20 @@
+[package]
+name = "vros-pkg"
+description = "Packages (docs/plans/M14.md): package.toml, the signed repository index, system.toml and system.lock, resolution and generations."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-archive = { path = "../archive" }
+vros-blake3 = { path = "../blake3" }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+ed25519-dalek = { version = "3", default-features = false }
+
+[dev-dependencies]
+vros-archive = { path = "../archive", features = ["alloc"] }
+
+[lints]
+workspace = true
