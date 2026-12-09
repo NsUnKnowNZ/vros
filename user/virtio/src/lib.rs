@@ -196,6 +196,13 @@ impl Transport {
         Ok(accepted)
     }
 
+    /// Signals configuration changes on MSI-X entry `vector`; false if the
+    /// device refused it.
+    pub fn config_vector(&self, vector: u16) -> bool {
+        self.common_write::<u16>(CONFIG_MSIX_VECTOR, vector);
+        self.common_read::<u16>(CONFIG_MSIX_VECTOR) == vector
+    }
+
     /// Largest size queue `index` supports (0: no such queue).
     pub fn queue_max(&self, index: u16) -> u16 {
         self.common_write::<u16>(QUEUE_SELECT, index);

@@ -52,6 +52,24 @@
 //!   their handling to the caller; with a charge, the display also bills
 //!   the frames it composes for this client alone (commits and moves of
 //!   its surfaces only) to it.
+//!
+//! Outputs (M12, docs/plans/M12.md). Every enabled output shows part of one
+//! plane of physical pixels: outputs sit left to right in output order, at
+//! [`OutputInfo::x`]; `PLACE` positions are in that plane. `OUTPUT` answers
+//! the first enabled output.
+//!
+//! - [`op::OUTPUTS`]: `count` (`u32`), then that many [`OutputInfo`].
+//! - [`op::MODES`] `(output)`: `count`, then that many [`Mode`] (largest
+//!   first).
+//! - [`op::CONFIGURE`] `(output, width, height, refresh_mhz, scale_milli)`:
+//!   window manager only: a mode from `MODES` (0s keep the mode) and a
+//!   scale from 1000 to 3000 in steps of 50 (0 keeps it). `display` then
+//!   measures the re-layout: frames until every window-manager surface on
+//!   the output has been committed again.
+//! - [`op::STATS`] `(reset, output)`: as before, for one output (default
+//!   the first), with a frame-time histogram.
+//! - The window manager's event is also set when an output comes, goes or
+//!   changes.
 
 /// Request codes.
 pub mod op {
@@ -68,6 +86,9 @@ pub mod op {
     pub const PLACE_ANY: u32 = 11;
     pub const MOVE_ANY: u32 = 12;
     pub const CHARGE: u32 = 13;
+    pub const OUTPUTS: u32 = 14;
+    pub const MODES: u32 = 15;
+    pub const CONFIGURE: u32 = 16;
 }
 
 /// The client name of the one connection that may be the window manager.
@@ -162,10 +183,15 @@ pub struct Stats {
     pub max_us: u32,
     /// Mean damaged pixels per frame.
     pub damage_px: u32,
+    /// Frames by frame time: up to 1, 2, 4, 8, 16.7 and 33.3 ms, then more.
+    pub histogram: [u32; HISTOGRAM.len() + 1],
 }
 
+/// Upper bounds of [`Stats::histogram`]'s buckets, microseconds.
+pub const HISTOGRAM: [u32; 6] = [1_000, 2_000, 4_000, 8_000, 16_667, 33_333];
+
 impl Stats {
-    pub const SIZE: usize = 32;
+    pub const SIZE: usize = 32 + 4 * (HISTOGRAM.len() + 1);
 
     pub fn encode(&self) -> [u8; Self::SIZE] {
         let mut out = [0u8; Self::SIZE];
@@ -175,6 +201,9 @@ impl Stats {
         out[20..24].copy_from_slice(&self.p99_us.to_le_bytes());
         out[24..28].copy_from_slice(&self.max_us.to_le_bytes());
         out[28..32].copy_from_slice(&self.damage_px.to_le_bytes());
+        for (i, n) in self.histogram.iter().enumerate() {
+            out[32 + 4 * i..36 + 4 * i].copy_from_slice(&n.to_le_bytes());
+        }
         out
     }
 
@@ -187,9 +216,110 @@ impl Stats {
             p99_us: r.u32()?,
             max_us: r.u32()?,
             damage_px: r.u32()?,
+            histogram: {
+                let mut h = [0; HISTOGRAM.len() + 1];
+                for n in &mut h {
+                    *n = r.u32()?;
+                }
+                h
+            },
         })
     }
 }
+
+/// One output (`op::OUTPUTS`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OutputInfo {
+    /// Its number (the device's scanout).
+    pub index: u32,
+    /// Where it starts in the plane (physical pixels).
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub scale_milli: u32,
+    pub refresh_mhz: u32,
+    /// How many modes `MODES` lists for it.
+    pub modes: u32,
+}
+
+impl OutputInfo {
+    pub const SIZE: usize = 32;
+
+    pub fn encode(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        let words = [
+            self.index,
+            self.x as u32,
+            self.y as u32,
+            self.width,
+            self.height,
+            self.scale_milli,
+            self.refresh_mhz,
+            self.modes,
+        ];
+        for (i, v) in words.into_iter().enumerate() {
+            out[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let mut r = Reader::new(b);
+        Some(OutputInfo {
+            index: r.u32()?,
+            x: r.i32()?,
+            y: r.i32()?,
+            width: r.u32()?,
+            height: r.u32()?,
+            scale_milli: r.u32()?,
+            refresh_mhz: r.u32()?,
+            modes: r.u32()?,
+        })
+    }
+
+    /// Its scale as a factor.
+    pub fn scale(&self) -> f32 {
+        self.scale_milli as f32 / 1000.0
+    }
+}
+
+/// A mode (`op::MODES`): size in pixels, refresh rate in millihertz.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+}
+
+impl Mode {
+    pub const SIZE: usize = 12;
+
+    pub fn encode(&self) -> [u8; Self::SIZE] {
+        let mut out = [0u8; Self::SIZE];
+        for (i, v) in [self.width, self.height, self.refresh_mhz]
+            .into_iter()
+            .enumerate()
+        {
+            out[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let mut r = Reader::new(b);
+        Some(Mode {
+            width: r.u32()?,
+            height: r.u32()?,
+            refresh_mhz: r.u32()?,
+        })
+    }
+}
+
+/// Most modes `MODES` lists for one output.
+pub const MAX_MODES: usize = 32;
+/// Most outputs.
+pub const MAX_OUTPUTS: usize = 16;
 
 /// Reads little-endian fields in order.
 #[derive(Debug)]

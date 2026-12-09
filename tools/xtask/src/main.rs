@@ -24,6 +24,7 @@ mod qemu;
 mod screen;
 mod sysroot;
 mod test;
+mod vnc;
 mod volume;
 
 use std::path::{Path, PathBuf};
@@ -116,6 +117,8 @@ fn main() -> ExitCode {
                 build::Kind::M10
             } else if flag("--m11") {
                 build::Kind::M11
+            } else if flag("--m12") {
+                build::Kind::M12
             } else {
                 build::Kind::Normal
             };
@@ -158,6 +161,7 @@ fn main() -> ExitCode {
         Some("test") if flag("--m9") => test::run_m9(),
         Some("test") if flag("--m10") => test::run_m10(),
         Some("test") if flag("--m11") => test::run_m11(flag("--bless")),
+        Some("test") if flag("--m12") => test::run_m12(flag("--bless")),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),

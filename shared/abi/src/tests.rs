@@ -144,7 +144,7 @@ fn block_info_round_trips_and_ring_fits() {
 
 #[test]
 fn display_records_round_trip() {
-    use crate::dispproto::{Output, Stats, Writer};
+    use crate::dispproto::{Mode, Output, OutputInfo, Stats, Writer};
     let o = Output {
         width: 1920,
         height: 1080,
@@ -159,9 +159,27 @@ fn display_records_round_trip() {
         p99_us: 2100,
         max_us: 3900,
         damage_px: 120_000,
+        histogram: [3000, 500, 90, 9, 1, 0, 0],
     };
     assert_eq!(Stats::decode(&s.encode()), Some(s));
-    assert_eq!(Stats::decode(&[0; 31]), None);
+    assert_eq!(Stats::decode(&[0; Stats::SIZE - 1]), None);
+    let i = OutputInfo {
+        index: 1,
+        x: 1920,
+        y: 0,
+        width: 2560,
+        height: 1440,
+        scale_milli: 1500,
+        refresh_mhz: 60_000,
+        modes: 9,
+    };
+    assert_eq!(OutputInfo::decode(&i.encode()), Some(i));
+    let m = Mode {
+        width: 2560,
+        height: 1440,
+        refresh_mhz: 74_999,
+    };
+    assert_eq!(Mode::decode(&m.encode()), Some(m));
     let mut w = Writer::<8>::new();
     w.u32(7).i32(-1).u32(9);
     assert_eq!(w.bytes(), &[7, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]);

@@ -299,6 +299,8 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         Kind::M9 => root().join("tools").join("m9").join("manifest.toml"),
         Kind::M10 => root().join("tools").join("m10").join("manifest.toml"),
         Kind::M11 => root().join("tools").join("m11").join("manifest.toml"),
+        Kind::M12 => root().join("tools").join("m12").join("manifest.toml"),
+        Kind::M12Anim => root().join("tools").join("m12").join("anim.toml"),
         _ => root().join("system").join("manifest.toml"),
     };
     let mut manifest = read(&manifest)?;
@@ -335,6 +337,13 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             .replace("TONESECONDS", &seconds.to_string())
             .replace("CHANGESECONDS", &change.to_string())
             .replace("LEADPERIODS", &lead.to_string())
+            .into_bytes();
+    }
+    if kind == Kind::M12Anim {
+        // How long the animation runs (VROS_M12_SECONDS shortens it).
+        let seconds = std::env::var("VROS_M12_SECONDS").unwrap_or_else(|_| "60".into());
+        manifest = String::from_utf8_lossy(&manifest)
+            .replace("SECONDS", &seconds)
             .into_bytes();
     }
     let role = match kind {
@@ -520,7 +529,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     if kind != Kind::M4 {
         owned.retain(|(path, _, _)| path != "bin/m4check");
     }
-    if kind != Kind::M5 {
+    if kind != Kind::M5 && kind != Kind::M12Anim {
         owned.retain(|(path, _, _)| path != "bin/m5check");
     }
     if kind != Kind::M6 {
@@ -633,6 +642,12 @@ pub enum Kind {
     /// `build/vros-m11.img`: the system with the real shell on a USB
     /// machine (`tools/m11/manifest.toml`, the M11 exit criterion).
     M11,
+    /// `build/vros-m12.img`: the shell on two outputs
+    /// (`tools/m12/manifest.toml`, the M12 exit criterion).
+    M12,
+    /// `build/vros-m12-anim.img`: `m5check --outputs`, an animation on
+    /// two outputs at once (`tools/m12/anim.toml`).
+    M12Anim,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -679,7 +694,9 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         | Kind::M8Crash
         | Kind::M9
         | Kind::M10
-        | Kind::M11 => Some(system_archive(&target_dir, kind)?),
+        | Kind::M11
+        | Kind::M12
+        | Kind::M12Anim => Some(system_archive(&target_dir, kind)?),
         _ => None,
     };
     let (boot, kernel, init) = (read(&boot)?, read(&kernel)?, read(&init)?);
@@ -741,6 +758,8 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M9 => "vros-m9.img".into(),
         Kind::M10 => "vros-m10.img".into(),
         Kind::M11 => "vros-m11.img".into(),
+        Kind::M12 => "vros-m12.img".into(),
+        Kind::M12Anim => "vros-m12-anim.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

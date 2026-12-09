@@ -15,6 +15,7 @@ bench = false
 libm = "0.2"
 vros-rt = { path = "../rt" }
 vros-virtio = { path = "../virtio" }
+vros-edid = { path = "../../shared/edid" }
 vros-tokens = { path = "../../ui/tokens" }
 vros-ui = { path = "../../ui/ui" }
 

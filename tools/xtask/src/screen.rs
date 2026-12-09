@@ -159,3 +159,11 @@ pub fn qmp(port: u16, commands: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+/// QMP `screendump` of one head of the two-output display (`video0`).
+pub fn screendump_head_command(path: &Path, head: u32) -> String {
+    let file = path.to_string_lossy().replace('\\', "\\\\");
+    format!(
+        "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\",\"device\":\"video0\",\"head\":{head}}}}}"
+    )
+}

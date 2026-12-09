@@ -1,0 +1,54 @@
+# Manifest of the M12 desktop test image (`cargo xtask test --m12`,
+# docs/plans/M12.md step 6): the real shell on two outputs, the first at
+# scale 1.0 and the second (plugged by the harness) at 1.5.
+
+[[service]]
+name = "fs"
+image = "bin/fs"
+reason = "file service for the boot archive"
+args = ["{boot-archive}", "{accept}"]
+capabilities = ["boot-archive", "accept"]
+restart = "always"
+threads = 4
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept", "sched-control"]
+restart = "always"
+memory_mib = 256
+processes = 32
+
+[[service]]
+name = "input"
+image = "bin/input"
+reason = "keyboard and pointer events, the keymap and intents"
+capabilities = ["connect:devmgr", "accept", "intent-mint", "boot-archive"]
+depends = ["devmgr"]
+restart = "always"
+
+[[service]]
+name = "shell"
+image = "bin/shell"
+reason = "tasks, windows, the rail, the Command surface and the switcher"
+capabilities = ["boot-archive", "connect:devmgr", "connect:input", "spawn", "inspect", "namespace:fs"]
+depends = ["devmgr", "input"]
+restart = "never"
+memory_mib = 256
+processes = 32
+
+[[driver]]
+name = "input-virtio"
+image = "bin/input-virtio"
+pci = { vendor = 0x1af4, device = 0x1052 }
+provides = "input"
+
+[[driver]]
+name = "display"
+image = "bin/display"
+pci = { vendor = 0x1af4, device = 0x1050 }
+provides = "display"
+args = ["--scale", "1.0,1.5"]
+memory_mib = 192
+reserve = { budget_us = 4000, period_us = 16667 }

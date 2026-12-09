@@ -14,7 +14,14 @@
 //! the window manager (`dispproto::op::WM`); it then places every client's
 //! surfaces, and others may no longer place their own.
 //!
-//! Arguments: `--scale <s>` (the output scale clients are told, default 1).
+//! Outputs (M12, docs/plans/M12.md): every enabled scanout is an output
+//! with its own mode, vblank grid, damage and frame-time record; outputs
+//! sit left to right in one plane of physical pixels that surfaces are
+//! placed in. Outputs that come or go raise the device's configuration
+//! interrupt.
+//!
+//! Arguments: `--scale <s>[,<s>...]` (the scale clients are told, per
+//! output, the last repeated; default 1).
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -26,7 +33,10 @@ mod gpu;
 
 use alloc::vec::Vec;
 use comp::{Animation, Record, Surface};
-use vros_rt::dispproto::{MAX_RECTS, MAX_SIDE, OPAQUE, Output, Reader, SurfaceInfo, WM_CLIENT, op};
+use vros_rt::dispproto::{
+    MAX_MODES, MAX_RECTS, MAX_SIDE, Mode, OPAQUE, Output, OutputInfo, Reader, SurfaceInfo,
+    WM_CLIENT, op,
+};
 use vros_rt::sys::{self, Handle};
 use vros_rt::{Error, WaitResult, env, perm, println, rights, signal};
 use vros_tokens::Tokens;
@@ -38,13 +48,13 @@ static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
 
 vros_rt::entry!(main);
 
-const PERIOD_NS: u64 = 16_666_667;
 const REFRESH_MHZ: u32 = 60_000;
 const CONNECTIONS_MAX: usize = 32;
 const SURFACES_PER_CLIENT: usize = 16;
 
 const KEY_ACCEPT: u64 = 0;
 const KEY_CONN: u64 = 1;
+const KEY_CONFIG: u64 = u64::MAX;
 
 struct Conn {
     channel: Handle,
@@ -56,23 +66,78 @@ struct Conn {
     charge: Option<Handle>,
 }
 
+/// A re-layout being measured (`CONFIGURE`): since when, and frames shown.
+#[derive(Clone, Copy)]
+struct Relayout {
+    since_ns: u64,
+    scale_milli: u32,
+}
+
+/// An enabled output.
+struct Out {
+    /// Where it starts in the plane.
+    x: i32,
+    width: u32,
+    height: u32,
+    scale_milli: u32,
+    refresh_mhz: u32,
+    period_ns: u64,
+    /// Its vblank grid starts here.
+    epoch_ns: u64,
+    /// Its area to recompose at its next frame (output coordinates).
+    damage: Damage,
+    record: Record,
+    /// The size the device prefers, and the modes it may show.
+    preferred: (u32, u32),
+    modes: Vec<Mode>,
+    relayout: Option<Relayout>,
+}
+
+impl Out {
+    fn rect(&self) -> Rect {
+        Rect::new(self.x, 0, self.width as i32, self.height as i32)
+    }
+
+    /// Its next vblank after `now`.
+    fn next_vblank(&self, now: u64) -> u64 {
+        let since = now.saturating_sub(self.epoch_ns);
+        self.epoch_ns + since.div_ceil(self.period_ns).max(1) * self.period_ns
+    }
+
+    fn info(&self, index: usize) -> OutputInfo {
+        OutputInfo {
+            index: index as u32,
+            x: self.x,
+            y: 0,
+            width: self.width,
+            height: self.height,
+            scale_milli: self.scale_milli,
+            refresh_mhz: self.refresh_mhz,
+            modes: self.modes.len() as u32,
+        }
+    }
+}
+
+fn period(refresh_mhz: u32) -> u64 {
+    1_000_000_000_000 / u64::from(refresh_mhz.max(1000))
+}
+
 struct Display {
     gpu: gpu::Gpu,
-    output: Output,
+    /// By scanout.
+    outputs: Vec<Option<Out>>,
+    /// The scale each output starts at (`--scale`), the last repeated.
+    scales: Vec<u32>,
     background: Paint,
     waitset: Handle,
     conns: Vec<Option<Conn>>,
     generation: u64,
     surfaces: Vec<Surface>,
     next_id: u32,
-    /// Output area to recompose at the next frame.
-    damage: Damage,
-    /// The vblank grid starts here.
-    epoch_ns: u64,
-    record: Record,
     /// The window manager's connection (slot, generation) and the event
-    /// it is told about surface changes by.
+    /// it is told about surface and output changes by.
     wm: Option<((usize, u64), Handle)>,
+    reserved: bool,
 }
 
 fn main() -> i32 {
@@ -94,7 +159,6 @@ fn main() -> i32 {
         },
         None => false,
     };
-    let scale_milli = scale_argument().unwrap_or(1000);
     let gpu = match gpu::Gpu::new(device, domain) {
         Ok(g) => g,
         Err(e) => {
@@ -108,58 +172,53 @@ fn main() -> i32 {
     };
     let tokens = Tokens::base();
     let mut d = Display {
-        output: Output {
-            width: gpu.width,
-            height: gpu.height,
-            scale_milli,
-            refresh_mhz: REFRESH_MHZ,
-        },
+        outputs: (0..gpu.scanouts).map(|_| None).collect(),
         gpu,
+        scales: scale_argument(),
         background: Paint::from(&tokens.surface.sunken),
         waitset,
         conns: Vec::new(),
         generation: 0,
         surfaces: Vec::new(),
         next_id: 1,
-        damage: Damage::new(),
-        epoch_ns: vros_rt::clock_ns(),
-        record: Record::default(),
         wm: None,
+        reserved,
     };
-    // The first frame: the background everywhere.
-    d.damage.add(d.full());
-    if let Err(e) = d.frame(d.epoch_ns, d.epoch_ns + PERIOD_NS, false) {
-        println!("display: present: {e}");
+    if let Err(e) = d.outputs_changed() {
+        println!("display: {e}");
+        return 1;
+    }
+    if d.outputs.iter().all(Option::is_none) {
+        println!("display: {}", gpu::GpuError::NoOutput);
         return 1;
     }
     if sys::waitset_add(waitset, accept, signal::READABLE, KEY_ACCEPT).is_err() {
         println!("display: cannot wait");
         return 1;
     }
-    println!(
-        "display: {}x{} at scale {}.{:03}, 60 Hz, virtio-gpu 2D{}",
-        d.output.width,
-        d.output.height,
-        scale_milli / 1000,
-        scale_milli % 1000,
-        if reserved { ", reserved CPU time" } else { "" }
-    );
+    if let Some(irq) = d.gpu.config_irq {
+        let _ = sys::waitset_add(waitset, irq, signal::SIGNALED, KEY_CONFIG);
+    }
     d.run(accept)
 }
 
-/// `--scale <s>` as thousandths (1 to 4).
-fn scale_argument() -> Option<u32> {
+/// `--scale <s>[,<s>...]` as thousandths (1 to 3, steps of 0.05).
+fn scale_argument() -> Vec<u32> {
     let mut args = env::args();
     while let Some(a) = args.next() {
         if a == b"--scale" {
-            let s = core::str::from_utf8(args.next()?).ok()?;
-            let v: f32 = s.parse().ok()?;
-            return (1.0..=4.0)
-                .contains(&v)
-                .then_some(libm::roundf(v * 1000.0) as u32);
+            let Some(list) = args.next().and_then(|l| core::str::from_utf8(l).ok()) else {
+                break;
+            };
+            return list
+                .split(',')
+                .filter_map(|s| s.trim().parse::<f32>().ok())
+                .filter(|v| (1.0..=3.0).contains(v))
+                .map(|v| (libm::roundf(v * 20.0) as u32) * 50)
+                .collect();
         }
     }
-    None
+    Vec::new()
 }
 
 /// A copy of `h` for a client (no `EXECUTE`, no `MANAGE`).
@@ -168,22 +227,27 @@ fn copy(h: Handle) -> Result<Handle, Error> {
     sys::handle_duplicate(h, r & !(rights::EXECUTE | rights::MANAGE))
 }
 
-impl Display {
-    fn full(&self) -> Rect {
-        Rect::new(0, 0, self.output.width as i32, self.output.height as i32)
-    }
+fn scale_text(milli: u32) -> (u32, u32) {
+    (milli / 1000, milli % 1000)
+}
 
+impl Display {
     fn run(&mut self, accept: Handle) -> i32 {
         let mut results = [WaitResult::default(); 16];
         loop {
-            // Wake at the next vblank only if there is something to show.
-            let deadline = if self.busy() {
-                let now = vros_rt::clock_ns();
-                let since = now.saturating_sub(self.epoch_ns);
-                self.epoch_ns + since.div_ceil(PERIOD_NS).max(1) * PERIOD_NS
+            // Wake at an output's next vblank only if there is something
+            // to show.
+            let now = vros_rt::clock_ns();
+            let due: Vec<(usize, u64)> = if self.busy() {
+                self.outputs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, o)| o.as_ref().map(|o| (i, o.next_vblank(now))))
+                    .collect()
             } else {
-                0
+                Vec::new()
             };
+            let deadline = due.iter().map(|&(_, d)| d).min().unwrap_or(0);
             let n = match sys::waitset_wait(self.waitset, &mut results, deadline) {
                 Ok(n) => n,
                 Err(Error::TimedOut) => 0,
@@ -195,37 +259,276 @@ impl Display {
             for r in &results[..n] {
                 match r.key {
                     KEY_ACCEPT => self.accept(accept),
+                    KEY_CONFIG => {
+                        if self.gpu.take_events() & gpu::EVENT_DISPLAY != 0
+                            && let Err(e) = self.outputs_changed()
+                        {
+                            println!("display: outputs: {e}");
+                        }
+                    }
                     k => self.request((k - KEY_CONN) as usize),
                 }
             }
             let now = vros_rt::clock_ns();
-            if deadline != 0 && now >= deadline {
-                // Late wake-ups skip vblanks: aim at the next one still
-                // ahead, and count the frame missed if it ends after it.
-                let target = deadline + ((now - deadline) / PERIOD_NS + 1) * PERIOD_NS;
-                if let Err(e) = self.frame(deadline, target, true) {
-                    println!("display: present: {e}");
-                    return 1;
+            for (i, d) in due {
+                let Some(period) = self
+                    .outputs
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .map(|o| o.period_ns)
+                else {
+                    continue;
+                };
+                if now >= d {
+                    // Late wake-ups skip vblanks: aim at the next one still
+                    // ahead, and count the frame missed if it ends after it.
+                    let target = d + ((now - d) / period + 1) * period;
+                    if let Err(e) = self.frame(i, d, target, true) {
+                        println!("display: present on output {i}: {e}");
+                        return 1;
+                    }
                 }
             }
         }
     }
 
-    /// Something waits for the next frame.
+    /// Something waits for a frame.
     fn busy(&self) -> bool {
-        !self.damage.is_empty()
+        self.outputs.iter().flatten().any(|o| !o.damage.is_empty())
             || self
                 .surfaces
                 .iter()
                 .any(|s| s.pending.is_some() || s.animation.is_some())
     }
 
-    /// Makes the frame for `vblank`, shown by `target`: applies commits and
-    /// animations, recomposes the damage and presents it.
-    fn frame(&mut self, vblank: u64, target: u64, record: bool) -> Result<(), gpu::GpuError> {
+    /// Adds `r` (plane coordinates) to every output it touches.
+    fn damage(&mut self, r: Rect) {
+        for o in self.outputs.iter_mut().flatten() {
+            let part = r.intersect(&o.rect());
+            if !part.is_empty() {
+                o.damage.add(part.offset(-o.x, 0));
+            }
+        }
+    }
+
+    /// Re-reads which outputs are enabled: sets up new ones at their
+    /// preferred size, drops gone ones, lays the plane out again.
+    fn outputs_changed(&mut self) -> Result<(), gpu::GpuError> {
+        let enabled = self.gpu.display_info()?;
+        let mut changed = false;
+        for i in 0..self.outputs.len() {
+            let now = enabled
+                .iter()
+                .find(|e| e.0 as usize == i)
+                .map(|e| (e.1, e.2));
+            let was = self.outputs[i].as_ref().map(|o| o.preferred);
+            if now == was {
+                continue;
+            }
+            changed = true;
+            if was.is_some() {
+                self.outputs[i] = None;
+                self.gpu.disable(i as u32)?;
+                if now.is_none() {
+                    println!("display: output {i} left");
+                }
+            }
+            if let Some((w, h)) = now {
+                self.add_output(i, w, h)?;
+            }
+        }
+        if changed {
+            self.layout();
+            self.surfaces_changed();
+        }
+        Ok(())
+    }
+
+    /// Shows output `i` at `w × h`, 60 Hz.
+    fn add_output(&mut self, i: usize, w: u32, h: u32) -> Result<(), gpu::GpuError> {
+        let mut modes: Vec<Mode> = self
+            .gpu
+            .edid(i as u32)
+            .and_then(|b| vros_edid::parse(&b))
+            .map(|e| e.modes)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|m| m.width <= w && m.height <= h)
+            .map(|m| Mode {
+                width: m.width,
+                height: m.height,
+                refresh_mhz: m.refresh_mhz,
+            })
+            .collect();
+        modes.push(Mode {
+            width: w,
+            height: h,
+            refresh_mhz: REFRESH_MHZ,
+        });
+        modes.sort_unstable_by(|a, b| b.cmp(a));
+        modes.dedup();
+        modes.truncate(MAX_MODES);
+        self.gpu.set_mode(i as u32, w, h)?;
+        let scale_milli = self
+            .scales
+            .get(i)
+            .or(self.scales.last())
+            .copied()
+            .unwrap_or(1000);
+        let mut out = Out {
+            x: 0,
+            width: w,
+            height: h,
+            scale_milli,
+            refresh_mhz: REFRESH_MHZ,
+            period_ns: period(REFRESH_MHZ),
+            epoch_ns: vros_rt::clock_ns(),
+            damage: Damage::new(),
+            record: Record::default(),
+            preferred: (w, h),
+            modes,
+            relayout: None,
+        };
+        out.damage.add(Rect::new(0, 0, w as i32, h as i32));
+        let (a, b) = scale_text(scale_milli);
+        if self.outputs.iter().all(Option::is_none) {
+            // The first output's line, as M5 to M11 print it.
+            println!(
+                "display: {w}x{h} at scale {a}.{b:03}, 60 Hz, virtio-gpu 2D{}",
+                if self.reserved {
+                    ", reserved CPU time"
+                } else {
+                    ""
+                }
+            );
+        } else {
+            println!(
+                "display: output {i}: {w}x{h} at scale {a}.{b:03}, 60 Hz ({} modes)",
+                out.modes.len()
+            );
+        }
+        self.outputs[i] = Some(out);
+        // The first frame: the background everywhere.
+        let now = vros_rt::clock_ns();
+        self.frame(i, now, now + period(REFRESH_MHZ), false)
+    }
+
+    /// Places outputs left to right; an output that moved is redrawn.
+    fn layout(&mut self) {
+        let mut x = 0;
+        for o in self.outputs.iter_mut().flatten() {
+            if o.x != x {
+                o.x = x;
+                o.damage
+                    .add(Rect::new(0, 0, o.width as i32, o.height as i32));
+            }
+            x += o.width as i32;
+        }
+    }
+
+    /// `CONFIGURE` for output `i`.
+    fn configure(&mut self, i: usize, mode: Mode, scale_milli: u32) -> Result<(), Error> {
+        let bad = Error::InvalidArgument;
+        let o = self
+            .outputs
+            .get(i)
+            .and_then(Option::as_ref)
+            .ok_or(Error::NotFound)?;
+        let width = if mode.width == 0 { o.width } else { mode.width };
+        let height = if mode.height == 0 {
+            o.height
+        } else {
+            mode.height
+        };
+        let refresh_mhz = if mode.refresh_mhz == 0 {
+            o.refresh_mhz
+        } else {
+            mode.refresh_mhz
+        };
+        let wanted = Mode {
+            width,
+            height,
+            refresh_mhz,
+        };
+        let current = Mode {
+            width: o.width,
+            height: o.height,
+            refresh_mhz: o.refresh_mhz,
+        };
+        if wanted != current && !o.modes.contains(&wanted) {
+            return Err(bad);
+        }
+        let scale = if scale_milli == 0 {
+            o.scale_milli
+        } else {
+            scale_milli
+        };
+        if !(1000..=3000).contains(&scale) || scale % 50 != 0 {
+            return Err(bad);
+        }
+        if (width, height) != (o.width, o.height) {
+            self.gpu.set_mode(i as u32, width, height).map_err(|e| {
+                println!("display: output {i}: {e}");
+                Error::IoError
+            })?;
+        }
+        let now = vros_rt::clock_ns();
+        let o = self.outputs[i].as_mut().ok_or(Error::NotFound)?;
+        let resized = (width, height) != (o.width, o.height);
+        (o.width, o.height, o.refresh_mhz, o.scale_milli) = (width, height, refresh_mhz, scale);
+        if o.period_ns != period(refresh_mhz) {
+            o.period_ns = period(refresh_mhz);
+            o.epoch_ns = now;
+            o.record = Record::default();
+        }
+        o.damage.add(Rect::new(0, 0, width as i32, height as i32));
+        if self.wm.is_some() {
+            o.relayout = Some(Relayout {
+                since_ns: now,
+                scale_milli: scale,
+            });
+        }
+        let (a, b) = scale_text(scale);
+        println!(
+            "display: output {i}: {width}x{height} at scale {a}.{b:03}, {}.{:03} Hz",
+            refresh_mhz / 1000,
+            refresh_mhz % 1000
+        );
+        if resized {
+            self.layout();
+        }
+        self.surfaces_changed();
+        Ok(())
+    }
+
+    /// The window manager has committed every surface it shows on output
+    /// `i` since `since_ns`.
+    fn relaid_out(&self, i: usize, since_ns: u64) -> bool {
+        let (Some(o), Some((wm, _))) = (self.outputs.get(i).and_then(Option::as_ref), self.wm)
+        else {
+            return true;
+        };
+        let rect = o.rect();
+        self.surfaces
+            .iter()
+            .filter(|s| s.owner == wm && s.visible() && !s.bounds().intersect(&rect).is_empty())
+            .all(|s| s.committed_ns >= since_ns)
+    }
+
+    /// Makes output `i`'s frame for `vblank`, shown by `target`: applies
+    /// commits and animations, recomposes the damage and presents it.
+    fn frame(
+        &mut self,
+        i: usize,
+        vblank: u64,
+        target: u64,
+        record: bool,
+    ) -> Result<(), gpu::GpuError> {
         let mut shown = Vec::new();
+        let mut damage = Vec::new();
         // The connections whose commits or moves make this frame.
         let mut for_whom: Vec<(usize, u64)> = Vec::new();
+        let now = vros_rt::clock_ns();
         for s in &mut self.surfaces {
             if (s.pending.is_some() || s.animation.is_some()) && !for_whom.contains(&s.owner) {
                 for_whom.push(s.owner);
@@ -233,14 +536,13 @@ impl Display {
             if let Some((buffer, rects)) = s.pending.take() {
                 let first = s.front.is_none();
                 s.front = Some(buffer);
+                s.committed_ns = now;
                 shown.push(s.event);
                 if first {
-                    if let Some(b) = s.shown() {
-                        self.damage.add(b);
-                    }
+                    damage.extend(s.shown());
                 } else if s.visible() {
                     for r in rects {
-                        self.damage.add(
+                        damage.push(
                             r.intersect(&Rect::new(0, 0, s.width, s.height))
                                 .offset(s.x, s.y),
                         );
@@ -254,14 +556,31 @@ impl Display {
                     let before = s.shown();
                     s.x = x;
                     s.y = y;
-                    for r in [before, s.shown()].into_iter().flatten() {
-                        self.damage.add(r);
-                    }
+                    damage.extend(before);
+                    damage.extend(s.shown());
                 }
                 if done {
                     s.animation = None;
                 }
             }
+        }
+        for r in damage {
+            self.damage(r);
+        }
+        // While the window manager re-lays an output out, its frames wait
+        // (one period at most), so the change shows whole.
+        if let Some(r) = self
+            .outputs
+            .get(i)
+            .and_then(Option::as_ref)
+            .and_then(|o| o.relayout)
+            && now < r.since_ns + period(REFRESH_MHZ)
+            && !self.relaid_out(i, r.since_ns)
+        {
+            for e in shown {
+                let _ = sys::object_signal(e, 0, signal::SIGNALED);
+            }
+            return Ok(());
         }
         // A frame for one client alone is billed to it, if it gave a charge.
         let charge = match for_whom[..] {
@@ -276,7 +595,7 @@ impl Display {
         if let Some(c) = charge {
             let _ = sys::thread_bill_to(c);
         }
-        let result = self.compose_and_present(vblank, target, record);
+        let result = self.compose_and_present(i, vblank, target, record);
         if charge.is_some() {
             let _ = sys::thread_bill_to(0);
         }
@@ -286,36 +605,76 @@ impl Display {
         result
     }
 
-    /// Recomposes the damage and presents it.
+    /// Recomposes output `i`'s damage and presents it.
     fn compose_and_present(
         &mut self,
+        i: usize,
         vblank: u64,
         target: u64,
         record: bool,
     ) -> Result<(), gpu::GpuError> {
-        if !self.damage.is_empty() {
-            let full = self.full();
-            let (width, height) = (self.output.width, self.output.height);
-            let mut order: Vec<&Surface> = self.surfaces.iter().filter(|s| s.visible()).collect();
-            order.sort_by_key(|s| (s.z, s.id));
-            let layers: Vec<Layer<'_>> = order.iter().filter_map(|s| s.layer()).collect();
-            let mut clipped = Damage::new();
-            for r in self.damage.rects() {
-                clipped.add(r.intersect(&full));
+        let Self {
+            gpu,
+            outputs,
+            surfaces,
+            background,
+            ..
+        } = self;
+        let Some(out) = outputs.get_mut(i).and_then(Option::as_mut) else {
+            return Ok(());
+        };
+        if out.damage.is_empty() {
+            return Ok(());
+        }
+        let full = Rect::new(0, 0, out.width as i32, out.height as i32);
+        let (width, height) = (out.width, out.height);
+        let mut order: Vec<&Surface> = surfaces.iter().filter(|s| s.visible()).collect();
+        order.sort_by_key(|s| (s.z, s.id));
+        let layers: Vec<Layer<'_>> = order
+            .iter()
+            .filter_map(|s| s.layer())
+            .map(|mut l| {
+                l.x -= out.x;
+                l
+            })
+            .collect();
+        let mut clipped = Damage::new();
+        for r in out.damage.rects() {
+            clipped.add(r.intersect(&full));
+        }
+        if let Some(mut canvas) = Canvas::new(gpu.frame(i as u32), width, height, width as usize) {
+            compose(&mut canvas, *background, &layers, &clipped);
+        }
+        gpu.present(i as u32, clipped.rects())?;
+        let end = vros_rt::clock_ns();
+        if record {
+            out.record.add(
+                end.saturating_sub(vblank),
+                end > target,
+                clipped.area() as u64,
+            );
+        }
+        out.damage.clear();
+        if let Some(r) = out.relayout.take() {
+            let since = r.since_ns;
+            let done = self.relaid_out(i, since);
+            let late = end > since + 1_000_000_000;
+            if done || late {
+                let (a, b) = scale_text(r.scale_milli);
+                if done {
+                    println!(
+                        "display: output {i} re-laid out at scale {a}.{b:03} in {} us, shown {} vblank(s) after the change",
+                        (end - since) / 1000,
+                        (vblank.max(since) - since)
+                            .div_ceil(period(REFRESH_MHZ))
+                            .max(1)
+                    );
+                } else {
+                    println!("display: output {i} not re-laid out at scale {a}.{b:03} within 1 s");
+                }
+            } else if let Some(o) = self.outputs.get_mut(i).and_then(Option::as_mut) {
+                o.relayout = Some(r);
             }
-            if let Some(mut canvas) = Canvas::new(self.gpu.frame(), width, height, width as usize) {
-                compose(&mut canvas, self.background, &layers, &clipped);
-            }
-            self.gpu.present(clipped.rects())?;
-            let end = vros_rt::clock_ns();
-            if record {
-                self.record.add(
-                    end.saturating_sub(vblank),
-                    end > target,
-                    clipped.area() as u64,
-                );
-            }
-            self.damage.clear();
         }
         Ok(())
     }
@@ -434,8 +793,68 @@ impl Display {
         let may_place = is_wm || self.wm.is_none();
         match r.u32().ok_or(bad)? {
             op::OUTPUT => {
-                out.extend_from_slice(&self.output.encode());
+                let o = self
+                    .outputs
+                    .iter()
+                    .flatten()
+                    .next()
+                    .ok_or(Error::NotFound)?;
+                let output = Output {
+                    width: o.width,
+                    height: o.height,
+                    scale_milli: o.scale_milli,
+                    refresh_mhz: o.refresh_mhz,
+                };
+                out.extend_from_slice(&output.encode());
                 Ok(())
+            }
+            op::OUTPUTS => {
+                let list: Vec<OutputInfo> = self
+                    .outputs
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, o)| o.as_ref().map(|o| o.info(i)))
+                    .collect();
+                out.extend_from_slice(&(list.len() as u32).to_le_bytes());
+                for o in list {
+                    out.extend_from_slice(&o.encode());
+                }
+                Ok(())
+            }
+            op::MODES => {
+                let i = r.u32().ok_or(bad)? as usize;
+                let o = self
+                    .outputs
+                    .get(i)
+                    .and_then(Option::as_ref)
+                    .ok_or(Error::NotFound)?;
+                out.extend_from_slice(&(o.modes.len() as u32).to_le_bytes());
+                for m in &o.modes {
+                    out.extend_from_slice(&m.encode());
+                }
+                Ok(())
+            }
+            op::CONFIGURE => {
+                if !is_wm {
+                    return Err(Error::AccessDenied);
+                }
+                let v = [r.u32(), r.u32(), r.u32(), r.u32(), r.u32()];
+                let [
+                    Some(i),
+                    Some(width),
+                    Some(height),
+                    Some(refresh_mhz),
+                    Some(scale),
+                ] = v
+                else {
+                    return Err(bad);
+                };
+                let mode = Mode {
+                    width,
+                    height,
+                    refresh_mhz,
+                };
+                self.configure(i as usize, mode, scale)
             }
             op::WM => {
                 let may = self
@@ -565,6 +984,7 @@ impl Display {
                     opacity: 255,
                     z: 0,
                     animation: None,
+                    committed_ns: 0,
                 });
                 out.extend_from_slice(&id.to_le_bytes());
                 Ok(())
@@ -632,9 +1052,16 @@ impl Display {
             }
             op::STATS => {
                 let reset = r.u32().unwrap_or(0) != 0;
-                out.extend_from_slice(&self.record.stats().encode());
+                let first = self.outputs.iter().position(Option::is_some).unwrap_or(0);
+                let i = r.u32().map_or(first, |i| i as usize);
+                let o = self
+                    .outputs
+                    .get_mut(i)
+                    .and_then(Option::as_mut)
+                    .ok_or(Error::NotFound)?;
+                out.extend_from_slice(&o.record.stats().encode());
                 if reset {
-                    self.record = Record::default();
+                    o.record = Record::default();
                 }
                 Ok(())
             }
@@ -654,7 +1081,7 @@ impl Display {
         s.animation = None;
         let after = s.shown();
         for r in [before, after].into_iter().flatten() {
-            self.damage.add(r);
+            self.damage(r);
         }
         Ok(())
     }
@@ -670,7 +1097,7 @@ impl Display {
     fn remove(&mut self, i: usize) {
         let s = self.surfaces.remove(i);
         if let Some(b) = s.shown() {
-            self.damage.add(b);
+            self.damage(b);
         }
         let _ = s.buffers.unmap();
         let _ = sys::handle_close(s.mo);

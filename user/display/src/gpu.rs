@@ -1,7 +1,9 @@
-//! virtio-gpu, 2D only (virtio 1.2 §5.7): the control queue, one scanout
-//! and one host resource whose backing pages are a DMA buffer in our
-//! domain, which is also the frame we compose into.
+//! virtio-gpu, 2D only (virtio 1.2 §5.7): the control queue, and for each
+//! scanout shown a host resource whose backing pages are a DMA buffer in
+//! our domain, which is also the frame we compose into. Configuration
+//! changes (outputs coming and going) arrive on MSI-X entry 1.
 
+use alloc::vec::Vec;
 use vros_rt::sys::{self, Handle, Mapping, Registers};
 use vros_rt::{Error, pci, perm, signal};
 use vros_ui::Rect;
@@ -15,6 +17,10 @@ mod cmd {
     pub const RESOURCE_FLUSH: u32 = 0x104;
     pub const TRANSFER_TO_HOST_2D: u32 = 0x105;
     pub const RESOURCE_ATTACH_BACKING: u32 = 0x106;
+    pub const RESOURCE_DETACH_BACKING: u32 = 0x107;
+    pub const RESOURCE_UNREF: u32 = 0x102;
+    pub const GET_EDID: u32 = 0x10A;
+    pub const OK_EDID: u32 = 0x1104;
     pub const OK_NODATA: u32 = 0x1100;
     pub const OK_DISPLAY_INFO: u32 = 0x1101;
 }
@@ -22,7 +28,6 @@ mod cmd {
 /// Pixel format: B, G, R, unused, in memory order, so a little-endian
 /// `0xAARRGGBB` word with the alpha byte ignored.
 const FORMAT_B8G8R8X8: u32 = 2;
-const RESOURCE: u32 = 1;
 const HEADER: usize = 24;
 /// Commands in flight at once; each takes two descriptors.
 const SLOTS: usize = 32;
@@ -63,21 +68,42 @@ impl core::fmt::Display for GpuError {
     }
 }
 
+/// A scanout being shown: its resource and frame.
+struct Scanout {
+    resource: u32,
+    width: u32,
+    height: u32,
+    /// The frame: the resource's backing pages, `width` words a row
+    /// (`capacity` bytes mapped; DMA buffers stay pinned until the domain
+    /// goes, so a scanout keeps its buffer across mode changes).
+    frame: Mapping,
+    iova: u64,
+    capacity: usize,
+}
+
 pub struct Gpu {
     transport: Transport,
     control: Queue,
     irq: Handle,
+    domain: Handle,
     commands: Registers,
     commands_iova: u64,
-    pub width: u32,
-    pub height: u32,
-    /// The frame: the resource's backing pages, `width` words a row.
-    frame: Option<Mapping>,
+    /// Configuration changes (MSI-X entry 1), if the device took the vector.
+    pub config_irq: Option<Handle>,
+    /// The device gives each output's EDID.
+    edid: bool,
+    pub scanouts: u32,
+    shown: Vec<Option<Scanout>>,
+    next_resource: u32,
 }
 
+/// `VIRTIO_GPU_F_EDID`.
+const F_EDID: u64 = 1 << 1;
+/// `VIRTIO_GPU_EVENT_DISPLAY`.
+pub const EVENT_DISPLAY: u32 = 1;
+
 impl Gpu {
-    /// Brings the device up and shows a black frame of the first enabled
-    /// scanout's size.
+    /// Brings the device up (no scanout shown yet).
     pub fn new(device: Handle, domain: Handle) -> Result<Self, GpuError> {
         let at = |what| move |e| GpuError::Call(what, e);
         let command = sys::pci_config_read(device, pci::COMMAND, 2).map_err(at("config read"))?;
@@ -89,60 +115,159 @@ impl Gpu {
         )
         .map_err(at("enable decoding and bus mastering"))?;
         let transport = Transport::new(device).map_err(at("virtio transport"))?;
-        transport.negotiate(0).map_err(at("feature negotiation"))?;
+        let features = transport
+            .negotiate(F_EDID)
+            .map_err(at("feature negotiation"))?;
         let size = transport.queue_max(0).min(2 * SLOTS as u16);
         let mut control = Queue::new(domain, size).map_err(at("control queue"))?;
         let irq = sys::interrupt_bind(device, 0).map_err(at("MSI-X entry 0"))?;
         transport
             .queue_enable(0, &mut control, 0)
             .map_err(at("control queue enable"))?;
+        let config_irq = match sys::interrupt_bind(device, 1) {
+            Ok(h) if transport.config_vector(1) => Some(h),
+            Ok(h) => {
+                let _ = sys::handle_close(h);
+                None
+            }
+            Err(_) => None,
+        };
         transport.driver_ok();
         let (mo, commands_iova) =
             sys::dma_buffer_create(domain, COMMAND_BYTES).map_err(at("command buffer"))?;
         let mapping = sys::vm_map(mo, 0, COMMAND_BYTES, perm::READ | perm::WRITE);
         let _ = sys::handle_close(mo);
         let commands = Registers::from_mapping(mapping.map_err(at("map commands"))?);
-        let mut gpu = Self {
+        // virtio-gpu config: events_read, events_clear, num_scanouts.
+        let scanouts = transport.config::<u32>(8).clamp(1, 16);
+        Ok(Self {
             transport,
             control,
             irq,
+            domain,
             commands,
             commands_iova,
-            width: 0,
-            height: 0,
-            frame: None,
-        };
-        let (width, height) = gpu.display_info()?;
-        gpu.width = width;
-        gpu.height = height;
+            config_irq,
+            edid: features & F_EDID != 0,
+            scanouts,
+            shown: (0..scanouts).map(|_| None).collect(),
+            next_resource: 1,
+        })
+    }
+
+    /// Configuration-change events since the last call (cleared).
+    pub fn take_events(&mut self) -> u32 {
+        let events = self.transport.config::<u32>(0);
+        if events != 0 {
+            self.transport.config_write::<u32>(4, events);
+        }
+        if let Some(irq) = self.config_irq {
+            let _ = sys::interrupt_ack(irq);
+        }
+        events
+    }
+
+    /// Shows a black frame of `width × height` on `scanout` (a new
+    /// resource; the old one goes).
+    pub fn set_mode(&mut self, scanout: u32, width: u32, height: u32) -> Result<(), GpuError> {
+        let at = |what| move |e| GpuError::Call(what, e);
+        let i = scanout as usize;
+        if i >= self.shown.len() || width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err(GpuError::NoOutput);
+        }
         let bytes = width as usize * height as usize * 4;
-        let (mo, iova) = sys::dma_buffer_create(domain, bytes).map_err(at("frame buffer"))?;
-        let mapping = sys::vm_map(mo, 0, bytes, perm::READ | perm::WRITE);
-        let _ = sys::handle_close(mo);
-        gpu.frame = Some(mapping.map_err(at("map the frame"))?);
-
-        let c = gpu.command(0, cmd::RESOURCE_CREATE_2D);
-        gpu.put(c, &[RESOURCE, FORMAT_B8G8R8X8, width, height]);
-        gpu.run(&[(0, 16)])?;
-        let c = gpu.command(0, cmd::RESOURCE_ATTACH_BACKING);
-        gpu.put(c, &[RESOURCE, 1]);
-        gpu.commands.write::<u64>(c + 8, iova);
-        gpu.put(c + 16, &[bytes as u32, 0]);
-        gpu.run(&[(0, 24)])?;
-        let c = gpu.command(0, cmd::SET_SCANOUT);
-        gpu.put(c, &[0, 0, width, height, 0, RESOURCE]);
-        gpu.run(&[(0, 24)])?;
-        Ok(gpu)
+        let old = self.shown[i].take();
+        let (frame, iova, capacity) = match old {
+            Some(o) if o.capacity >= bytes => {
+                self.release(o.resource)?;
+                (o.frame, o.iova, o.capacity)
+            }
+            o => {
+                if let Some(o) = o {
+                    self.release(o.resource)?;
+                    let _ = o.frame.unmap();
+                }
+                let (mo, iova) =
+                    sys::dma_buffer_create(self.domain, bytes).map_err(at("frame buffer"))?;
+                let mapping = sys::vm_map(mo, 0, bytes, perm::READ | perm::WRITE);
+                let _ = sys::handle_close(mo);
+                (mapping.map_err(at("map the frame"))?, iova, bytes)
+            }
+        };
+        let mut frame = frame;
+        frame.words_mut()[..bytes / 4].fill(0);
+        let resource = self.next_resource;
+        self.next_resource += 1;
+        let c = self.command(0, cmd::RESOURCE_CREATE_2D);
+        self.put(c, &[resource, FORMAT_B8G8R8X8, width, height]);
+        self.run(&[(0, 16)])?;
+        let c = self.command(0, cmd::RESOURCE_ATTACH_BACKING);
+        self.put(c, &[resource, 1]);
+        self.commands.write::<u64>(c + 8, iova);
+        self.put(c + 16, &[bytes as u32, 0]);
+        self.run(&[(0, 24)])?;
+        let c = self.command(0, cmd::SET_SCANOUT);
+        self.put(c, &[0, 0, width, height, scanout, resource]);
+        self.run(&[(0, 24)])?;
+        self.shown[i] = Some(Scanout {
+            resource,
+            width,
+            height,
+            frame,
+            iova,
+            capacity,
+        });
+        Ok(())
     }
 
-    /// The frame's pixels, `width` a row.
-    pub fn frame(&mut self) -> &mut [u32] {
-        self.frame.as_mut().map_or(&mut [], Mapping::words_mut)
+    /// Stops showing `scanout` (its buffer is kept for the next mode).
+    pub fn disable(&mut self, scanout: u32) -> Result<(), GpuError> {
+        let Some(s) = self.shown.get_mut(scanout as usize).and_then(Option::take) else {
+            return Ok(());
+        };
+        let c = self.command(0, cmd::SET_SCANOUT);
+        self.put(c, &[0, 0, 0, 0, scanout, 0]);
+        self.run(&[(0, 24)])?;
+        self.release(s.resource)?;
+        let _ = s.frame.unmap();
+        Ok(())
     }
 
-    /// Shows the frame's `damage`: one transfer and one flush each.
-    pub fn present(&mut self, damage: &[Rect]) -> Result<(), GpuError> {
-        let full = Rect::new(0, 0, self.width as i32, self.height as i32);
+    /// Detaches and frees a resource.
+    fn release(&mut self, resource: u32) -> Result<(), GpuError> {
+        let c = self.command(0, cmd::RESOURCE_DETACH_BACKING);
+        self.put(c, &[resource, 0]);
+        let c = self.command(1, cmd::RESOURCE_UNREF);
+        self.put(c, &[resource, 0]);
+        self.run(&[(0, 8), (1, 8)])
+    }
+
+    /// `scanout`'s frame pixels, `width` a row.
+    pub fn frame(&mut self, scanout: u32) -> &mut [u32] {
+        match self
+            .shown
+            .get_mut(scanout as usize)
+            .and_then(Option::as_mut)
+        {
+            Some(s) => {
+                let n = s.width as usize * s.height as usize;
+                &mut s.frame.words_mut()[..n]
+            }
+            None => &mut [],
+        }
+    }
+
+    /// Shows `damage` of `scanout`'s frame: one transfer and one flush each.
+    pub fn present(&mut self, scanout: u32, damage: &[Rect]) -> Result<(), GpuError> {
+        let Some((width, height, resource)) = self
+            .shown
+            .get(scanout as usize)
+            .and_then(Option::as_ref)
+            .map(|s| (s.width, s.height, s.resource))
+        else {
+            return Ok(());
+        };
+        let full = Rect::new(0, 0, width as i32, height as i32);
         let mut batch = [(0usize, 0usize); SLOTS];
         let mut n = 0;
         for r in damage
@@ -157,53 +282,75 @@ impl Gpu {
             let rect = [r.x as u32, r.y as u32, r.w as u32, r.h as u32];
             let c = self.command(n, cmd::TRANSFER_TO_HOST_2D);
             self.put(c, &rect);
-            let offset = (r.y as u64 * u64::from(self.width) + r.x as u64) * 4;
+            let offset = (r.y as u64 * u64::from(width) + r.x as u64) * 4;
             self.commands.write::<u64>(c + 16, offset);
-            self.put(c + 24, &[RESOURCE, 0]);
+            self.put(c + 24, &[resource, 0]);
             batch[n] = (n, 32);
             let c = self.command(n + 1, cmd::RESOURCE_FLUSH);
             self.put(c, &rect);
-            self.put(c + 16, &[RESOURCE, 0]);
+            self.put(c + 16, &[resource, 0]);
             batch[n + 1] = (n + 1, 24);
             n += 2;
         }
         self.run(&batch[..n])
     }
 
-    fn display_info(&mut self) -> Result<(u32, u32), GpuError> {
+    /// The enabled outputs: scanout and preferred size.
+    pub fn display_info(&mut self) -> Result<Vec<(u32, u32, u32)>, GpuError> {
         self.command(0, cmd::GET_DISPLAY_INFO);
-        let response = self.commands_iova + BIG_RESPONSE as u64;
+        self.big_call(HEADER as u32, (HEADER + 16 * 24) as u32)?;
+        let kind = self.commands.read::<u32>(BIG_RESPONSE).unwrap_or(0);
+        if kind != cmd::OK_DISPLAY_INFO {
+            return Err(GpuError::Device(cmd::GET_DISPLAY_INFO, kind));
+        }
+        Ok((0..self.scanouts)
+            .filter_map(|i| {
+                let m = BIG_RESPONSE + HEADER + i as usize * 24;
+                let read = |o: usize| self.commands.read::<u32>(m + o).unwrap_or(0);
+                let (w, h) = (read(8), read(12));
+                (read(16) == 1 && w > 0 && h > 0 && w <= 8192 && h <= 8192).then_some((i, w, h))
+            })
+            .collect())
+    }
+
+    /// `scanout`'s EDID base block, if the device gives EDIDs.
+    pub fn edid(&mut self, scanout: u32) -> Option<[u8; 128]> {
+        if !self.edid {
+            return None;
+        }
+        let c = self.command(0, cmd::GET_EDID);
+        self.put(c, &[scanout, 0]);
+        self.big_call((HEADER + 8) as u32, (HEADER + 8 + 1024) as u32)
+            .ok()?;
+        if self.commands.read::<u32>(BIG_RESPONSE) != Some(cmd::OK_EDID) {
+            return None;
+        }
+        let mut block = [0u8; 128];
+        for (i, b) in block.iter_mut().enumerate() {
+            *b = self.commands.read::<u8>(BIG_RESPONSE + HEADER + 8 + i)?;
+        }
+        Some(block)
+    }
+
+    /// Runs the command in slot 0 (`len` bytes) with a response of up to
+    /// `response` bytes at `BIG_RESPONSE`.
+    fn big_call(&mut self, len: u32, response: u32) -> Result<(), GpuError> {
         let parts = [
             Part {
                 addr: self.commands_iova,
-                len: HEADER as u32,
+                len,
                 device_writes: false,
             },
             Part {
-                addr: response,
-                len: (HEADER + 16 * 24) as u32,
+                addr: self.commands_iova + BIG_RESPONSE as u64,
+                len: response,
                 device_writes: true,
             },
         ];
         self.commands.write::<u32>(BIG_RESPONSE, 0);
         self.control.submit(&parts).ok_or(GpuError::Timeout)?;
         self.transport.notify(&self.control);
-        self.wait(1)?;
-        let kind = self.commands.read::<u32>(BIG_RESPONSE).unwrap_or(0);
-        if kind != cmd::OK_DISPLAY_INFO {
-            return Err(GpuError::Device(cmd::GET_DISPLAY_INFO, kind));
-        }
-        (0..16)
-            .map(|i| BIG_RESPONSE + HEADER + i * 24)
-            .find(|&m| self.commands.read::<u32>(m + 16) == Some(1))
-            .map(|m| {
-                (
-                    self.commands.read::<u32>(m + 8).unwrap_or(0),
-                    self.commands.read::<u32>(m + 12).unwrap_or(0),
-                )
-            })
-            .filter(|&(w, h)| w > 0 && h > 0 && w <= 8192 && h <= 8192)
-            .ok_or(GpuError::NoOutput)
+        self.wait(1)
     }
 
     /// Writes the header of a command of type `kind` in `slot`; returns

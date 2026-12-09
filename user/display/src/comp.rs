@@ -2,7 +2,7 @@
 //! record.
 
 use alloc::vec::Vec;
-use vros_rt::dispproto::Stats;
+use vros_rt::dispproto::{HISTOGRAM, Stats};
 use vros_rt::sys::{Handle, Mapping};
 use vros_ui::Rect;
 use vros_ui::compose::Layer;
@@ -30,6 +30,8 @@ pub struct Surface {
     pub opacity: u8,
     pub z: i32,
     pub animation: Option<Animation>,
+    /// When its last commit was taken into a frame.
+    pub committed_ns: u64,
 }
 
 impl Surface {
@@ -112,6 +114,7 @@ pub struct Record {
     frames: u64,
     missed: u64,
     damage_px: u64,
+    histogram: [u32; HISTOGRAM.len() + 1],
 }
 
 /// Frames whose times are kept: ten minutes at 60 Hz.
@@ -123,6 +126,12 @@ impl Record {
             self.times_us
                 .push((time_ns / 1000).min(u64::from(u32::MAX)) as u32);
         }
+        let us = (time_ns / 1000).min(u64::from(u32::MAX)) as u32;
+        let bucket = HISTOGRAM
+            .iter()
+            .position(|&b| us <= b)
+            .unwrap_or(HISTOGRAM.len());
+        self.histogram[bucket] = self.histogram[bucket].saturating_add(1);
         self.frames += 1;
         self.missed += u64::from(missed);
         self.damage_px += damage_px;
@@ -147,6 +156,7 @@ impl Record {
             p99_us: pct(99),
             max_us: t.last().copied().unwrap_or(0),
             damage_px: self.damage_px.checked_div(self.frames).unwrap_or(0) as u32,
+            histogram: self.histogram,
         }
     }
 }

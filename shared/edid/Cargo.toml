@@ -1,0 +1,10 @@
+[package]
+name = "vros-edid"
+description = "Display modes from an EDID block (docs/plans/M12.md): detailed, established and standard timings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -36,6 +36,7 @@ members = [
     "user/usb-hid",
     "user/usb-storage",
     "shared/hid",
+    "shared/edid",
     "user/net",
     "user/input",
     "user/input-virtio",

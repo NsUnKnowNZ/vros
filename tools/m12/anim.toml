@@ -1,0 +1,32 @@
+# Manifest of the M12 animation image (`cargo xtask test --m12`,
+# docs/plans/M12.md step 6): `m5check --outputs` moves a surface across
+# each of two outputs at once and prints each output's record.
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept", "sched-control"]
+restart = "always"
+memory_mib = 256
+processes = 32
+
+[[service]]
+name = "m5check"
+image = "bin/m5check"
+reason = "moves surfaces on both outputs and reads the display's record"
+args = ["--outputs", "SECONDS"]
+capabilities = ["connect:devmgr"]
+depends = ["devmgr"]
+restart = "never"
+shutdown_on_exit = true
+memory_mib = 32
+
+[[driver]]
+name = "display"
+image = "bin/display"
+pci = { vendor = 0x1af4, device = 0x1050 }
+provides = "display"
+args = ["--scale", "1.0,1.5"]
+memory_mib = 192
+reserve = { budget_us = 4000, period_us = 16667 }

@@ -12,7 +12,7 @@
 
 extern crate alloc;
 
-use vros_rt::dispproto::{OPAQUE, Output, Reader, Stats, Writer, op};
+use vros_rt::dispproto::{MAX_OUTPUTS, OPAQUE, Output, OutputInfo, Reader, Stats, Writer, op};
 use vros_rt::sys::{self, Handle, Mapping};
 use vros_rt::{Error, clock_ns, env, fsproto, perm, println, process, signal};
 use vros_ui::{Canvas, Paint, Rect};
@@ -138,6 +138,105 @@ fn commit(display: Handle, s: &Surface, buffer: u32, damage: Rect) -> Result<u64
     Ok(shown)
 }
 
+/// M12 (docs/plans/M12.md step 6): waits for two outputs, shows A, B and C
+/// on each, and moves C across each output by the clock at once; prints
+/// each output's record.
+fn two_outputs(display: Handle, seconds: u64) -> Result<(), &'static str> {
+    println!("m5check: waiting for 2 outputs");
+    let deadline = clock_ns() + 30_000_000_000;
+    let outputs = loop {
+        let list = output_list(display)?;
+        if list.len() >= 2 {
+            break list;
+        }
+        if clock_ns() > deadline {
+            return Err("no second output within 30 s");
+        }
+        vros_rt::thread::sleep_until(clock_ns() + 100_000_000);
+    };
+    let mut kept = alloc::vec::Vec::new();
+    for o in &outputs {
+        println!(
+            "m5check: output {} at {},{}: {}x{}, scale {}, refresh {} mHz, {} modes",
+            o.index, o.x, o.y, o.width, o.height, o.scale_milli, o.refresh_mhz, o.modes
+        );
+        for spec in [A, B, C] {
+            let mut s = surface(display, spec)?;
+            let full = Rect::new(0, 0, s.width as i32, s.height as i32);
+            s.canvas(0).ok_or("surface canvas")?.fill(full, spec.6);
+            let moved = (
+                spec.0,
+                spec.1,
+                spec.2 + o.x,
+                spec.3 + o.y,
+                spec.4,
+                spec.5,
+                spec.6,
+                spec.7,
+            );
+            place(display, &s, moved)?;
+            commit(display, &mut s, 0, full)?;
+            kept.push((o.index, o.x, o.width, s));
+        }
+        stats_of(display, true, o.index)?;
+    }
+    for (_, x, width, s) in kept
+        .iter()
+        .filter(|k| k.3.width == C.0 && k.3.height == C.1)
+    {
+        let mut req = Writer::<32>::new();
+        req.u32(op::ANIMATE)
+            .u32(s.id)
+            .i32(*x)
+            .i32(C.3)
+            .i32(x + *width as i32 - C.0 as i32)
+            .i32(C.3)
+            .u32(4000)
+            .u32(1);
+        call(display, req.bytes(), &mut []).map_err(|_| "animate refused")?;
+    }
+    println!(
+        "m5check: animating on {} outputs for {seconds} s",
+        outputs.len()
+    );
+    vros_rt::thread::sleep_until(clock_ns() + seconds * 1_000_000_000);
+    for o in &outputs {
+        let s = stats_of(display, false, o.index)?;
+        println!(
+            "m5check: output {} animation: {} frames, {} missed, frame time p50 {} us, p99 {} us, max {} us, {} px damaged per frame, histogram {:?}",
+            o.index, s.frames, s.missed, s.p50_us, s.p99_us, s.max_us, s.damage_px, s.histogram
+        );
+        if s.frames == 0 {
+            return Err("no frames during the animation");
+        }
+    }
+    Ok(())
+}
+
+fn output_list(display: Handle) -> Result<alloc::vec::Vec<OutputInfo>, &'static str> {
+    let mut buf = [0u8; 4 + 4 + MAX_OUTPUTS * OutputInfo::SIZE];
+    buf[..4].copy_from_slice(&op::OUTPUTS.to_le_bytes());
+    let got =
+        sys::channel_call(display, &mut buf, 4, &mut [], 0, 0).map_err(|_| "outputs refused")?;
+    let body = fsproto::reply_status(&buf[..got.bytes]).map_err(|_| "outputs refused")?;
+    let mut r = Reader::new(body);
+    let n = r.u32().ok_or("short outputs reply")? as usize;
+    Ok((0..n)
+        .filter_map(|i| OutputInfo::decode(body.get(4 + i * OutputInfo::SIZE..)?))
+        .collect())
+}
+
+fn stats_of(display: Handle, reset: bool, output: u32) -> Result<Stats, &'static str> {
+    let mut req = Writer::<12>::new();
+    req.u32(op::STATS).u32(u32::from(reset)).u32(output);
+    let mut buf = [0u8; 4 + Stats::SIZE];
+    buf[..12].copy_from_slice(req.bytes());
+    let got =
+        sys::channel_call(display, &mut buf, 12, &mut [], 0, 0).map_err(|_| "stats refused")?;
+    let body = fsproto::reply_status(&buf[..got.bytes]).map_err(|_| "stats refused")?;
+    Stats::decode(body).ok_or("short stats reply")
+}
+
 fn stats(display: Handle, reset: bool) -> Result<Stats, &'static str> {
     let mut req = Writer::<8>::new();
     req.u32(op::STATS).u32(u32::from(reset));
@@ -146,13 +245,17 @@ fn stats(display: Handle, reset: bool) -> Result<Stats, &'static str> {
 }
 
 fn check() -> Result<(), &'static str> {
+    let outputs = env::args().nth(1) == Some(b"--outputs".as_slice());
     let seconds = env::args()
-        .nth(1)
+        .nth(if outputs { 2 } else { 1 })
         .and_then(|a| core::str::from_utf8(a).ok()?.parse().ok())
         .unwrap_or(SECONDS_DEFAULT);
     let devmgr = env::capability("connect:devmgr").ok_or("no devmgr connection")?;
     let display =
         process::open_device(devmgr, "display").map_err(|_| "cannot open class display")?;
+    if outputs {
+        return two_outputs(display, seconds);
+    }
     let mut req = Writer::<4>::new();
     req.u32(op::OUTPUT);
     let (body, n) = call(display, req.bytes(), &mut []).map_err(|_| "output refused")?;

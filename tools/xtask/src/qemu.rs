@@ -201,6 +201,31 @@ fn usb() -> Option<Usb> {
     USB.lock().ok().and_then(|u| u.clone())
 }
 
+/// Two outputs (docs/plans/M12.md): virtio-gpu with `max_outputs=2`, and
+/// QEMU's VNC server on head 1 at this TCP port for `crate::vnc::resize`.
+static OUTPUTS: std::sync::Mutex<Option<u16>> = std::sync::Mutex::new(None);
+
+/// Makes the next test machines have a second output, or not; returns the
+/// VNC port of head 1.
+pub fn set_two_outputs(on: bool) -> Option<u16> {
+    let port = on.then(|| {
+        // A free port from 5900 + 100 on (VNC display numbers count from 5900).
+        (100u16..400)
+            .map(|n| 5900 + n)
+            .find(|&p| std::net::TcpListener::bind(("127.0.0.1", p)).is_ok())
+            .unwrap_or(6000)
+    });
+    if let Ok(mut o) = OUTPUTS.lock() {
+        *o = port;
+    }
+    port
+}
+
+/// Head 1's VNC port, when the machine has two outputs.
+pub fn vnc_port() -> Option<u16> {
+    OUTPUTS.lock().ok().and_then(|o| *o)
+}
+
 fn disks() -> Vec<PathBuf> {
     DISKS.lock().map(|d| d.clone()).unwrap_or_default()
 }
@@ -234,9 +259,25 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
         // reports as preferred.
         "-vga",
         "none",
-        "-device",
-        "virtio-vga,xres=1920,yres=1080,disable-legacy=on,iommu_platform=on",
     ]);
+    match (vnc_port(), mode) {
+        // A second output, enabled when the harness's VNC client reports a
+        // window size for it (crate::vnc).
+        (Some(port), Mode::Test { .. }) => {
+            cmd.args([
+                "-device",
+                "virtio-vga,id=video0,max_outputs=2,xres=1920,yres=1080,disable-legacy=on,iommu_platform=on",
+                "-vnc",
+            ])
+            .arg(format!("127.0.0.1:{},display=video0,head=1", port - 5900));
+        }
+        _ => {
+            cmd.args([
+                "-device",
+                "virtio-vga,xres=1920,yres=1080,disable-legacy=on,iommu_platform=on",
+            ]);
+        }
+    }
     let smp = match mode {
         Mode::Interactive => 1,
         Mode::Test { smp, .. } => *smp,

@@ -18,6 +18,7 @@
 mod default;
 mod m10;
 mod m11;
+mod m12;
 mod m7;
 mod m8;
 mod m9;
@@ -206,6 +207,23 @@ fn boot_with(
                 // QMP commands, in batches split by "sleep:<ms>" pauses.
                 let mut batch: Vec<String> = Vec::new();
                 for c in hook(&entry.1).into_iter().chain([String::from("sleep:0")]) {
+                    if let Some(size) = c.strip_prefix("vnc:") {
+                        // Head 1's host window: "WxH" (0x0 unplugs).
+                        let (w, h) = size.split_once('x').unwrap_or(("0", "0"));
+                        let result = crate::qemu::vnc_port()
+                            .ok_or_else(|| "no second output".to_string())
+                            .and_then(|p| {
+                                crate::vnc::resize(
+                                    p,
+                                    w.parse().unwrap_or(0),
+                                    h.parse().unwrap_or(0),
+                                )
+                            });
+                        if let Err(e) = result {
+                            failure = Some(e);
+                        }
+                        continue;
+                    }
                     if c == "kill" {
                         // Ends QEMU at once (SIGKILL / TerminateProcess):
                         // requests in flight never complete.
@@ -255,6 +273,7 @@ fn boot_with(
         }
     }
 
+    crate::vnc::close();
     // Wait for QEMU to exit.
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
@@ -1721,6 +1740,12 @@ pub fn run_default() -> Result<()> {
     } else {
         Err("default image check FAILED (reports in build/)".into())
     }
+}
+
+/// `cargo xtask test --m12` (docs/plans/M12.md step 6). `bless` writes
+/// the golden images from this run.
+pub fn run_m12(bless: bool) -> Result<()> {
+    m12::run(bless)
 }
 
 /// `cargo xtask test --m11` (docs/plans/M11.md step 7). `bless`

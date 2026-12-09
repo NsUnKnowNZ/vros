@@ -431,6 +431,7 @@ name = "display"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "vros-edid",
  "vros-rt",
  "vros-tokens",
  "vros-ui",
@@ -2296,6 +2297,10 @@ version = "0.1.0"
 
 [[package]]
 name = "vros-command"
+version = "0.1.0"
+
+[[package]]
+name = "vros-edid"
 version = "0.1.0"
 
 [[package]]
