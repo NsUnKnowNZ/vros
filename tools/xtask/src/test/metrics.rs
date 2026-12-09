@@ -65,6 +65,10 @@ pub fn run() -> Result<bool> {
     qemu::set_disks(vec![disk]);
     qemu::set_audio_wav(Some(&wav));
     let mut done = false;
+    let mut shot_taken = false;
+    let shot = build_dir.join("metrics-desktop.ppm");
+    let _ = std::fs::remove_file(&shot);
+    let file = shot.to_string_lossy().replace('\\', "\\\\");
     let session = boot_with(
         &image.path,
         4,
@@ -74,6 +78,12 @@ pub fn run() -> Result<bool> {
             if !done && line.contains("init: desktop check done") {
                 done = true;
                 vec!["{\"execute\":\"quit\"}".into()]
+            } else if !shot_taken && line.contains("shell: settled") {
+                // The idle desktop as it looks (build/metrics-desktop.png).
+                shot_taken = true;
+                vec![format!(
+                    "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}"
+                )]
             } else {
                 Vec::new()
             }
@@ -84,6 +94,15 @@ pub fn run() -> Result<bool> {
     let _ = std::fs::remove_file(&wav);
     let session = session?;
     let accel = qemu::accelerated();
+    if let Ok(bytes) = std::fs::read(&shot)
+        && let Ok(rgb) = crate::screen::Rgb::parse_ppm(&bytes)
+    {
+        let png = build_dir.join("metrics-desktop.png");
+        if rgb.save_png(&png).is_ok() {
+            println!("desktop screenshot: {}", png.display());
+        }
+        let _ = std::fs::remove_file(&shot);
+    }
 
     let timeline = session
         .lines

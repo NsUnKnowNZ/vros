@@ -503,6 +503,35 @@ impl Platform for VrosPlatform {
         self.call(req.bytes(), &mut []).map(|_| ())
     }
 
+    fn draw_unshown(
+        &mut self,
+        surface: SurfaceId,
+        draw: &mut dyn FnMut(&mut Canvas<'_>),
+    ) -> Result<(), Error> {
+        let i = self.find(surface)?;
+        self.settle(i)?;
+        let s = &mut self.surfaces[i];
+        let (w, h) = (s.width as usize, s.height as usize);
+        let words = w * h;
+        let back = s.back;
+        let all = s.buffers.words_mut();
+        let (lo, hi) = all.split_at_mut(words);
+        // Bring the back buffer up to date, as `draw` does; the stale
+        // list empties, so later steps copy nothing.
+        let (dst, src) = if back == 0 { (lo, &*hi) } else { (hi, &*lo) };
+        let bounds = Rect::new(0, 0, w as i32, h as i32);
+        for r in s.stale.drain(..).map(|r| r.intersect(&bounds)) {
+            for y in r.y..r.bottom() {
+                let row = y as usize * w;
+                let (a, b) = (row + r.x as usize, row + r.right() as usize);
+                dst[a..b].copy_from_slice(&src[a..b]);
+            }
+        }
+        let mut canvas = Canvas::new(dst, s.width, s.height, w).ok_or(Error::Invalid)?;
+        draw(&mut canvas);
+        Ok(())
+    }
+
     fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), Error> {
         let i = self.find(surface)?;
         let s = self.surfaces.remove(i);

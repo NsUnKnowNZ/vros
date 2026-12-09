@@ -169,6 +169,19 @@ pub trait Platform {
         draw: &mut dyn FnMut(&mut Canvas<'_>),
     ) -> Result<(), Error>;
 
+    /// Draws into the surface's back buffer without showing it: the next
+    /// [`Platform::draw`] shows it, with damage that covers what was drawn
+    /// here. For work spread over many short steps (scaling a wallpaper).
+    /// Platforms that show only damage need nothing more than a draw
+    /// without damage.
+    fn draw_unshown(
+        &mut self,
+        surface: SurfaceId,
+        draw: &mut dyn FnMut(&mut Canvas<'_>),
+    ) -> Result<(), Error> {
+        self.draw(surface, &[], draw)
+    }
+
     /// Removes a surface (from the screen at the next frame).
     fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), Error>;
 

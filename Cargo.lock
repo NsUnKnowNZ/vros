@@ -2402,6 +2402,7 @@ dependencies = [
  "serde",
  "toml",
  "vros-command",
+ "vros-qoi",
  "vros-ui",
 ]
 

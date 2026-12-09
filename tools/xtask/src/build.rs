@@ -559,12 +559,42 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&std_program("m8check", target_dir)?)?,
         ));
     }
+    if matches!(kind, Kind::Normal | Kind::Metrics) {
+        owned.extend(themes()?);
+    }
     owned.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<(&str, u16, &[u8])> = owned
         .iter()
         .map(|(p, f, b)| (p.as_str(), *f, b.as_slice()))
         .collect();
     vros_archive::build(&files)
+}
+
+/// Every theme under `system/themes/`, installed (`vros_theme::install`:
+/// checked, wallpaper as QOI) under `themes/<name>/` in the archive.
+fn themes() -> Result<Vec<(String, u16, Vec<u8>)>> {
+    let dir = root().join("system").join("themes");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut out = Vec::new();
+    for name in names {
+        let path = dir.join(&name);
+        let package = vros_theme::Package::read_dir(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let installed = vros_theme::install(&package).map_err(|problems| {
+            let list: Vec<String> = problems.iter().map(ToString::to_string).collect();
+            format!("theme {name} does not pass its check: {}", list.join("; "))
+        })?;
+        for (file, data) in installed.files {
+            out.push((format!("themes/{name}/{file}"), 0, data));
+        }
+    }
+    Ok(out)
 }
 
 static M9_PORTS: std::sync::Mutex<Option<(u16, u16, u16)>> = std::sync::Mutex::new(None);

@@ -489,3 +489,51 @@ fn command_runs_vros_lines_why_and_services_and_the_drawer_slides() {
     assert_eq!(p.moves[moves + 1].2, 800);
     assert!(h.keys.is_empty());
 }
+
+#[test]
+fn the_wallpaper_is_made_in_steps_and_placed_behind_everything() {
+    let mut p = fake();
+    let mut s = start(&mut p);
+    // Left half one colour, right half another, at twice the output size.
+    let (w, h) = (2560u32, 1600u32);
+    let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            rgb.extend_from_slice(if x < w / 2 {
+                &[200, 40, 40]
+            } else {
+                &[40, 40, 200]
+            });
+        }
+    }
+    let qoi: &'static [u8] = vros_qoi::encode(w, h, 3, &rgb).unwrap().leak();
+    s.set_wallpaper(&mut p, Some(qoi));
+    let mut steps = 0;
+    while s.deadline(p.now) == Some(p.now) {
+        let now = p.now;
+        assert!(!s.tick(&mut p, now), "not settled while it is made");
+        steps += 1;
+        assert!(steps < 1000);
+    }
+    assert_eq!(steps, 800 / WALL_ROWS_PER_STEP as usize + 1);
+    assert_eq!(s.take_walls_shown(), [0]);
+    let (&id, placed) = p
+        .placed
+        .iter()
+        .find(|(_, pl)| pl.z == Z_WALLPAPER)
+        .expect("a wallpaper surface is placed");
+    assert_eq!((placed.x, placed.y, placed.opacity), (0, 0, 255));
+    let (sw, sh, px) = &p.surfaces[id as usize - 1];
+    assert_eq!((*sw, *sh), (1280, 800));
+    assert_eq!(px[10 * 1280 + 10], 0xffc8_2828);
+    assert_eq!(px[790 * 1280 + 1270], 0xff28_28c8);
+    // Settled a frame later, once the display has shown it.
+    let now = p.now;
+    assert!(!s.tick(&mut p, now));
+    p.now += 60_000_000;
+    let now = p.now;
+    assert!(s.tick(&mut p, now));
+    // Taken away: the surface goes.
+    s.set_wallpaper(&mut p, None);
+    assert!(!p.placed.contains_key(&id));
+}

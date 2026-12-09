@@ -121,6 +121,42 @@ fn font(archive: &Archive<'static>, path: &str) -> Result<Font<'static>, &'stati
         .ok_or("a font file is not a font")
 }
 
+/// The theme the desktop uses (step 4 makes it a setting).
+const THEME: &str = "graphite";
+
+/// The theme's tokens and wallpaper from `themes/<THEME>/` in the boot
+/// archive (installed form: the wallpaper as QOI); the base theme, with
+/// no wallpaper, if it is missing or does not resolve.
+fn theme(archive: &Archive<'static>) -> (Tokens, Option<&'static [u8]>) {
+    let dir = alloc::format!("themes/{THEME}");
+    let Some(text) = file(archive, &alloc::format!("{dir}/theme.toml")) else {
+        return (Tokens::base(), None);
+    };
+    let tokens = match Tokens::from_toml(core::str::from_utf8(text).unwrap_or("")) {
+        Ok(t) => t,
+        Err(e) => {
+            println!("shell: {dir}/theme.toml: {e}; using the base theme");
+            return (Tokens::base(), None);
+        }
+    };
+    let wallpaper = tokens.wallpaper.as_ref().and_then(|w| {
+        let path = alloc::format!("{dir}/{}", w.file);
+        let data = file(archive, &path);
+        match data.and_then(vros_shell::qoi_size) {
+            Some((width, height)) => {
+                println!("shell: wallpaper {path} {width}x{height}");
+                data
+            }
+            None => {
+                println!("shell: wallpaper {path} missing or not QOI");
+                None
+            }
+        }
+    });
+    println!("shell: theme {} {}", tokens.name, tokens.version);
+    (tokens, wallpaper)
+}
+
 fn apps(archive: &Archive<'static>) -> Vec<App> {
     let Some(text) = file(archive, "etc/apps.toml") else {
         println!("shell: no etc/apps.toml: no apps to offer");
@@ -1269,9 +1305,10 @@ fn run() -> Result<(), &'static str> {
         last_facts_ns: clock_ns(),
     };
     let start = clock_ns();
-    let tokens = Tokens::base();
+    let (tokens, wallpaper) = theme(&archive);
     let mut shell = Shell::start(&mut p, tokens, fonts, self::apps(&archive), command_open)
         .map_err(|_| "cannot make surfaces")?;
+    shell.set_wallpaper(&mut p, wallpaper);
     p.request_frame();
     let mut shown = false;
     let mut settled = 0u32;
@@ -1384,6 +1421,12 @@ fn run() -> Result<(), &'static str> {
             next_stats = now + STATS_NS;
         }
         say_settled |= shell.tick(&mut p, now);
+        for output in shell.take_walls_shown() {
+            println!(
+                "shell: wallpaper shown on output {output} ({} ms after start)",
+                (clock_ns() - start) / 1_000_000
+            );
+        }
         if shell.take_facts_request() || (shell.lens_open() && now >= next_facts) {
             let facts = apps.facts(shell.model());
             shell.set_facts(&mut p, facts);

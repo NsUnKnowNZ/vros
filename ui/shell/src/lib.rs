@@ -38,6 +38,11 @@ use geometry::Grid;
 use model::{Dir, Model, WinId};
 pub use vros_command::{Command, Target};
 
+/// A QOI image's size (for wallpapers), or `None` if it is not one.
+pub fn qoi_size(data: &[u8]) -> Option<(u32, u32)> {
+    vros_qoi::Header::read(data).map(|h| (h.width, h.height))
+}
+
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]
@@ -60,6 +65,7 @@ pub const SWITCHER_PLACEHOLDER: &str = "Switch to a window: type to filter";
 /// Most result rows the Command surface and the switcher show.
 pub const MAX_ROWS: usize = 8;
 /// Stacking: windows (frame, then content above it), rail, Command.
+const Z_WALLPAPER: i32 = -100;
 const Z_WINDOWS: i32 = 100;
 const Z_RAIL: i32 = 1000;
 const Z_DRAWER: i32 = 1200;
@@ -649,6 +655,22 @@ struct Screen {
     task: usize,
     rail: SurfaceId,
     grid: Grid,
+    /// Its wallpaper surface, once scaled, and the size it was made for.
+    wall: Option<(SurfaceId, (u32, u32))>,
+}
+
+/// Output rows of a wallpaper scaled per step of the event loop, so input
+/// keeps flowing while it is made (about 1 ms each on KVM for a 5120 ×
+/// 2880 image on a 1080p output).
+const WALL_ROWS_PER_STEP: u32 = 8;
+
+/// The wallpaper being scaled for one output.
+struct WallJob<'a> {
+    /// The output's index.
+    output: u32,
+    size: (u32, u32),
+    surface: SurfaceId,
+    scaler: vros_qoi::Scaler<'a>,
 }
 
 pub struct Shell<'a> {
@@ -708,6 +730,11 @@ pub struct Shell<'a> {
     drawer: Option<LogOf>,
     drawer_surface: Option<SurfaceId>,
     drawer_text: String,
+    /// The theme's wallpaper (QOI), if it has one.
+    wallpaper: Option<&'a [u8]>,
+    wall_job: Option<WallJob<'a>>,
+    /// Outputs whose wallpaper was shown since the host last asked.
+    walls_shown: Vec<u32>,
 }
 
 impl<'a> Shell<'a> {
@@ -774,6 +801,9 @@ impl<'a> Shell<'a> {
             drawer: None,
             drawer_surface: None,
             drawer_text: String::new(),
+            wallpaper: None,
+            wall_job: None,
+            walls_shown: Vec::new(),
         };
         for at in outputs {
             shell.add_screen(p, at)?;
@@ -807,8 +837,136 @@ impl<'a> Shell<'a> {
             task,
             rail,
             grid: Grid::new(&self.tokens, &at.output),
+            wall: None,
         });
+        self.unsettled = true;
         Ok(())
+    }
+
+    /// Shows `qoi` (the theme's wallpaper, a QOI image) behind everything
+    /// on every output, scaled to cover each around the theme's
+    /// `wallpaper.focus`. Until it is ready the display's background
+    /// colour shows. `None` takes it away.
+    pub fn set_wallpaper(&mut self, p: &mut dyn Platform, qoi: Option<&'a [u8]>) {
+        self.wallpaper = qoi.filter(|d| vros_qoi::Header::read(d).is_some());
+        if let Some(job) = self.wall_job.take() {
+            let _ = p.destroy_surface(job.surface);
+        }
+        for s in &mut self.screens {
+            if let Some((id, _)) = s.wall.take() {
+                let _ = p.destroy_surface(id);
+            }
+        }
+        self.unsettled = true;
+    }
+
+    /// The outputs whose wallpaper was shown since the last call.
+    pub fn take_walls_shown(&mut self) -> Vec<u32> {
+        core::mem::take(&mut self.walls_shown)
+    }
+
+    /// Whether a wallpaper is still being made (the event loop should come
+    /// back at once).
+    fn wallpaper_pending(&self) -> bool {
+        self.wallpaper.is_some()
+            && (self.wall_job.is_some()
+                || self.screens.iter().any(|s| {
+                    s.wall
+                        .is_none_or(|(_, size)| size != (s.at.output.width, s.at.output.height))
+                }))
+    }
+
+    /// One step of making wallpapers: starts the next output's, or scales
+    /// a few more rows of the current one, or shows it once complete.
+    fn wallpaper_step(&mut self, p: &mut dyn Platform) {
+        let Some(data) = self.wallpaper else {
+            return;
+        };
+        if self.wall_job.is_none() {
+            let Some(s) = self.screens.iter().find(|s| {
+                s.wall
+                    .is_none_or(|(_, size)| size != (s.at.output.width, s.at.output.height))
+            }) else {
+                return;
+            };
+            let size = (s.at.output.width, s.at.output.height);
+            let (focus, dim) = self
+                .tokens
+                .wallpaper
+                .as_ref()
+                .map_or(([0.5, 0.5], 0.0), |w| (w.focus, w.dim));
+            let (Some(decoder), Ok(surface)) = (
+                vros_qoi::Decoder::new(data),
+                p.create_surface(size.0, size.1, true),
+            ) else {
+                self.wallpaper = None;
+                return;
+            };
+            let cover = vros_qoi::Cover {
+                width: size.0,
+                height: size.1,
+                focus,
+                dim,
+            };
+            self.wall_job = Some(WallJob {
+                output: s.at.index,
+                size,
+                surface,
+                scaler: vros_qoi::Scaler::new(decoder, cover),
+            });
+        }
+        let Some(job) = self.wall_job.as_mut() else {
+            return;
+        };
+        let mut done = false;
+        let _ = p.draw_unshown(job.surface, &mut |c| {
+            for _ in 0..WALL_ROWS_PER_STEP {
+                match job.scaler.next_row() {
+                    Some((y, row)) => {
+                        c.blit(row, row.len() as i32, 1, row.len(), 0, y as i32, 255, true);
+                    }
+                    None => {
+                        done = true;
+                        break;
+                    }
+                }
+            }
+        });
+        if !done {
+            return;
+        }
+        let Some(job) = self.wall_job.take() else {
+            return;
+        };
+        let full = Rect::new(0, 0, job.size.0 as i32, job.size.1 as i32);
+        let screen = self.screens.iter_mut().find(|s| {
+            s.at.index == job.output && (s.at.output.width, s.at.output.height) == job.size
+        });
+        match screen {
+            Some(s) => {
+                let _ = p.draw(job.surface, &[full], &mut |_| {});
+                let _ = p.place(
+                    job.surface,
+                    Placement {
+                        x: s.at.x,
+                        y: s.at.y,
+                        opacity: 255,
+                        z: Z_WALLPAPER,
+                    },
+                );
+                if let Some((old, _)) = s.wall.replace((job.surface, job.size)) {
+                    let _ = p.destroy_surface(old);
+                }
+                self.walls_shown.push(job.output);
+                // Settled once the display has shown it (its next frame).
+                self.busy_until = self.busy_until.max(p.now_ns() + 50_000_000);
+            }
+            // The output went or changed size while it was made.
+            None => {
+                let _ = p.destroy_surface(job.surface);
+            }
+        }
+        self.unsettled = true;
     }
 
     /// The display's outputs changed (one came or went, or its mode or
@@ -829,6 +987,7 @@ impl<'a> Shell<'a> {
             } else {
                 let s = self.screens.remove(i);
                 retired.push(s.rail);
+                retired.extend(s.wall.map(|(id, _)| id));
                 if self.focus >= i && self.focus > 0 {
                     self.focus -= 1;
                 }
@@ -845,6 +1004,22 @@ impl<'a> Shell<'a> {
                     }
                     self.screens[i].at = *at;
                     self.screens[i].grid = Grid::new(&self.tokens, &at.output);
+                    // Same size elsewhere in the plane: move it; another
+                    // size is made again (`wallpaper_step`), the old one
+                    // showing until then.
+                    if let Some((id, size)) = self.screens[i].wall
+                        && size == (at.output.width, at.output.height)
+                    {
+                        let _ = p.place(
+                            id,
+                            Placement {
+                                x: at.x,
+                                y: at.y,
+                                opacity: 255,
+                                z: Z_WALLPAPER,
+                            },
+                        );
+                    }
                 }
                 Some(_) => {}
                 None => {
@@ -1244,7 +1419,9 @@ impl<'a> Shell<'a> {
             .super_down
             .filter(|_| self.lens.is_none())
             .map(|t| t + lens::PEEK_NS);
-        let own = if self.fade.is_some() {
+        let own = if self.wallpaper_pending() {
+            Some(now)
+        } else if self.fade.is_some() {
             Some(now + 8_000_000)
         } else if self.unsettled {
             Some(self.busy_until.max(now))
@@ -1281,6 +1458,10 @@ impl<'a> Shell<'a> {
             if done {
                 self.fade = None;
             }
+        }
+        if self.wallpaper_pending() {
+            self.wallpaper_step(p);
+            return false;
         }
         if self.unsettled && self.fade.is_none() && now >= self.busy_until {
             self.unsettled = false;
