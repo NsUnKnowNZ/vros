@@ -110,6 +110,19 @@ impl Thread {
         self.account.lock().clone()
     }
 
+    /// The account whose limits and class govern this thread now: the
+    /// caller's while it serves a call, else its own. A charge
+    /// (`thread_bill_to`) bills the client but does not govern the thread:
+    /// a shared service (the compositor) is never held because one client
+    /// used up its quota; the time still counts against that quota, and
+    /// what goes over is carried into the client's next periods.
+    pub fn governing(&self) -> Arc<Account> {
+        if let Some(a) = self.donated.lock().as_ref() {
+            return a.clone();
+        }
+        self.account.lock().clone()
+    }
+
     /// Bills the running thread's CPU time to `to` (a client's account)
     /// from now on, or again to its own account (`None`).
     pub fn bill_to(&self, to: Option<Arc<Account>>) {
@@ -448,13 +461,13 @@ fn runnable_here(t: &Thread) -> bool {
 /// Whether `t` may not run now: its account (or an ancestor) used up its
 /// quota, or is paused (a thread being killed still runs, to exit).
 fn held(t: &Thread, now: u64) -> bool {
-    let a = t.account();
+    let a = t.governing();
     a.throttled(now) || (a.is_suspended() && !stop_requested(t))
 }
 
 /// Whether `t` runs in the Background class.
 fn background(t: &Thread) -> bool {
-    t.account().is_background()
+    t.governing().is_background()
 }
 
 /// Whether a Fair (not Background) thread queued on `c` may run now.
@@ -613,7 +626,7 @@ fn program_timer(c: &mut Cpu, now: u64) {
         .current
         .as_ref()
         .filter(|t| !t.idle && !c.need_resched)
-        .map(|t| t.account());
+        .map(|t| t.governing());
     let current_reserved = c
         .current
         .as_ref()
@@ -636,7 +649,7 @@ fn program_timer(c: &mut Cpu, now: u64) {
         next = next.min(at);
     }
     for t in &c.queue {
-        if let Some(at) = t.account().throttled_until(now) {
+        if let Some(at) = t.governing().throttled_until(now) {
             next = next.min(at);
         }
     }
@@ -830,7 +843,7 @@ fn wake_with(t: &Arc<Thread>, handoff: bool) -> bool {
                     .compare_exchange(BLOCKED, RUNNABLE, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    t.account().count_wakeup();
+                    t.governing().count_wakeup();
                     if let Some(p) = &t.process {
                         p.wakeups.fetch_add(1, Ordering::Relaxed);
                     }
@@ -936,7 +949,7 @@ fn steal() -> Option<Arc<Thread>> {
             continue;
         }
         let pos = c.queue.iter().position(|t| {
-            !t.account().throttled(now) && t.sched.lock().affinity & (1 << here) != 0
+            !t.governing().throttled(now) && t.sched.lock().affinity & (1 << here) != 0
         });
         if let Some(pos) = pos {
             return Some(c.queue.swap_remove(pos));
@@ -1176,7 +1189,7 @@ pub fn reserve(t: &Arc<Thread>, reservation: Option<Arc<Reservation>>) {
                 s.affinity = 1 << r.cpu();
                 s.reservation = Some(r);
             }
-            None => s.affinity = t.account().affinity(),
+            None => s.affinity = t.governing().affinity(),
         }
     }
     if Arc::ptr_eq(t, &current()) {

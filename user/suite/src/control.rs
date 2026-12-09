@@ -110,9 +110,13 @@ pub fn suspend_and_kill(_: &mut Ctx) -> Outcome {
 }
 
 /// Work billed through a charge counts for the client (in its CPU time,
-/// against its quota) and as done for others by the worker.
+/// against its quota) and as done for others by the worker; the worker is
+/// not held when the client's quota (10% here) is used up.
 pub fn charges_bill_the_client(cx: &mut Ctx) -> Outcome {
-    let client = new_account("test-client", |_| {})?;
+    let client = new_account("test-client", |l| {
+        l.cpu_budget_ns = 10_000_000;
+        l.cpu_period_ns = 100_000_000;
+    })?;
     let charge = ok_or(sys::charge_create(client), "charge_create failed")?;
     let me0 = ok_or(sys::account_stats(vros_rt::startup::ACCOUNT), "stats")?;
     ok_or(sys::thread_bill_to(charge), "thread_bill_to failed")?;
@@ -141,7 +145,7 @@ pub fn charges_bill_the_client(cx: &mut Ctx) -> Outcome {
         ok_or(sys::handle_close(h), "close failed")?;
     }
     if c.cpu_ns < 150_000_000 || c.billed_cpu_ns < 150_000_000 || others < 150_000_000 {
-        return Err("billed time is missing from the client's or the worker's account");
+        return Err("billed time is missing, or the worker was held by the client's quota");
     }
     Ok(())
 }

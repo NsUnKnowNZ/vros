@@ -44,6 +44,14 @@
 //!   only: moves a placed surface from where it is to `(x, y)` by the
 //!   clock, along the cubic Bézier `curve` (`x1, y1, x2, y2` as `i32`
 //!   thousandths, the motion tokens' form).
+//!
+//! Billing (M7, docs/plans/M7.md step 9; ARCHITECTURE.md §7.3):
+//!
+//! - [`op::CHARGE`], with one handle: a `Charge` on the client's account
+//!   (`charge_create`). Requests are calls, so the kernel already bills
+//!   their handling to the caller; with a charge, the display also bills
+//!   the frames it composes for this client alone (commits and moves of
+//!   its surfaces only) to it.
 
 /// Request codes.
 pub mod op {
@@ -59,6 +67,7 @@ pub mod op {
     pub const SURFACES: u32 = 10;
     pub const PLACE_ANY: u32 = 11;
     pub const MOVE_ANY: u32 = 12;
+    pub const CHARGE: u32 = 13;
 }
 
 /// The client name of the one connection that may be the window manager.

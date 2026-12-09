@@ -102,6 +102,10 @@ struct Monitor {
     /// CPU and wake-ups at the last refresh, by pid, and when.
     last: BTreeMap<u64, (u64, u64)>,
     last_ns: u64,
+    /// Time services spent for others and time billed to clients, by
+    /// account, at the last refresh; and the line they make.
+    last_billing: BTreeMap<u64, (u64, u64)>,
+    billing: String,
 }
 
 fn run() -> Result<(), &'static str> {
@@ -131,6 +135,8 @@ fn run() -> Result<(), &'static str> {
         said: String::new(),
         last: BTreeMap::new(),
         last_ns: clock_ns(),
+        last_billing: BTreeMap::new(),
+        billing: String::new(),
     };
     println!("monitor: started");
     let mut next = clock_ns();
@@ -298,6 +304,7 @@ impl Monitor {
         }
         self.last = rates;
         self.rows = rows;
+        self.billing = self.billing_line(accounts, interval);
         if self
             .selected
             .is_none_or(|s| !self.rows.iter().any(|r| r.pid == Some(s)))
@@ -307,6 +314,51 @@ impl Monitor {
         if self.services.is_some() {
             self.services = Some(self.service_list());
         }
+    }
+
+    /// "for others: display 3.1%   billed: term 2.6%": the accounts that
+    /// worked for others (through charges) and those billed for it, since
+    /// the last refresh, from 0.1% up.
+    fn billing_line(&mut self, accounts: &[AccountStats], interval: u64) -> String {
+        // Rates by account; a parent's include its subtree's, so each
+        // account shows only its own part.
+        let mut rates = Vec::new();
+        let mut now = BTreeMap::new();
+        for a in accounts {
+            now.insert(a.id, (a.cpu_for_others_ns, a.billed_cpu_ns));
+            let (o0, b0) = self
+                .last_billing
+                .get(&a.id)
+                .copied()
+                .unwrap_or((a.cpu_for_others_ns, a.billed_cpu_ns));
+            let o = a.cpu_for_others_ns.saturating_sub(o0) * 1000 / interval;
+            let b = a.billed_cpu_ns.saturating_sub(b0) * 1000 / interval;
+            rates.push((a.id, a.parent, a.name_str(), o, b));
+        }
+        let mut others = Vec::new();
+        let mut billed = Vec::new();
+        for &(id, _, name, o, b) in &rates {
+            let (co, cb) = rates
+                .iter()
+                .filter(|r| r.1 == id && r.0 != id)
+                .fold((0, 0), |(x, y), r| (x + r.3, y + r.4));
+            let (o, b) = (o.saturating_sub(co), b.saturating_sub(cb));
+            if o > 0 {
+                others.push(format!("{name} {}", percent(o)));
+            }
+            if b > 0 {
+                billed.push(format!("{name} {}", percent(b)));
+            }
+        }
+        self.last_billing = now;
+        if others.is_empty() && billed.is_empty() {
+            return String::new();
+        }
+        format!(
+            "for others: {}   billed: {}",
+            others.join(", "),
+            billed.join(", ")
+        )
     }
 
     /// Sends a command line to the shell; its answer, or why it failed.
@@ -427,12 +479,13 @@ impl Monitor {
             _ => String::new(),
         };
         let (t, font, raster) = (&self.tokens, &self.font, &mut self.raster);
-        let (rows, selected, services, service_at, said) = (
+        let (rows, selected, services, service_at, said, billing) = (
             &self.rows,
             self.selected,
             &self.services,
             self.service_at,
             &self.said,
+            &self.billing,
         );
         self.p
             .draw(id, &[Rect::new(0, 0, w as i32, h as i32)], &mut |c| {
@@ -448,6 +501,7 @@ impl Monitor {
                     service_at,
                     &why,
                     said,
+                    billing,
                 )
             })
             .map_err(|_| "the display is gone")?;
@@ -482,6 +536,7 @@ fn draw(
     service_at: usize,
     why: &str,
     said: &str,
+    billing: &str,
 ) {
     let s = Scale(scale);
     let (w, h) = (c.width(), c.height());
@@ -504,7 +559,7 @@ fn draw(
     let muted = Paint::from(&t.text.muted);
     // Columns: NAME, then right of it PID, CAUSE, CPU, MEM, WAKE.
     let col = |i: i32| pad + s.px(220.0) + i * s.px(90.0);
-    let bottom_lines = 6;
+    let bottom_lines = 8;
     let table_bottom = h - pad - bottom_lines * line;
     c.set_clip(Rect::new(0, 0, w, table_bottom));
     let mut y = pad;
@@ -569,11 +624,13 @@ fn draw(
         Paint::from(&t.line.hairline),
     );
     let mut y = table_bottom + pad / 2;
-    for l in why.lines().take(bottom_lines as usize - 2) {
+    for l in why.lines().take(bottom_lines as usize - 4) {
         text(c, pad, y, l, secondary);
         y += line;
     }
-    let y = h - pad - 2 * line;
+    let y = h - pad - 3 * line;
+    text(c, pad, y, billing, secondary);
+    let y = y + line;
     text(c, pad, y, said, primary);
     let keys = if services.is_some() {
         "Up/Down select   Enter turns it off or on   s or Esc back"

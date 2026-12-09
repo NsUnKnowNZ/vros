@@ -83,7 +83,9 @@ pub mod nr {
     pub const THREAD_SET_POINTER: usize = 47;
     /// `thread_bill_to(charge)`: the calling thread's CPU time is billed to
     /// the charge's account from now on (it works for that client), until
-    /// called again with 0 (ARCHITECTURE.md §7.3).
+    /// called again with 0 (ARCHITECTURE.md §7.3). The time counts
+    /// against the client's quota, but the thread is not held when that
+    /// quota is used up: a shared service keeps serving its other clients.
     pub const THREAD_BILL_TO: usize = 48;
 
     /// `mo_create(size) -> h`: a demand-zero memory object, committed in full.

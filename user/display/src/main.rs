@@ -51,6 +51,9 @@ struct Conn {
     generation: u64,
     /// May become the window manager (client name `shell`).
     may_manage: bool,
+    /// Its `Charge`, once it sent one: frames composed for it alone are
+    /// billed to it.
+    charge: Option<Handle>,
 }
 
 struct Display {
@@ -221,7 +224,12 @@ impl Display {
     /// animations, recomposes the damage and presents it.
     fn frame(&mut self, vblank: u64, target: u64, record: bool) -> Result<(), gpu::GpuError> {
         let mut shown = Vec::new();
+        // The connections whose commits or moves make this frame.
+        let mut for_whom: Vec<(usize, u64)> = Vec::new();
         for s in &mut self.surfaces {
+            if (s.pending.is_some() || s.animation.is_some()) && !for_whom.contains(&s.owner) {
+                for_whom.push(s.owner);
+            }
             if let Some((buffer, rects)) = s.pending.take() {
                 let first = s.front.is_none();
                 s.front = Some(buffer);
@@ -255,6 +263,36 @@ impl Display {
                 }
             }
         }
+        // A frame for one client alone is billed to it, if it gave a charge.
+        let charge = match for_whom[..] {
+            [(conn, generation)] => self
+                .conns
+                .get(conn)
+                .and_then(Option::as_ref)
+                .filter(|c| c.generation == generation)
+                .and_then(|c| c.charge),
+            _ => None,
+        };
+        if let Some(c) = charge {
+            let _ = sys::thread_bill_to(c);
+        }
+        let result = self.compose_and_present(vblank, target, record);
+        if charge.is_some() {
+            let _ = sys::thread_bill_to(0);
+        }
+        for e in shown {
+            let _ = sys::object_signal(e, 0, signal::SIGNALED);
+        }
+        result
+    }
+
+    /// Recomposes the damage and presents it.
+    fn compose_and_present(
+        &mut self,
+        vblank: u64,
+        target: u64,
+        record: bool,
+    ) -> Result<(), gpu::GpuError> {
         if !self.damage.is_empty() {
             let full = self.full();
             let (width, height) = (self.output.width, self.output.height);
@@ -278,9 +316,6 @@ impl Display {
                 );
             }
             self.damage.clear();
-        }
-        for e in shown {
-            let _ = sys::object_signal(e, 0, signal::SIGNALED);
         }
         Ok(())
     }
@@ -315,6 +350,7 @@ impl Display {
                 channel: handles[0],
                 generation: self.generation,
                 may_manage: &name[..got.bytes] == WM_CLIENT,
+                charge: None,
             });
         }
     }
@@ -331,11 +367,33 @@ impl Display {
         };
         let mut buf = [0u8; 16 + 16 * MAX_RECTS];
         loop {
-            let got = match sys::channel_recv(channel, &mut buf, &mut [], 1) {
+            let mut handles = [0; 1];
+            let got = match sys::channel_recv(channel, &mut buf, &mut handles, 1) {
                 Ok(got) => got,
                 Err(Error::ShouldWait | Error::TimedOut) => return,
                 Err(_) => return self.drop_conn(i),
             };
+            if got.handles == 1 {
+                let is_charge =
+                    buf[..got.bytes].first_chunk::<4>() == Some(&op::CHARGE.to_le_bytes());
+                // A handle is only taken with CHARGE, and only a Charge.
+                let taken = is_charge
+                    && sys::thread_bill_to(handles[0]).is_ok()
+                    && sys::thread_bill_to(0).is_ok();
+                let status: i32 = if taken {
+                    if let Some(c) = self.conns.get_mut(i).and_then(Option::as_mut)
+                        && let Some(old) = c.charge.replace(handles[0])
+                    {
+                        let _ = sys::handle_close(old);
+                    }
+                    0
+                } else {
+                    let _ = sys::handle_close(handles[0]);
+                    Error::InvalidArgument.code()
+                };
+                let _ = sys::channel_reply(channel, got.call_id, &status.to_le_bytes(), &[]);
+                continue;
+            }
             let mut reply = Vec::from([0u8; 4]);
             let mut give = Vec::new();
             let (status, len) =
@@ -626,6 +684,9 @@ impl Display {
         };
         let _ = sys::waitset_remove(self.waitset, KEY_CONN + i as u64);
         let _ = sys::handle_close(conn.channel);
+        if let Some(c) = conn.charge {
+            let _ = sys::handle_close(c);
+        }
         if let Some((owner, event)) = self.wm
             && owner == (i, conn.generation)
         {

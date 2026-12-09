@@ -88,6 +88,16 @@ impl VrosPlatform {
             scale: o.scale_milli as f32 / 1000.0,
             refresh_mhz: o.refresh_mhz,
         };
+        // Frames composed for us alone are billed to our account
+        // (ARCHITECTURE.md §7.3); without a charge they stay the display's.
+        if let Ok(charge) = sys::charge_create(vros_rt::startup::ACCOUNT) {
+            let mut buf = [0u8; 16];
+            buf[..4].copy_from_slice(&op::CHARGE.to_le_bytes());
+            let mut handles = [charge];
+            if sys::channel_call(display, &mut buf, 4, &mut handles, 1, 0).is_err() {
+                let _ = sys::handle_close(charge);
+            }
+        }
         Ok(p)
     }
 
