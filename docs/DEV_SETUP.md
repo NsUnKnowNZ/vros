@@ -40,7 +40,7 @@ KVM is used automatically when `/dev/kvm` is accessible.
 | Command | What it does |
 |---|---|
 | `cargo xtask build` | Builds `build/vros.img` (64 MiB GPT disk with a FAT32 EFI system partition) and prints its SHA-256. |
-| `cargo xtask run` | Builds and boots VROS in a QEMU window. Serial output appears in the terminal. |
+| `cargo xtask run` | Builds and boots VROS in a QEMU window. Serial output appears in the terminal. The window grabs the keyboard while the pointer is over it (QEMU GTK `grab-on-hover`), so `Super` combinations such as `Super+W` (close) and `Super+Space` (Command) reach VROS instead of the host; move the pointer out, or press `Ctrl+Alt+G`, to give the keyboard back. `VROS_DISPLAY` replaces the `-display` value. |
 | `cargo xtask test` | Builds the test images and runs the exit tests of M1 and M2 headless: the boot test, the kernel and user suites on 1 and 4 vCPUs, and two 60 s idle measurements, and (M3) the std program `stdcheck` on 1 and 4 vCPUs (about 4 minutes in all). Writes `build/test-report.txt`, `build/suite-smp*-report.txt`, `build/idle-smp*-report.txt`, `build/std-smp*-report.txt`, `build/footprint.md` and `build/screen.png`. |
 | `cargo xtask test --std` | Only the std check (`build/vros-std.img`). |
 | `cargo xtask test --m3` | The M3 exit criterion: builds the regex, serde_json, hashbrown and crossbeam-channel test suites and `m3exit` into `build/vros-m3.img` and runs them on 4 and 1 vCPUs (needs network and `git` the first time; see `tools/crate-tests/README.md`). Writes `build/m3-smp*-report.txt`. About 7 minutes under TCG after the first build. |
@@ -65,7 +65,7 @@ KVM is used automatically when `/dev/kvm` is accessible.
 | `cargo xtask lint` | The unsafe-code gate (`unsafe-allowlist.toml`), the dependency-tree check (no host-only crate in an image crate's tree), clippy with warnings as errors on every target, and the host unit tests. |
 
 Environment overrides: `VROS_QEMU`, `VROS_OVMF_CODE`, `VROS_OVMF_VARS`,
-`VROS_ACCEL`, `VROS_QEMU_CPU`, `VROS_TEST_TIMEOUT` (seconds, default 30),
+`VROS_ACCEL`, `VROS_QEMU_CPU`, `VROS_DISPLAY`, `VROS_TEST_TIMEOUT` (seconds, default 30),
 `VROS_M4_TIMEOUT`, `VROS_M5_TIMEOUT` (extra seconds for those runs).
 
 ## Host tools that are not Rust

@@ -236,7 +236,7 @@ enables hint letters and verbs.
 | `Super+[` / `Super+]` | Narrow / widen window span by one column |
 | `Super+F` | Focused window takes the full task area (toggle) |
 | `Super+Enter` | Terminal in the current task |
-| `Super+W` | Close window (the app is asked; force-quit is in the Lens) |
+| `Super+W` | Close window (the app is asked; force-quit is in the Lens); as a command `vros close [TARGET]` |
 | `Super+Tab` | Switcher; `Tab`/`Shift+Tab` to cycle, typing filters |
 | `Super+Escape` | Lock |
 

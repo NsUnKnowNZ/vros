@@ -101,6 +101,16 @@ fn values_are_parsed() {
     assert!(Command::parse("vros display 1 mode big").is_err());
     assert_eq!(round_trip("vros theme list"), Command::ThemeList);
     assert_eq!(round_trip("vros settings"), Command::Settings);
+    assert_eq!(round_trip("vros close"), Command::Close(None));
+    assert_eq!(
+        round_trip("vros close task1/settings"),
+        Command::Close(Some(Target::App {
+            task: 1,
+            name: "settings".into(),
+            nth: 1
+        }))
+    );
+    assert!(Command::parse("vros close settings").is_err());
     assert!(Command::Settings.is_query());
     assert_eq!(
         round_trip("vros theme check /media/stick/paper"),

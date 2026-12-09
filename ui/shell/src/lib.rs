@@ -2053,6 +2053,35 @@ impl<'a> Shell<'a> {
             }
             Command::Display => Ok(self.display_text(p)),
             Command::Settings => Ok(settings::table(&self.setting_list(host))),
+            Command::Close(target) => {
+                let win = match target {
+                    None => self
+                        .model
+                        .focused()
+                        .ok_or_else(|| (Fail::NotFound, String::from("no window to close")))?,
+                    Some(t @ Target::App { task, name, nth }) => self
+                        .model
+                        .resolve(*task, name, *nth)
+                        .ok_or_else(|| (Fail::NotFound, alloc::format!("no app {t}")))?,
+                    Some(Target::Pid(_)) => {
+                        return Err((
+                            Fail::NotFound,
+                            String::from(
+                                "close takes a window such as task1/settings \
+                                 (vros proc stop ends any process)",
+                            ),
+                        ));
+                    }
+                };
+                let named = self.model.target_of(win);
+                host.close(win);
+                if self.model.close(win) {
+                    self.changed(p, host, true);
+                }
+                Ok(named.map_or(String::new(), |(task, name, nth)| {
+                    alloc::format!("closed {}", Target::App { task, name, nth })
+                }))
+            }
             Command::ThemeUse(name) => {
                 let start = p.now_ns();
                 let (tokens, wallpaper, package) = host.theme(name)?;

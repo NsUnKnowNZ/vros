@@ -23,6 +23,7 @@
 //! vros copy FROM TO
 //! vros theme list|check DIR|install DIR|use NAME
 //! vros settings
+//! vros close [TARGET]
 //! vros install NAME[@VERSION]... [--from SOURCE] [--unsigned]
 //! vros remove NAME...
 //! vros apply [--from SOURCE] [--unsigned]
@@ -168,6 +169,9 @@ pub enum Command {
     /// Every setting: its value, the command that sets it and the file it
     /// is kept in.
     Settings,
+    /// Closes a window (`Super+W`): its app is asked to end. `None` is the
+    /// focused window.
+    Close(Option<Target>),
     /// A package change (M14): planned by the store, made at once or
     /// after `vros approve`.
     Pkg(PkgChange),
@@ -591,6 +595,10 @@ impl Command {
             }
             "ps" => Command::Ps,
             "settings" => Command::Settings,
+            "close" => match w.words.get(w.at) {
+                None => Command::Close(None),
+                Some(_) => Command::Close(Some(w.target()?)),
+            },
             "copy" => {
                 let from = w.next("the file to copy, such as /media/stick/notes.txt")?;
                 if !from.starts_with('/') {
@@ -886,6 +894,8 @@ impl fmt::Display for Command {
             Command::Display => write!(f, "vros display"),
             Command::ThemeList => write!(f, "vros theme list"),
             Command::Settings => write!(f, "vros settings"),
+            Command::Close(None) => write!(f, "vros close"),
+            Command::Close(Some(t)) => write!(f, "vros close {t}"),
             Command::ThemeCheck(dir) => write!(f, "vros theme check {dir}"),
             Command::ThemeInstall(dir) => write!(f, "vros theme install {dir}"),
             Command::ThemeUse(name) => write!(f, "vros theme use {name}"),
