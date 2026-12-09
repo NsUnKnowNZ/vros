@@ -559,6 +559,30 @@ output, apps sized at their output's scale, hot-plug); `vros display`,
 monitor's display view (`d`); the harness's RFB client and per-head
 screenshots. Departures in `docs/plans/M12.md`.
 
+### Milestone 13: complete desktop, release 0.1
+
+Acceptance run `cargo xtask test --all` on CI with KVM (workflow
+`release.yml`, run 48401125041, commit `38fd424`, Intel Xeon 6975P-C),
+branch `release/0.1`: **13 of 13 parts passed in 35.5 min** (M1/M2 suite
+and idle, std, default image, M3-M13, metrics). Merged to main
+2026-12-09 (`38fd424`).
+
+| Exit criterion (ROADMAP.md M13, docs/plans/M13.md) | Result |
+|---|---|
+| The full acceptance suite passes in one run | PASS: 13 of 13 parts, 35.5 min |
+| Every ARCHITECTURE.md §12 metric meets its target on KVM | PASS except one: RAM after boot 70.0 MiB (target 96), kernel RAM 15.4 MiB (16), boot to first frame 0.426 s (1 s), kernel entry to init 43.8 ms (50), idle wake-ups 0.01/s (5), idle CPU 0.000 % (0.1), image 64 MiB (64). **IPC round trip 3.72 µs: target 2 µs not met** (ceiling 5 µs enforced; 2.32 µs on AMD EPYC hosts) |
+| An external theme (palette + wallpaper + glyphs) installs, passes `vros theme check` and every bundled tool renders with it | PASS: theme `paper` (Andre's palette and wallpaper) installs, term, settings and monitor take it; goldens `m13-paper-tools` and `m13-graphite-tools` exact; Andre's original glyphs (stroke `#000000`) are the failing fixture |
+| Scripted soak, no crashes, RAM growth < 1 % after the first hour | NOT RUN yet: Andre moved it after M14 (3 hours instead of 8, his call); `cargo xtask soak --hours 3` |
+
+Built (steps of `docs/plans/M13.md`): `cargo xtask test --metrics`;
+`vros-svg`, `vros-qoi`, `vros-theme` (theme packages, colour PNG icons
+converted at install); wallpaper surface per output and live theme
+reload; `vros theme check/install/use/list`; settings
+(`/volume/etc/settings.toml`, `vros settings`, `:` in Command, the
+settings app); the tools to DESIGN.md §6.5; footprint work (PCIDs,
+stated TSC/LAPIC rates, VT-d start on its own thread); `test --all`,
+`soak`, `soak.yml` and `release.yml`. Departures in `docs/plans/M13.md`.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`

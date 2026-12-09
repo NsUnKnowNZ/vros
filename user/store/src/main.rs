@@ -261,6 +261,7 @@ impl Store {
         }
         let upgrade = verb == "upgrade";
         let mut config = state::config().map_err(failed)?;
+        let current = state::current_lock().map_err(failed)?;
         match verb {
             "install" if !names.is_empty() => {
                 for n in &names {
@@ -277,7 +278,12 @@ impl Store {
             }
             "remove" if !names.is_empty() => {
                 for n in &names {
-                    if config.packages.remove(*n).is_none() {
+                    // A change stopped after writing etc/system.toml but
+                    // before the switch leaves the name out of the config
+                    // while the current generation still has it: removing
+                    // it again finishes that change.
+                    let in_current = current.package.iter().any(|p| p.name == *n);
+                    if config.packages.remove(*n).is_none() && !in_current {
                         return Err(fail(Error::NotFound, format!("{n} is not installed")));
                     }
                 }
@@ -285,7 +291,6 @@ impl Store {
             "apply" | "upgrade" if names.is_empty() => {}
             _ => return Err(usage()),
         }
-        let current = state::current_lock().map_err(failed)?;
         // Removing needs no source: what stays is pinned.
         let needs_source = verb != "remove";
         let from = match from {

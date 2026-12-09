@@ -522,9 +522,28 @@ fn kills(image: &build::Image, disk: &Path) -> Result<(String, bool)> {
         } else {
             "install notes + approve"
         };
-        let (_session, at, n) = drive(image, steps, 180)?;
+        let (session, at, n) = drive(image, steps, 180)?;
+        // A refusal means a change left the store unable to make the next
+        // one (it must not, whenever the kill came).
+        let typed: &[&str] = if installed {
+            &["vros remove notes"]
+        } else {
+            &["vros install notes", "vros approve"]
+        };
+        let refused: Vec<String> = typed
+            .iter()
+            .map(|l| answer(&session, l))
+            .filter(|a| a.contains(" refused:"))
+            .collect();
         let (fsck_text, clean) = volume::fsck(disk)?;
         let row = match volume_state(disk) {
+            Ok((now, _)) if !refused.is_empty() => {
+                ok = false;
+                format!(
+                    "kill {i:>2}: {what}: FAIL: generation {now}: {}",
+                    refused.join(" / ")
+                )
+            }
             Ok((now, lock)) if clean && (now == old || now == next) => {
                 let new = now != old;
                 if new {
