@@ -1,0 +1,15 @@
+[package]
+name = "vros-keymap"
+description = "Keymaps (system/keymaps/*.toml), modifier state and auto-repeat for the input service."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-abi = { path = "../../shared/abi" }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
+
+[lints]
+workspace = true

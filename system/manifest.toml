@@ -21,6 +21,14 @@ memory_mib = 256
 processes = 8
 
 [[service]]
+name = "input"
+image = "bin/input"
+reason = "keyboard and pointer events, the keymap and intents"
+capabilities = ["connect:devmgr", "accept", "intent-mint", "boot-archive"]
+depends = ["devmgr"]
+restart = "always"
+
+[[service]]
 name = "shell"
 image = "bin/shell"
 reason = "the rail and the Command surface"

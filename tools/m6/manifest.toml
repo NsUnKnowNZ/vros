@@ -1,0 +1,51 @@
+# Manifest of the M6 test image (`cargo xtask test --m6`): the input service
+# and `m6check`, which ends the run.
+
+[[service]]
+name = "fs"
+image = "bin/fs"
+reason = "file service for the boot archive"
+args = ["{boot-archive}", "{accept}"]
+capabilities = ["boot-archive", "accept"]
+restart = "always"
+threads = 4
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept", "sched-control"]
+restart = "always"
+memory_mib = 256
+processes = 8
+
+[[service]]
+name = "input"
+image = "bin/input"
+reason = "keyboard and pointer events, the keymap and intents"
+capabilities = ["connect:devmgr", "accept", "intent-mint", "boot-archive"]
+depends = ["devmgr"]
+restart = "always"
+
+[[service]]
+name = "m6check"
+image = "bin/m6check"
+reason = "checks the input service's records and intents"
+capabilities = ["connect:input", "spawn", "boot-archive"]
+depends = ["input"]
+restart = "never"
+memory_mib = 32
+processes = 2
+shutdown_on_exit = true
+
+[[driver]]
+name = "input-virtio"
+image = "bin/input-virtio"
+pci = { vendor = 0x1af4, device = 0x1052 }
+provides = "input"
+
+[[driver]]
+name = "input-ps2"
+image = "bin/input-ps2"
+legacy = "i8042"
+provides = "input"

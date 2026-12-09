@@ -1,0 +1,21 @@
+[package]
+name = "input"
+description = "The input service: every input driver's events, with modifiers, the keymap, auto-repeat and an intent for each press, to its clients."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "input"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-input = { path = "../input" }
+vros-keymap = { path = "../keymap" }
+vros-archive = { path = "../../shared/archive" }
+
+[lints]
+workspace = true

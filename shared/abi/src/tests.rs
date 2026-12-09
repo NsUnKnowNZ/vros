@@ -164,3 +164,27 @@ fn display_records_round_trip() {
     w.u32(7).i32(-1).u32(9);
     assert_eq!(w.bytes(), &[7, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]);
 }
+
+#[test]
+fn input_records_round_trip() {
+    use crate::inputproto::{Record, flag, modifier};
+    let r = Record {
+        time_ns: 0x0123_4567_89AB_CDEF,
+        page: 7,
+        usage: 0x04,
+        flags: flag::PRESSED,
+        modifiers: modifier::SHIFT | modifier::SUPER,
+        x: 0,
+        y: 32767,
+        ch: 'A',
+    };
+    let mut b = [0u8; Record::SIZE];
+    r.encode(&mut b);
+    assert_eq!(Record::decode(&b), r);
+    assert!(r.is_press());
+    let repeat = Record {
+        flags: flag::PRESSED | flag::REPEAT,
+        ..r
+    };
+    assert!(!repeat.is_press());
+}

@@ -44,11 +44,14 @@ pub struct Event {
     pub x: u16,
     /// See [`x`](Self::x).
     pub y: u16,
+    /// When the driver took the event from the device (`clock_ns`); 0 if
+    /// not stamped.
+    pub time_ns: u64,
 }
 
 impl Event {
     /// Encoded size in bytes.
-    pub const SIZE: usize = 12;
+    pub const SIZE: usize = 20;
 
     /// A keyboard event.
     pub const fn key(usage: u16, pressed: bool) -> Self {
@@ -58,6 +61,7 @@ impl Event {
             pressed,
             x: 0,
             y: 0,
+            time_ns: 0,
         }
     }
 
@@ -69,6 +73,7 @@ impl Event {
             pressed: false,
             x,
             y,
+            time_ns: 0,
         }
     }
 
@@ -81,6 +86,7 @@ impl Event {
             pressed,
             x,
             y,
+            time_ns: 0,
         }
     }
 
@@ -97,6 +103,13 @@ impl Event {
         out[5..8].fill(0);
         out[8..10].copy_from_slice(&self.x.to_le_bytes());
         out[10..12].copy_from_slice(&self.y.to_le_bytes());
+        out[12..20].copy_from_slice(&self.time_ns.to_le_bytes());
+    }
+
+    /// The same event stamped with `time_ns`.
+    pub const fn at(mut self, time_ns: u64) -> Self {
+        self.time_ns = time_ns;
+        self
     }
 
     /// Decodes from `b`.
@@ -107,6 +120,7 @@ impl Event {
             pressed: b[4] != 0,
             x: u16::from_le_bytes([b[8], b[9]]),
             y: u16::from_le_bytes([b[10], b[11]]),
+            time_ns: u64::from_le_bytes([b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19]]),
         }
     }
 }

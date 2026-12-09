@@ -7,12 +7,12 @@
 
 use crate::account::Account;
 use crate::channel::Endpoint;
+use crate::intent::{Intent, IntentMint};
 use crate::iommu::IommuDomain;
 use crate::irq::Interrupt;
 use crate::memory::MemoryObject;
 use crate::pci::{IoPortRange, MmioRegion, PciDevice, PciRoot};
 use crate::process::Process;
-use crate::intent::{Intent, IntentMint};
 use crate::reserve::{Reservation, SchedControl};
 use crate::sched::Thread;
 use crate::wait::Signals;

@@ -1610,3 +1610,105 @@ fn m1(bless: bool) -> Result<bool> {
     );
     Ok(passed)
 }
+
+/// QMP: press `keys` (qcodes) together, held for `hold_ms`.
+fn qmp_keys(keys: &[&str], hold_ms: u32) -> String {
+    let keys: Vec<String> = keys
+        .iter()
+        .map(|k| format!("{{\"type\":\"qcode\",\"data\":\"{k}\"}}"))
+        .collect();
+    format!(
+        "{{\"execute\":\"send-key\",\"arguments\":{{\"keys\":[{}],\"hold-time\":{hold_ms}}}}}",
+        keys.join(",")
+    )
+}
+
+/// QMP: move the tablet to (`x`, `y`) (0-32767).
+fn qmp_move(x: u32, y: u32) -> String {
+    format!(
+        "{{\"execute\":\"input-send-event\",\"arguments\":{{\"events\":[{{\"type\":\"abs\",\"data\":{{\"axis\":\"x\",\"value\":{x}}}}},{{\"type\":\"abs\",\"data\":{{\"axis\":\"y\",\"value\":{y}}}}}]}}}}"
+    )
+}
+
+/// QMP: the left button down or up.
+fn qmp_button(down: bool) -> String {
+    format!(
+        "{{\"execute\":\"input-send-event\",\"arguments\":{{\"events\":[{{\"type\":\"btn\",\"data\":{{\"button\":\"left\",\"down\":{down}}}}}]}}}}"
+    )
+}
+
+/// `cargo xtask test --m6` (docs/plans/M6.md step 9; grows step by step).
+pub fn run_m6(_bless: bool) -> Result<()> {
+    let image = build::image(build::Kind::M6, None)?;
+    println!("M6 image: {}", image.summary());
+    let ok = m6_input_check(&image, 4)?;
+    if ok {
+        println!("M6 checks: PASSED (reports in build/)");
+        Ok(())
+    } else {
+        Err("M6 checks FAILED (reports in build/)".into())
+    }
+}
+
+/// The input service: keymap and modifiers, auto-repeat, intents (m6check).
+fn m6_input_check(image: &build::Image, smp: u32) -> Result<bool> {
+    let mut hook = |line: &str| -> Vec<String> {
+        if line.contains("m6check: ready for shift-a") {
+            vec![qmp_keys(&["shift", "a"], 100)]
+        } else if line.contains("m6check: ready for held b") {
+            vec![qmp_keys(&["b"], 1500)]
+        } else if line.contains("m6check: ready for click") {
+            vec![qmp_move(8000, 9000), qmp_button(true), qmp_button(false)]
+        } else {
+            Vec::new()
+        }
+    };
+    let session = boot_with(&image.path, smp, false, Duration::from_secs(120), &mut hook)?;
+    let text: Vec<&str> = session.lines.iter().map(|(_, l)| l.as_str()).collect();
+    let line = |s: &str| {
+        text.iter()
+            .find(|l| l.contains(s))
+            .map(|l| l.trim().to_string())
+    };
+    let failed = line("m6check: FAILED").unwrap_or_default();
+    let mut checks = Vec::new();
+    let mut check = |name: &'static str, key: &str| {
+        let found = line(key);
+        checks.push(Check {
+            name,
+            ok: found.is_some(),
+            detail: found.unwrap_or_else(|| format!("no line \"{key}\"; {failed}")),
+        });
+    };
+    check(
+        "the input service opens every input driver",
+        "input: keymap us, drivers",
+    );
+    check(
+        "Shift+A through QMP types 'A' with Shift held, with an intent",
+        "m6check: typed 'A' with Shift",
+    );
+    check(
+        "the key's intent makes a spawn UserIntent",
+        "m6check: child started with the key's intent: cause UserIntent",
+    );
+    check(
+        "a held key repeats (after 500 ms, 30/s), without intents",
+        "m6check: held b repeated",
+    );
+    check("a tablet click brings an intent", "m6check: click at");
+    check("m6check passes", "m6check: all checks passed");
+    exit_checks(&session, &mut checks);
+    let ok = checks.iter().all(|c| c.ok);
+    let report = session_report(
+        &format!(
+            "VROS M6 input checks, {smp} CPU(s) ({})\nimage sha256 {}",
+            accel_label(),
+            image.sha256
+        ),
+        &session,
+        &checks,
+    );
+    print_report(&format!("m6-input-smp{smp}-report.txt"), &report, ok);
+    Ok(ok)
+}

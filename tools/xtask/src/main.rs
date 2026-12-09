@@ -101,6 +101,8 @@ fn main() -> ExitCode {
                 build::Kind::M4
             } else if flag("--m5") {
                 build::Kind::M5
+            } else if flag("--m6") {
+                build::Kind::M6
             } else {
                 build::Kind::Normal
             };
@@ -113,6 +115,7 @@ fn main() -> ExitCode {
         Some("test") if flag("--m3") => test::run_m3(),
         Some("test") if flag("--m4") => test::run_m4(),
         Some("test") if flag("--m5") => test::run_m5(flag("--bless")),
+        Some("test") if flag("--m6") => test::run_m6(flag("--bless")),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
@@ -121,7 +124,7 @@ fn main() -> ExitCode {
         Some("sysroot") => sysroot::prepare().map(|_| ()),
         _ => {
             println!(
-                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5] | run | test [--bless | --std | --m3 | --m4 | --m5] | repro | lint | sysroot | theme-check [DIR] | shell-host [--scale S] [--size WxH]>"
+                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5 | --m6] | run | test [--bless | --std | --m3 | --m4 | --m5 | --m6] | repro | lint | sysroot | theme-check [DIR] | shell-host [--scale S] [--size WxH]>"
             );
             Ok(())
         }

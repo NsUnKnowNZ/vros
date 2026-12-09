@@ -100,7 +100,11 @@ fn run(device: Handle, domain: Handle, accept: Handle) -> Result<(), (&'static s
     let waitset = sys::waitset_create().map_err(at("waitset"))?;
     sys::waitset_add(waitset, accept, signal::READABLE, KEY_ACCEPT).map_err(at("wait"))?;
     sys::waitset_add(waitset, irq, signal::SIGNALED, KEY_IRQ).map_err(at("wait"))?;
-    let kind = if axes.is_some() { "pointer" } else { "keyboard" };
+    let kind = if axes.is_some() {
+        "pointer"
+    } else {
+        "keyboard"
+    };
     println!("input-virtio: {kind} ready ({name}), {size} event buffers");
     let mut pointer = Pointer {
         axes: axes.unwrap_or_default(),
@@ -115,6 +119,7 @@ fn run(device: Handle, domain: Handle, accept: Handle) -> Result<(), (&'static s
                 KEY_ACCEPT => accept_clients(accept, waitset, &mut clients),
                 KEY_IRQ => {
                     let mut events = Vec::new();
+                    let now = vros_rt::clock_ns();
                     while let Some((desc, _)) = queue.take_used() {
                         let k = buffer_of[usize::from(desc)];
                         let at = usize::from(k) * 8;
@@ -122,7 +127,11 @@ fn run(device: Handle, domain: Handle, accept: Handle) -> Result<(), (&'static s
                         let code = bufs.read::<u16>(at + 2).unwrap_or(0);
                         let value = bufs.read::<u32>(at + 4).unwrap_or(0);
                         give(&mut queue, &mut buffer_of, k);
+                        let from = events.len();
                         pointer.feed(kind, code, value, &mut events);
+                        for e in &mut events[from..] {
+                            e.time_ns = now;
+                        }
                     }
                     transport.notify(&queue);
                     let _ = sys::interrupt_ack(irq);

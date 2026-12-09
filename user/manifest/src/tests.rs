@@ -159,10 +159,17 @@ fn m5_manifests_parse() {
 }
 
 #[test]
+fn m6_manifest_parses() {
+    let m = Manifest::parse(include_str!("../../../tools/m6/manifest.toml")).unwrap();
+    let input = m.service.iter().find(|s| s.name == "input").unwrap();
+    assert!(input.capabilities.iter().any(|c| c == "intent-mint"));
+}
+
+#[test]
 fn default_manifest_parses() {
     let m = Manifest::parse(include_str!("../../../system/manifest.toml")).unwrap();
     let names: Vec<&str> = m.service.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["fs", "devmgr", "shell"]);
+    assert_eq!(names, ["fs", "devmgr", "input", "shell"]);
     let drivers: Vec<&str> = m.driver.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(
         drivers,

@@ -20,3 +20,5 @@
 "user/shell" = 0       # the shell (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/m5check" = 0     # M5 test client (unsafe only via vros_rt::entry!)
 "user/display" = 0     # display service (unsafe only via vros_rt::entry! and #[global_allocator])
+"user/input-service" = 0 # input service (unsafe only via vros_rt::entry! and #[global_allocator])
+"user/m6check" = 0     # M6 test client (unsafe only via vros_rt::entry!)

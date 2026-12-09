@@ -1,0 +1,25 @@
+# US keyboard layout (M6, docs/plans/M6.md step 3): HID usage (page 7) to
+# the character typed, without and with Shift. Keys not listed (Enter,
+# Backspace, Tab, Escape, arrows, F-keys, modifiers) type no character;
+# clients act on their usages.
+name = "us"
+
+[[run]]
+from = 0x04 # a-z
+plain = "abcdefghijklmnopqrstuvwxyz"
+shift = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+[[run]]
+from = 0x1E # 1-0
+plain = "1234567890"
+shift = "!@#$%^&*()"
+
+[[run]]
+from = 0x2C # Space - = [ ] \
+plain = " -=[]\\"
+shift = " _+{}|"
+
+[[run]]
+from = 0x33 # ; ' ` , . /
+plain = ";'`,./"
+shift = ":\"~<>?"

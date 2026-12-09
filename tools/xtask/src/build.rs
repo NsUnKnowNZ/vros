@@ -292,6 +292,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         Kind::M4 => root().join("tools").join("m4").join("manifest.toml"),
         Kind::M5 => root().join("tools").join("m5").join("manifest.toml"),
         Kind::M5Shell(_) => root().join("tools").join("m5").join("shell.toml"),
+        Kind::M6 => root().join("tools").join("m6").join("manifest.toml"),
         _ => root().join("system").join("manifest.toml"),
     };
     let mut manifest = read(&manifest)?;
@@ -321,6 +322,16 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             "bin/input-virtio".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("input-virtio", target_dir)?)?,
+        ),
+        (
+            "bin/input".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("input", target_dir)?)?,
+        ),
+        (
+            "etc/keymaps/us.toml".into(),
+            0,
+            read(&root().join("system").join("keymaps").join("us.toml"))?,
         ),
         (
             "bin/display".into(),
@@ -373,6 +384,11 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&user_program("m5check", target_dir)?)?,
         ),
         (
+            "bin/m6check".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("m6check", target_dir)?)?,
+        ),
+        (
             "bin/supervisor".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("supervisor", target_dir)?)?,
@@ -384,6 +400,9 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
     }
     if kind != Kind::M5 {
         owned.retain(|(path, _, _)| path != "bin/m5check");
+    }
+    if kind != Kind::M6 {
+        owned.retain(|(path, _, _)| path != "bin/m6check");
     }
     owned.sort_by(|a, b| a.0.cmp(&b.0));
     let files: Vec<(&str, u16, &[u8])> = owned
@@ -423,6 +442,9 @@ pub enum Kind {
     /// that scale (thousandths), for its golden screenshots
     /// (`tools/m5/shell.toml`).
     M5Shell(u32),
+    /// `build/vros-m6.img`: `init` starts `supervisor` with the M6 test
+    /// manifest (`tools/m6/manifest.toml`).
+    M6,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -458,7 +480,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let archive = match kind {
         Kind::Std | Kind::Exit => Some(std_archive(&target_dir, kind)?),
-        Kind::Normal | Kind::M4 | Kind::M5 | Kind::M5Shell(_) => {
+        Kind::Normal | Kind::M4 | Kind::M5 | Kind::M5Shell(_) | Kind::M6 => {
             Some(system_archive(&target_dir, kind)?)
         }
         _ => None,
@@ -514,6 +536,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::Exit => "vros-m3.img".into(),
         Kind::M4 => "vros-m4.img".into(),
         Kind::M5 => "vros-m5.img".into(),
+        Kind::M6 => "vros-m6.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

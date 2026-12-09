@@ -37,6 +37,8 @@ jobs:
         run: cargo xtask test --m4
       - name: M5 checks (display, compositor)
         run: cargo xtask test --m5
+      - name: M6 checks (input, tasks, Command surface)
+        run: cargo xtask test --m6
       - name: Reproducibility (two clean builds)
         run: cargo xtask repro
       - name: Rebuild the test image for comparison
@@ -96,6 +98,13 @@ jobs:
       - name: M5 checks (TCG)
         timeout-minutes: 15
         run: cargo xtask test --m5
+        env:
+          VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
+          VROS_ACCEL: tcg
+          VROS_TEST_TIMEOUT: "90"
+      - name: M6 checks (TCG)
+        timeout-minutes: 15
+        run: cargo xtask test --m6
         env:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg

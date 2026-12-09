@@ -616,7 +616,10 @@ fn expect_keys(ch: Handle, want: &[Event]) -> Result<(), &'static str> {
         })?;
         for chunk in buf[..got.bytes].as_chunks::<{ Event::SIZE }>().0 {
             let e = Event::decode(chunk);
-            if want.get(seen) != Some(&e) {
+            if e.time_ns == 0 {
+                return Err("a key event has no time stamp");
+            }
+            if want.get(seen) != Some(&e.at(0)) {
                 println!("m4check: key event {seen}: got {e:?}");
                 return Err("unexpected key event");
             }
@@ -658,7 +661,7 @@ fn pointer(devmgr: Handle) -> Result<(), &'static str> {
         let got = sys::channel_recv(ch, &mut buf, &mut [], deadline)
             .map_err(|_| "pointer events did not arrive within 10 s")?;
         for chunk in buf[..got.bytes].as_chunks::<{ Event::SIZE }>().0 {
-            let e = Event::decode(chunk);
+            let e = Event::decode(chunk).at(0);
             match e.page {
                 vros_input::PAGE_DESKTOP => at = Some((e.x, e.y)),
                 vros_input::PAGE_BUTTON if pressed < 2 => {

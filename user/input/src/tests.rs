@@ -29,7 +29,7 @@ fn event_round_trips() {
     for e in [
         Event::key(0x04, true),
         Event::pointer(123, POINTER_MAX),
-        Event::button(2, true, 7, 9),
+        Event::button(2, true, 7, 9).at(123_456_789_012),
     ] {
         let mut b = [0u8; Event::SIZE];
         e.encode(&mut b);

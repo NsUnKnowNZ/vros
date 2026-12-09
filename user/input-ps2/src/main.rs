@@ -131,7 +131,7 @@ fn run(port: &I8042, irq: Handle, accept: Handle) -> Result<(), (&'static str, E
                                 break;
                             };
                             if !from_mouse && let Some(e) = decoder.feed(byte as u8) {
-                                events.push(e);
+                                events.push(e.at(vros_rt::clock_ns()));
                             }
                         }
                         let _ = sys::interrupt_ack(irq);
