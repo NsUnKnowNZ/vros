@@ -141,6 +141,47 @@ impl Drop for UserPage {
 struct Root {
     space: core::cell::UnsafeCell<AddressSpace>,
     pages: core::cell::UnsafeCell<BTreeMap<u64, Arc<UserPage>>>,
+    /// Its PCID (with PCIDs on and one free; else the shared one).
+    pcid: Option<u16>,
+}
+
+/// PCIDs in use, one bit each: 0 is the kernel's, 4095 the shared one.
+static PCIDS: crate::sync::SpinLock<[u64; 64]> = crate::sync::SpinLock::new({
+    let mut used = [0u64; 64];
+    used[0] = 1;
+    used[63] = 1 << 63;
+    used
+});
+
+/// A free PCID, if PCIDs are on and one is left.
+fn take_pcid() -> Option<u16> {
+    if !crate::cpu::pcid() {
+        return None;
+    }
+    let mut used = PCIDS.lock();
+    let (i, word) = used.iter_mut().enumerate().find(|(_, w)| **w != u64::MAX)?;
+    let bit = (!*word).trailing_zeros();
+    *word |= 1 << bit;
+    Some((i * 64) as u16 + bit as u16)
+}
+
+/// A space's page tables and PCID, kept until every CPU has flushed every
+/// PCID (with PCIDs, a CPU keeps a space's translations after switching
+/// away from it, so neither the tables nor the PCID can be reused before).
+struct Retired {
+    tables: Vec<u64>,
+    pcid: Option<u16>,
+}
+
+impl Drop for Retired {
+    fn drop(&mut self) {
+        for &t in &self.tables {
+            let _ = frames::free(t);
+        }
+        if let Some(p) = self.pcid {
+            PCIDS.lock()[usize::from(p / 64)] &= !(1 << (p % 64));
+        }
+    }
 }
 
 // SAFETY: the cells are only accessed through the owning `UserSpace` (`&self`
@@ -160,14 +201,21 @@ impl Root {
 
 impl Drop for Root {
     fn drop(&mut self) {
-        // No CPU has this space loaded (each would hold a reference), and
-        // every CPU that had it has loaded another CR3 since, which dropped
-        // its translations; so the tables and pages can go now.
-        let tables = self.space.get_mut().take_user_tables();
-        for t in tables {
-            let _ = frames::free(t);
+        // No CPU has this space loaded (each would hold a reference).
+        let mut tables = self.space.get_mut().take_user_tables();
+        tables.push(self.space.get_mut().root());
+        let retired = Retired {
+            tables,
+            pcid: self.pcid,
+        };
+        if crate::cpu::pcid() {
+            // CPUs that had it may still hold its translations.
+            crate::tlb::release_after_flush(Box::new(retired));
+        } else {
+            // Every CPU that had it has loaded another CR3 since, which
+            // dropped its translations; so the tables can go now.
+            drop(retired);
         }
-        let _ = frames::free(self.space.get_mut().root());
     }
 }
 
@@ -181,14 +229,23 @@ fn load(root: Option<Arc<Root>>) {
     let enabled = crate::arch::interrupts_enabled();
     crate::arch::cli();
     let i = crate::gdt::cpu_index();
-    match &root {
-        Some(r) => AddressSpace::from_root(r.pml4()).activate(),
-        None => AddressSpace::kernel().activate(),
-    }
     // SAFETY: entry `i` belongs to this CPU and is only touched here, with
     // interrupts masked, so no other reference to it is live.
-    let previous = unsafe { core::mem::replace(&mut (*LOADED.get())[i], root) };
-    drop(previous);
+    let loaded = unsafe { &mut (*LOADED.get())[i] };
+    let same = match (&*loaded, &root) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    // Already loaded: nothing to switch (the `Arc` passed in drops).
+    if !same {
+        match &root {
+            Some(r) => crate::tlb::load_space(r.pml4(), r.pcid),
+            None => crate::tlb::load_space(AddressSpace::kernel().root(), Some(0)),
+        }
+        let previous = core::mem::replace(loaded, root);
+        drop(previous);
+    }
     if enabled {
         // SAFETY: interrupts were enabled on entry; this restores that.
         unsafe { crate::arch::sti() };
@@ -218,6 +275,7 @@ impl UserSpace {
             root: Arc::new(Root {
                 space: core::cell::UnsafeCell::new(AddressSpace::new_user()?),
                 pages: core::cell::UnsafeCell::new(BTreeMap::new()),
+                pcid: take_pcid(),
             }),
         })
     }

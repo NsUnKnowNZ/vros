@@ -9,6 +9,7 @@ const EFER_SCE: u64 = 1 << 0;
 const EFER_NXE: u64 = 1 << 11;
 
 static SMAP: AtomicBool = AtomicBool::new(false);
+static PCID: AtomicBool = AtomicBool::new(false);
 
 /// Which protections ended up enabled.
 #[derive(Clone, Copy, Debug)]
@@ -21,6 +22,9 @@ pub struct Protections {
     pub smap: bool,
     /// User-mode instruction prevention.
     pub umip: bool,
+    /// Process-context identifiers: switching address spaces keeps each
+    /// space's TLB entries (filled in by `init` after `enable_pcid`).
+    pub pcid: bool,
 }
 
 /// Whether SMAP is on (user-memory access then needs `stac`/`clac`).
@@ -96,7 +100,35 @@ pub(crate) fn enable_cr4_protections(nx: bool) -> Protections {
         smep,
         smap,
         umip,
+        pcid: false,
     }
+}
+
+/// Whether CR3 loads carry a PCID (CR4.PCIDE is set on every CPU).
+pub(crate) fn pcid() -> bool {
+    PCID.load(Ordering::Relaxed)
+}
+
+/// Turns on PCIDs on this CPU: on the boot CPU (`boot`) if the CPU has
+/// both PCID and INVPCID (needed to flush every context at once), on the
+/// others if the boot CPU did. Runs in long mode with CR3's PCID bits 0
+/// (the kernel's tables, loaded without one), before any user space.
+pub(crate) fn enable_pcid(boot: bool) -> bool {
+    if boot {
+        let has = cpuid(1, 0).ecx & (1 << 17) != 0 && cpuid(7, 0).ebx & (1 << 10) != 0;
+        PCID.store(has, Ordering::Relaxed);
+    }
+    if !pcid() {
+        return false;
+    }
+    let mut cr4: u64;
+    // SAFETY: reading CR4 has no side effects.
+    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    // SAFETY: the CPU supports PCIDs (checked on the boot CPU; VROS assumes
+    // CPUs alike), it is in long mode and CR3[11:0] is 0, as setting PCIDE
+    // requires. Every TLB entry so far is tagged PCID 0, the kernel's.
+    unsafe { asm!("mov cr4, {}", in(reg) cr4 | (1 << 17), options(nostack, preserves_flags)) };
+    true
 }
 
 /// Stops this CPU for good.

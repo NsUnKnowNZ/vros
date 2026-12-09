@@ -75,11 +75,12 @@ fn main(boot_info: u64) -> ! {
     };
     let p = report.protections;
     kprintln!(
-        "kernel: paging on (nx={} smep={} smap={} umip={}), {} MiB usable",
+        "kernel: paging on (nx={} smep={} smap={} umip={} pcid={}), {} MiB usable",
         p.nx,
         p.smep,
         p.smap,
         p.umip,
+        p.pcid,
         (report.frames.total * 4096) >> 20
     );
     kprintln!("kernel: idt on, syscall on");

@@ -265,6 +265,7 @@ extern "C" fn ap_start(index: usize) -> ! {
     cpu::set_pat();
     interrupts::load_idt();
     cpu::enable_cr4_protections(nx);
+    cpu::enable_pcid(false);
     syscall::init_cpu(top);
     interrupts::start_timer_ap();
     crate::tlb::cpu_started(index, interrupts::lapic_id());

@@ -80,7 +80,8 @@ pub fn init(info: &BootInfo) -> Result<InitReport, InitError> {
     cpu::set_pat();
     frames::init(info).map_err(InitError::Frames)?;
     paging::init(info, nx, interrupts::lapic_phys()).map_err(InitError::Paging)?;
-    let protections = cpu::enable_cr4_protections(nx);
+    let mut protections = cpu::enable_cr4_protections(nx);
+    protections.pcid = cpu::enable_pcid(true);
     interrupts::init();
     syscall::init_cpu(gdt::boot_stack_top());
     tlb::cpu_started(0, interrupts::lapic_id());

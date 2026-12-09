@@ -35,15 +35,59 @@ pub(crate) fn cpu_started(index: usize, apic_id: u32) {
     APIC[index].store(apic_id + 1, Ordering::Release);
 }
 
-/// Reloads CR3 on this CPU, which drops every non-global translation, and
+/// Drops every non-global translation on this CPU, of every address
+/// space (with PCIDs: INVPCID, all contexts; else a CR3 reload), and
 /// records the flush.
 pub(crate) fn flush_local() {
     let generation = REQUESTED.load(Ordering::Acquire);
-    let cr3 = crate::arch::read_cr3();
-    // SAFETY: reloading the current CR3 changes no mapping; it only empties
-    // the TLB of user and other non-global entries.
-    unsafe { core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags)) };
+    if crate::cpu::pcid() {
+        let descriptor = [0u64; 2];
+        // SAFETY: INVPCID exists (`cpu::enable_pcid` checked it); type 3
+        // invalidates every non-global translation of every PCID, which
+        // changes no mapping. The descriptor is ignored for type 3.
+        unsafe {
+            core::arch::asm!(
+                "invpcid {kind}, [{desc}]",
+                kind = in(reg) 3u64,
+                desc = in(reg) descriptor.as_ptr(),
+                options(nostack, preserves_flags)
+            )
+        };
+    } else {
+        let cr3 = crate::arch::read_cr3();
+        // SAFETY: reloading the current CR3 changes no mapping; it only
+        // empties the TLB of user and other non-global entries.
+        unsafe { core::arch::asm!("mov cr3, {}", in(reg) cr3, options(nostack, preserves_flags)) };
+    }
     note_flushed(generation);
+}
+
+/// The PCID of spaces that did not get one of their own: loaded with a
+/// flush of that PCID each time.
+pub(crate) const SHARED_PCID: u16 = 4095;
+
+/// Loads the space with PML4 at `pml4` into CR3. With PCIDs, `pcid`
+/// tags its translations and they are kept across switches (`None`: the
+/// shared PCID, flushed on load); a load then is no flush of the other
+/// spaces, so it is not recorded as one. Without PCIDs every load drops
+/// all non-global translations and counts as a flush.
+pub(crate) fn load_space(pml4: u64, pcid: Option<u16>) {
+    if crate::cpu::pcid() {
+        let value = match pcid {
+            Some(p) => pml4 | u64::from(p) | (1 << 63),
+            None => pml4 | u64::from(SHARED_PCID),
+        };
+        // SAFETY: every space maps the kernel half identically (see
+        // `AddressSpace::activate`); translations kept for `pcid` are its
+        // own, since every change that removes or narrows a mapping flushes
+        // every PCID on every CPU (`request`) and a PCID is reused only
+        // after such a flush (`user::Retired`).
+        unsafe {
+            core::arch::asm!("mov cr3, {}", in(reg) value, options(nostack, preserves_flags))
+        };
+    } else {
+        crate::paging::AddressSpace::from_root(pml4).activate();
+    }
 }
 
 /// Records that this CPU flushed after `generation` was requested (called
