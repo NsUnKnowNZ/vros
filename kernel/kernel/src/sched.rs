@@ -123,6 +123,36 @@ impl Thread {
         self.account.lock().clone()
     }
 
+    /// Runs `f` on [`Thread::account`]'s account without taking a
+    /// reference to it.
+    fn with_account<R>(&self, f: impl FnOnce(&Account) -> R) -> R {
+        {
+            let donated = self.donated.lock();
+            if let Some(a) = donated.as_ref() {
+                return f(a);
+            }
+        }
+        {
+            let billed = self.billed.lock();
+            if let Some(a) = billed.as_ref() {
+                return f(a);
+            }
+        }
+        f(&self.account.lock())
+    }
+
+    /// Runs `f` on [`Thread::governing`]'s account without taking a
+    /// reference to it (the scheduler's checks on every wake and switch).
+    fn with_governing<R>(&self, f: impl FnOnce(&Account) -> R) -> R {
+        {
+            let donated = self.donated.lock();
+            if let Some(a) = donated.as_ref() {
+                return f(a);
+            }
+        }
+        f(&self.account.lock())
+    }
+
     /// Bills the running thread's CPU time to `to` (a client's account)
     /// from now on, or again to its own account (`None`).
     pub fn bill_to(&self, to: Option<Arc<Account>>) {
@@ -473,18 +503,19 @@ fn runnable_here(t: &Thread) -> bool {
 /// Whether `t` may not run now: its account (or an ancestor) used up its
 /// quota, or is paused (a thread being killed still runs, to exit).
 fn held(t: &Thread, now: u64) -> bool {
-    let a = t.governing();
-    a.throttled(now) || (a.is_suspended() && !stop_requested(t))
+    t.with_governing(|a| a.throttled(now) || (a.is_suspended() && !stop_requested(t)))
 }
 
 /// Whether `t` runs in the Background class.
 fn background(t: &Thread) -> bool {
-    t.governing().is_background()
+    t.with_governing(Account::is_background)
 }
 
 /// Whether a Fair (not Background) thread queued on `c` may run now.
 fn fair_waiting(c: &Cpu, now: u64) -> bool {
-    c.queue.iter().any(|t| !held(t, now) && !background(t))
+    c.queue
+        .iter()
+        .any(|t| runnable_class(t, now) == Some(false))
 }
 
 /// Makes every CPU look at what it runs again soon (after a pause or a
@@ -532,7 +563,7 @@ fn charge(t: &Thread, now: u64) {
     if let Some(p) = &t.process {
         p.cpu_ns.fetch_add(ns, Ordering::Relaxed);
     }
-    t.account().charge_cpu(ns, now);
+    t.with_account(|a| a.charge_cpu(ns, now));
     if t.donated.lock().is_none()
         && let Some(client) = t.billed.lock().as_ref()
     {
@@ -559,9 +590,13 @@ fn earliest_reserved(c: &Cpu, now: u64) -> Option<(usize, u64)> {
     c.queue
         .iter()
         .enumerate()
-        .filter(|(_, t)| !held(t, now))
         .filter_map(|(i, t)| {
+            // The reservation first: most threads have none, and `held`
+            // walks the account chain.
             let r = t.sched.lock().reservation.clone()?;
+            if held(t, now) {
+                return None;
+            }
             let (left, deadline) = r.refresh(now);
             (left > 0).then_some((i, deadline))
         })
@@ -590,35 +625,55 @@ fn reserved_preempts(c: &Cpu, now: u64) -> bool {
 /// throttled, those with `vruntime` at or below the queue average are
 /// eligible, and the one with the earliest virtual deadline wins.
 fn pick(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
-    // Background threads run only when no Fair thread may.
-    let fair = fair_waiting(c, now);
-    let candidates: Vec<(usize, u64, u64)> = c
-        .queue
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| !held(t, now) && !(fair && background(t)))
-        .map(|(i, t)| {
-            let s = t.sched.lock();
-            (i, s.vruntime, s.vruntime + SLICE_NS * NICE0 / s.weight)
-        })
-        .collect();
-    if candidates.is_empty() {
+    // Background threads run only when no Fair thread may. Without a heap
+    // allocation (this runs on every switch that has no hand-off): the
+    // runnable threads' class first, then two passes over them.
+    let mut fair = false;
+    let mut any = false;
+    for t in &c.queue {
+        if let Some(background) = runnable_class(t, now) {
+            any = true;
+            fair |= !background;
+        }
+    }
+    if !any {
         return None;
     }
-    let avg = candidates.iter().map(|&(_, v, _)| v).sum::<u64>() / candidates.len() as u64;
-    let best = candidates
-        .iter()
-        .filter(|&&(_, v, _)| v <= avg)
-        .min_by_key(|&&(_, _, d)| d)
-        .or_else(|| candidates.iter().min_by_key(|&&(_, _, d)| d))?;
+    let candidates = || {
+        c.queue.iter().enumerate().filter_map(move |(i, t)| {
+            let background = runnable_class(t, now)?;
+            if fair && background {
+                return None;
+            }
+            let s = t.sched.lock();
+            Some((i, s.vruntime, s.vruntime + SLICE_NS * NICE0 / s.weight))
+        })
+    };
+    let (sum, n) = candidates().fold((0u64, 0u64), |(sum, n), (_, v, _)| (sum + v, n + 1));
+    let avg = sum / n.max(1);
+    let best = candidates()
+        .filter(|&(_, v, _)| v <= avg)
+        .min_by_key(|&(_, _, d)| d)
+        .or_else(|| candidates().min_by_key(|&(_, _, d)| d))?;
     Some(c.queue.swap_remove(best.0))
+}
+
+/// `None` if `t` may not run now (see [`held`]), else whether it is in the
+/// Background class: one look at its account for both.
+fn runnable_class(t: &Thread, now: u64) -> Option<bool> {
+    t.with_governing(|a| {
+        let held = a.throttled(now) || (a.is_suspended() && !stop_requested(t));
+        (!held).then(|| a.is_background())
+    })
 }
 
 /// The hand-off thread, if it is still queued here and may run.
 fn take_handoff(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
     let n = c.next.take()?;
-    if held(&n, now) || (background(&n) && fair_waiting(c, now)) {
-        return None;
+    match runnable_class(&n, now) {
+        None => return None,
+        Some(true) if fair_waiting(c, now) => return None,
+        Some(_) => {}
     }
     let i = c.queue.iter().position(|t| Arc::ptr_eq(t, &n))?;
     Some(c.queue.swap_remove(i))
@@ -634,34 +689,26 @@ fn program_timer(c: &mut Cpu, now: u64) {
     // timer: the switch happens at the next preemption point. (Re-arming for
     // a time already past would interrupt a busy kernel thread endlessly; in
     // TSC-deadline mode that is an interrupt storm.)
-    let current_account = c
-        .current
-        .as_ref()
-        .filter(|t| !t.idle && !c.need_resched)
-        .map(|t| t.governing());
+    let running = c.current.as_ref().filter(|t| !t.idle && !c.need_resched);
     let current_reserved = c
         .current
         .as_ref()
         .is_some_and(|t| t.sched.lock().as_reserved);
-    if (!c.queue.is_empty() || current_reserved) && current_account.is_some() {
+    if (!c.queue.is_empty() || current_reserved) && running.is_some() {
         next = next.min(c.slice_end);
     }
-    // A queued reserved thread out of budget preempts when it refills.
+    if let Some(at) = running.and_then(|t| t.with_governing(|a| a.quota_check_at(now))) {
+        next = next.min(at);
+    }
     for t in &c.queue {
+        // A queued reserved thread out of budget preempts when it refills.
         if let Some(r) = t.sched.lock().reservation.as_ref() {
             let (left, deadline) = r.refresh(now);
             if left == 0 {
                 next = next.min(deadline);
             }
         }
-    }
-    if let Some(account) = &current_account
-        && let Some(at) = account.quota_check_at(now)
-    {
-        next = next.min(at);
-    }
-    for t in &c.queue {
-        if let Some(at) = t.governing().throttled_until(now) {
+        if let Some(at) = t.with_governing(|a| a.throttled_until(now)) {
             next = next.min(at);
         }
     }
@@ -679,9 +726,6 @@ fn program_timer(c: &mut Cpu, now: u64) {
     }
 }
 
-/// Switches to the best runnable thread on this CPU (possibly the current
-/// one). The current thread must already be marked if it is blocking or
-/// exiting. Returns when this thread runs again.
 /// Where a switch's time goes, for the kernel's measurements (one CPU):
 /// TSC ticks summed over switches while [`profile`] is on: choosing the
 /// next thread, the context switch itself, after it, and waking threads.
@@ -701,6 +745,9 @@ pub fn profile(on: bool) -> [u64; 5] {
     out
 }
 
+/// Switches to the best runnable thread on this CPU (possibly the current
+/// one). The current thread must already be marked if it is blocking or
+/// exiting. Returns when this thread runs again.
 pub fn schedule() {
     let irq = cpu::interrupts_enabled();
     cpu::disable_interrupts();
@@ -902,7 +949,7 @@ fn wake_inner(t: &Arc<Thread>, handoff: bool) -> bool {
                     .compare_exchange(BLOCKED, RUNNABLE, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    t.governing().count_wakeup();
+                    t.with_governing(Account::count_wakeup);
                     if let Some(p) = &t.process {
                         p.wakeups.fetch_add(1, Ordering::Relaxed);
                     }
