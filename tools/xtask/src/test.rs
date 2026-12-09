@@ -208,7 +208,15 @@ fn boot_with(
                 let mut batch: Vec<String> = Vec::new();
                 for c in hook(&entry.1).into_iter().chain([String::from("sleep:0")]) {
                     if let Some(size) = c.strip_prefix("vnc:") {
-                        // Head 1's host window: "WxH" (0x0 unplugs).
+                        // Head 1's host window: "WxH" (0x0 unplugs), after
+                        // the QMP commands before it (a screendump of that
+                        // head must see it first).
+                        if !batch.is_empty()
+                            && let Err(e) = crate::screen::qmp(port, &batch)
+                        {
+                            failure = Some(format!("QMP failed: {e}"));
+                        }
+                        batch.clear();
                         let (w, h) = size.split_once('x').unwrap_or(("0", "0"));
                         let result = crate::qemu::vnc_port()
                             .ok_or_else(|| "no second output".to_string())

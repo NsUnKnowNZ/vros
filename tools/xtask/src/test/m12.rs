@@ -234,10 +234,12 @@ fn desktop(bless: bool) -> Result<bool> {
     let mut step = 0usize;
     let mut live: Vec<(&str, Vec<Region>)> = Vec::new();
     let mut last_settled = String::new();
+    let mut relaid_125 = false;
     let mut hook = |line: &str| -> Vec<String> {
         if line.contains("shell: settled") {
             last_settled = line.to_string();
         }
+        relaid_125 |= line.contains("display: output 1 re-laid out at scale 1.250");
         let mut out = Vec::new();
         match step {
             0 if settled(line, "command closed") => {
@@ -280,7 +282,10 @@ fn desktop(bless: bool) -> Result<bool> {
                 out.push("sleep:500".into());
                 press(&["minus"], &mut out);
             }
-            14 if line.contains("display: output 1 re-laid out at scale 1.250") => {
+            // Both the display's line for 1.25 and the shell's settled
+            // line at 1.25 (whose live regions the screenshot blanks),
+            // which come in either order.
+            14 if relaid_125 && last_settled.contains("at 1.25]") => {
                 // Term redraws at the new scale after the shell's frames;
                 // the live regions are the last settled line's.
                 live.push((names[2], live_on(&last_settled, 1)));
@@ -341,13 +346,16 @@ fn desktop(bless: bool) -> Result<bool> {
         .chain(lines(&session, "display: output 1 not re-laid out"))
         .collect();
     let accel = qemu::accelerated();
-    let each_one = relaid.len() == STEPS.len()
-        && relaid.iter().all(|l| {
-            l.contains(" re-laid out at ")
-                && (!accel || l.ends_with("shown 1 vblank(s) after the change"))
-        });
+    // Frames after the vblank each change took effect at (0: that
+    // vblank's own frame, 1: the next).
+    let frames: Vec<Option<u64>> = relaid
+        .iter()
+        .map(|l| l.split("shown ").nth(1)?.split(' ').next()?.parse().ok())
+        .collect();
+    let each_one =
+        relaid.len() == STEPS.len() && frames.iter().all(|f| f.is_some_and(|f| !accel || f <= 1));
     checks.push(Check {
-        name: "each scale change is re-laid out and shown at the next vblank (KVM only)",
+        name: "each scale change is shown within one frame of the vblank it takes effect at (KVM only)",
         ok: each_one,
         detail: format!(
             "{}{}",
@@ -355,7 +363,7 @@ fn desktop(bless: bool) -> Result<bool> {
             if accel {
                 ""
             } else {
-                " (TCG: vblank count reported, not checked)"
+                " (TCG: frames reported, not checked)"
             }
         ),
     });

@@ -66,10 +66,13 @@ struct Conn {
     charge: Option<Handle>,
 }
 
-/// A re-layout being measured (`CONFIGURE`): since when, and frames shown.
+/// A re-layout being measured (`CONFIGURE`): when it was asked, the
+/// vblank at which it takes effect (the first after it was asked: the
+/// window manager has from then one frame to redraw), and the scale.
 #[derive(Clone, Copy)]
 struct Relayout {
     since_ns: u64,
+    effect_ns: u64,
     scale_milli: u32,
 }
 
@@ -485,6 +488,7 @@ impl Display {
         if self.wm.is_some() {
             o.relayout = Some(Relayout {
                 since_ns: now,
+                effect_ns: o.next_vblank(now),
                 scale_milli: scale,
             });
         }
@@ -568,13 +572,14 @@ impl Display {
             self.damage(r);
         }
         // While the window manager re-lays an output out, its frames wait
-        // (one period at most), so the change shows whole.
-        if let Some(r) = self
+        // (until one period after the vblank the change takes effect at),
+        // so the change shows whole.
+        if let Some((r, hold_until)) = self
             .outputs
             .get(i)
             .and_then(Option::as_ref)
-            .and_then(|o| o.relayout)
-            && now < r.since_ns + period(REFRESH_MHZ)
+            .and_then(|o| o.relayout.map(|r| (r, r.effect_ns + o.period_ns)))
+            && now < hold_until
             && !self.relaid_out(i, r.since_ns)
         {
             for e in shown {
@@ -655,6 +660,7 @@ impl Display {
             );
         }
         out.damage.clear();
+        let out_period = out.period_ns;
         if let Some(r) = out.relayout.take() {
             let since = r.since_ns;
             let done = self.relaid_out(i, since);
@@ -662,12 +668,14 @@ impl Display {
             if done || late {
                 let (a, b) = scale_text(r.scale_milli);
                 if done {
+                    // Frames after the vblank the change took effect at:
+                    // 0 is that vblank's own frame, 1 the next (the
+                    // criterion: within one frame).
+                    let frames = vblank.saturating_sub(r.effect_ns).div_ceil(out_period);
                     println!(
-                        "display: output {i} re-laid out at scale {a}.{b:03} in {} us, shown {} vblank(s) after the change",
+                        "display: output {i} re-laid out at scale {a}.{b:03} in {} us (asked {} us before a vblank), shown {frames} frame(s) after that vblank",
                         (end - since) / 1000,
-                        (vblank.max(since) - since)
-                            .div_ceil(period(REFRESH_MHZ))
-                            .max(1)
+                        (r.effect_ns - since) / 1000,
                     );
                 } else {
                     println!("display: output {i} not re-laid out at scale {a}.{b:03} within 1 s");
