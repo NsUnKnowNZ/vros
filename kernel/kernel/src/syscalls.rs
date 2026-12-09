@@ -30,7 +30,7 @@ const MAX_LOG_WRITE: usize = 4096;
 /// Most entries returned by one `waitset_wait`.
 const MAX_WAIT_RESULTS: usize = 64;
 /// Most bytes returned by one `object_inspect`.
-const MAX_INSPECT: usize = 4096;
+const MAX_INSPECT: usize = 16384;
 
 /// Registers the handler with `keel`.
 pub fn install() {
@@ -727,6 +727,9 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
         (topic::PROVENANCES, Object::Account(a)) => {
             encode_all(&process::provenances(a), ProvenanceRecord::encode)
         }
+        (topic::ACCOUNTS, Object::Account(a)) => {
+            encode_all(&process::accounts(a), AccountStats::encode)
+        }
         (topic::SYSTEM, Object::Account(a)) => {
             if a.parent.is_some() {
                 return Err(cx.deny(
@@ -747,6 +750,7 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             | topic::ACCOUNT_STATS
             | topic::PROCESSES
             | topic::PROVENANCES
+            | topic::ACCOUNTS
             | topic::SYSTEM
             | topic::REGION
             | topic::DMA_FAULTS

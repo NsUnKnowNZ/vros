@@ -542,7 +542,8 @@ pub trait Host {
         let _ = model;
         Err((Fail::Unsupported, alloc::format!("{cmd}: not on this host")))
     }
-    /// Command `line` (canonical form) ran, or failed with `failed`.
+    /// Command `line` (canonical form) ran, or failed with `failed`
+    /// (queries, which change nothing, are not reported).
     fn ran(&mut self, line: &str, failed: Option<&str>) {
         let _ = (line, failed);
     }
@@ -1323,8 +1324,10 @@ impl<'a> Shell<'a> {
             other => other,
         };
         let answer = self.carry_out(p, host, cmd);
-        let line = alloc::format!("{cmd}");
-        host.ran(&line, answer.as_ref().err().map(|(_, why)| why.as_str()));
+        if !cmd.is_query() {
+            let line = alloc::format!("{cmd}");
+            host.ran(&line, answer.as_ref().err().map(|(_, why)| why.as_str()));
+        }
         answer
     }
 

@@ -43,6 +43,7 @@ members = [
     "user/term",
     "user/inspect",
     "user/vros",
+    "user/monitor",
     "ui/platform-vros",
     "ui/platform-host",
     "tools/shell-host",

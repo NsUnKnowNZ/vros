@@ -419,6 +419,20 @@ fn percent(permille: u32) -> String {
     }
 }
 
+impl Command {
+    /// Whether it only reads (`ps`, `why`, logs, the service list): such
+    /// lines change nothing, so a replay can leave them out.
+    pub fn is_query(&self) -> bool {
+        matches!(
+            self,
+            Command::Ps
+                | Command::SvcList
+                | Command::Proc(Verb::Why | Verb::Log, _)
+                | Command::Svc(SvcVerb::Log, _)
+        )
+    }
+}
+
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

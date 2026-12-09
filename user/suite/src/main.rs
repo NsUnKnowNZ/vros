@@ -123,6 +123,7 @@ const TESTS: &[Test] = &[
         "accounts::charges_bill_the_client",
         control::charges_bill_the_client,
     ),
+    ("accounts::accounts_topic", control::accounts_topic),
     ("ipc::bytes_and_handles", ipc::bytes_and_handles),
     ("ipc::bounded_and_charged", ipc::bounded_and_charged),
     ("ipc::recv_deadline_and_size", ipc::recv_deadline_and_size),

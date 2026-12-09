@@ -145,3 +145,36 @@ pub fn charges_bill_the_client(cx: &mut Ctx) -> Outcome {
     }
     Ok(())
 }
+
+/// The accounts topic lists the accounts between a view and each live
+/// process, parents first (the monitor groups by them).
+pub fn accounts_topic(_: &mut Ctx) -> Outcome {
+    let a = new_account("test-tree", |_| {})?;
+    let child = ok_or(sys::account_create(a, "test-leaf"), "account_create failed")?;
+    let p = spawn(child, crate::procs::role::SPIN, 1)?;
+    let mut list = [vros_rt::AccountStats::default(); 64];
+    let n = ok_or(sys::account_list(a, &mut list), "account_list failed")?;
+    println!(
+        "measure: user::accounts_topic {n} account(s): {} {}",
+        list[0].name_str(),
+        list[1].name_str()
+    );
+    let ok = n == 2
+        && list[0].name_str() == "test-tree"
+        && list[1].name_str() == "test-leaf"
+        && list[1].parent == list[0].id
+        && list[1].processes == 1;
+    ok_or(sys::process_kill(p, 0), "process_kill failed")?;
+    wait_exit(p, 2000)?;
+    let n = ok_or(sys::account_list(a, &mut list), "account_list failed")?;
+    for h in [p, child, a] {
+        ok_or(sys::handle_close(h), "close failed")?;
+    }
+    if !ok {
+        return Err("the accounts topic did not list the subtree parents first");
+    }
+    if n != 0 {
+        return Err("an account without live processes was listed");
+    }
+    Ok(())
+}

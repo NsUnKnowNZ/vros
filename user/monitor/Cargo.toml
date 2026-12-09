@@ -1,0 +1,23 @@
+[package]
+name = "monitor"
+description = "The monitor (DESIGN.md §6.5): every process grouped by task then process tree, kernel-measured CPU, memory and wake-ups, provenance, and verbs through the shell's commands."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "monitor"
+test = false
+bench = false
+
+[dependencies]
+libm = "0.2"
+vros-rt = { path = "../rt" }
+vros-ui = { path = "../../ui/ui" }
+platform-vros = { path = "../../ui/platform-vros" }
+vros-archive = { path = "../../shared/archive" }
+vros-inspect = { path = "../inspect" }
+
+[lints]
+workspace = true

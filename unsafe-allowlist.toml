@@ -23,4 +23,5 @@
 "user/input-service" = 0 # input service (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/m6check" = 0     # M6 test client (unsafe only via vros_rt::entry!)
 "user/term" = 0         # the terminal (unsafe only via vros_rt::entry! and #[global_allocator])
+"user/monitor" = 0      # the monitor (unsafe only via vros_rt::entry! and #[global_allocator])
 "user/vros" = 0         # the vros CLI (unsafe only via vros_rt::entry! and #[global_allocator])

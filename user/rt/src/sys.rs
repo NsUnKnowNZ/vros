@@ -421,6 +421,24 @@ pub fn account_processes(account: Handle, out: &mut [ProcessRecord]) -> Result<u
     Ok(total)
 }
 
+/// Fills `out` with the accounts between an account and its live
+/// processes (parents first); returns how many there are (which may be
+/// more than fit).
+pub fn account_list(account: Handle, out: &mut [AccountStats]) -> Result<usize, Error> {
+    const MAX: usize = 64;
+    let mut buf = [0u8; MAX * AccountStats::SIZE];
+    let len = object_inspect(account, topic::ACCOUNTS, &mut buf)?;
+    let total = len / AccountStats::SIZE;
+    for (record, bytes) in out
+        .iter_mut()
+        .zip(buf.as_chunks::<{ AccountStats::SIZE }>().0)
+        .take(total.min(MAX))
+    {
+        *record = AccountStats::decode(bytes);
+    }
+    Ok(total)
+}
+
 /// Starts a process; returns a handle to it with every right.
 pub fn process_spawn(args: &SpawnArgs) -> Result<Handle, Error> {
     let mut b = [0u8; SpawnArgs::SIZE];

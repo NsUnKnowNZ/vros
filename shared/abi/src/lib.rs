@@ -446,6 +446,10 @@ pub mod topic {
     /// Provenance of every process in an account's subtree:
     /// [`ProvenanceRecord`](super::ProvenanceRecord)s.
     pub const PROVENANCES: u32 = 12;
+    /// Accounts in an account's subtree that hold a live process, and the
+    /// accounts between them and it: [`AccountStats`](super::AccountStats)s,
+    /// parents before children (M7: the monitor's grouping by task).
+    pub const ACCOUNTS: u32 = 13;
 }
 
 /// An `MmioRegion` or `IoPortRange` (`topic::REGION`).

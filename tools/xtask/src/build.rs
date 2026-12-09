@@ -360,6 +360,11 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&user_program("term", target_dir)?)?,
         ),
         (
+            "bin/monitor".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("monitor", target_dir)?)?,
+        ),
+        (
             "bin/vros".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("vros", target_dir)?)?,

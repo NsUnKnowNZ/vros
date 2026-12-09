@@ -18,3 +18,9 @@ name = "term"
 description = "Terminal: ps, why and other commands"
 image = "bin/term"
 capabilities = ["display", "app", "boot-archive", "inspect", "control", "spawn"]
+
+[[app]]
+name = "monitor"
+description = "Every process by task: CPU, memory, wake-ups, why it runs"
+image = "bin/monitor"
+capabilities = ["display", "app", "boot-archive", "inspect", "control"]

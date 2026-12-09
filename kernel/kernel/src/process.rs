@@ -597,6 +597,33 @@ pub fn records(within: &Account) -> Vec<ProcessRecord> {
         .collect()
 }
 
+/// The accounts from `within` down to every live process in its subtree,
+/// each once, parents before children.
+pub fn accounts(within: &Account) -> Vec<vros_abi::AccountStats> {
+    let table: Vec<Arc<Process>> = TABLE.lock().iter().filter_map(Weak::upgrade).collect();
+    let mut out: Vec<vros_abi::AccountStats> = Vec::new();
+    for p in table.iter().filter(|p| !p.exited()) {
+        let account = p.account();
+        if !account.is_within(within) {
+            continue;
+        }
+        // The chain up to `within`, then added top down.
+        let mut chain: Vec<vros_abi::AccountStats> = Vec::new();
+        for a in account.chain() {
+            chain.push(a.stats());
+            if a.id == within.id {
+                break;
+            }
+        }
+        for a in chain.into_iter().rev() {
+            if !out.iter().any(|o| o.id == a.id) {
+                out.push(a);
+            }
+        }
+    }
+    out
+}
+
 /// Kills every process in `within`'s subtree that has not exited, except
 /// `spare` (the caller); returns how many.
 pub fn kill_within(within: &Account, code: i64, spare: &Process) -> usize {
