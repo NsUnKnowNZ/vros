@@ -2017,10 +2017,19 @@ impl<'a> Shell<'a> {
             }
             Command::Run { app, task } => {
                 let Some(app) = self.apps.iter().find(|a| &a.name == app).cloned() else {
-                    return Err((
-                        Fail::NotFound,
-                        alloc::format!("no app {app} in etc/apps.toml"),
-                    ));
+                    // Not a boot-archive app: maybe an installed package's
+                    // (M14), run as `vros exec APP`.
+                    let exec = Command::Exec {
+                        app: app.clone(),
+                        args: Vec::new(),
+                    };
+                    return match host.system(&exec, &self.model) {
+                        Err((Fail::Unsupported, _)) => Err((
+                            Fail::NotFound,
+                            alloc::format!("no app {app} in etc/apps.toml"),
+                        )),
+                        other => other,
+                    };
                 };
                 let task = match task {
                     Some(n) => self.task_index(*n)?,

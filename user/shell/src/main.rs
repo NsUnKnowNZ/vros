@@ -11,7 +11,14 @@
 //!   and read for `vros why`;
 //! - `supervisor`: services for `vros svc list|on|off|log`;
 //! - `network`: the network panel (`vros net`);
-//! - `connect:audio`: the audio panel and volumes (`vros audio`).
+//! - `connect:audio`: the audio panel and volumes (`vros audio`);
+//! - `connect:store`: installed packages (M14): `vros install`, `remove`,
+//!   `apply`, `upgrade`, `approve`, `generations`, `rollback`, `gc`, and
+//!   `vros exec APP` (also `vros run APP` for an app not in
+//!   `etc/apps.toml`), which runs an installed program with the
+//!   permissions approved for it and answers with what it printed. Once
+//!   the desktop is shown the shell tells the store the generation
+//!   started well (`--never-good` leaves that out, for the M14 test).
 //!
 //! An app gets its own display connection, a channel to the shell
 //! (`vros_abi::appproto`), the capabilities `etc/apps.toml` lists for it,
@@ -57,7 +64,7 @@ use vros_rt::stdio::{self, Output};
 use vros_rt::sys::{self, Handle};
 use vros_rt::{
     AccountLimits, Error, MESSAGE_BYTES_MAX, class, clock_ns, controlproto, env, perm, println,
-    rights, signal, superproto,
+    rights, signal, storeproto, superproto, topic,
 };
 use vros_shell::lens::{Annotation, Facts, Ground, Usage};
 use vros_shell::model::{Model, WinId};
@@ -174,6 +181,8 @@ struct Apps {
     inspect: Option<Handle>,
     /// The channel to the supervisor (services).
     supervisor: Option<Handle>,
+    /// The channel to the store (installed packages, M14).
+    store: Option<Handle>,
     spawn: Option<Handle>,
     /// One account per task, made when the task starts its first app.
     accounts: Vec<Option<Handle>>,
@@ -682,6 +691,231 @@ impl Apps {
             Some(Error::NotFound) => Err((Fail::NotFound, text)),
             Some(Error::AccessDenied) => Err((Fail::Denied, text)),
             Some(_) => Err((Fail::Failed, text)),
+        }
+    }
+
+    /// A request to the store; its answer and the handles it carried.
+    fn ask_store(
+        &self,
+        request: &[u8],
+        handles: &[Handle],
+    ) -> Result<(String, Vec<Handle>), (Fail, String)> {
+        let ch = self.store.ok_or((
+            Fail::Unsupported,
+            String::from("this shell has no store (connect:store)"),
+        ))?;
+        let mut buf = alloc::vec![0u8; storeproto::REPLY_MAX + 64];
+        if request.len() > 4096 {
+            return Err((Fail::Failed, String::from("request too long")));
+        }
+        buf[..request.len()].copy_from_slice(request);
+        let mut hs = [0 as Handle; 2];
+        hs[..handles.len()].copy_from_slice(handles);
+        // Fetching packages takes a while: the shell waits, as for vros
+        // copy.
+        let got = sys::channel_call(
+            ch,
+            &mut buf,
+            request.len(),
+            &mut hs[..handles.len().max(1)],
+            handles.len(),
+            clock_ns() + 300_000_000_000,
+        )
+        .map_err(|e| (Fail::Failed, format!("the store did not answer: {e:?}")))?;
+        let got_handles = hs[..got.handles].to_vec();
+        let reply = &buf[..got.bytes];
+        let Some((status, text)) = reply.split_first_chunk::<4>() else {
+            return Err((Fail::Failed, String::from("malformed answer")));
+        };
+        let text = String::from_utf8_lossy(text).into_owned();
+        let fail = match Error::from_code(i32::from_le_bytes(*status)) {
+            None => return Ok((text, got_handles)),
+            Some(Error::NotFound) => Fail::NotFound,
+            Some(Error::AccessDenied) => Fail::Denied,
+            Some(_) => Fail::Failed,
+        };
+        for h in got_handles {
+            let _ = sys::handle_close(h);
+        }
+        Err((fail, text))
+    }
+
+    /// `vros generations` as a table.
+    fn generations(&self) -> Answer {
+        let list = self.ask_store(storeproto::GENERATIONS, &[])?.0;
+        let mut out = String::from("GEN  STATE    PACKAGES");
+        for line in list.lines() {
+            let mut f = line.splitn(4, ' ');
+            match (f.next(), f.next(), f.next(), f.next()) {
+                (Some(n), Some(cur), Some(good), Some(pkgs)) if n.parse::<u32>().is_ok() => {
+                    let state = match (cur, good) {
+                        ("current", "good") => "current",
+                        ("current", _) => "current?",
+                        (_, "good") => "good",
+                        _ => "",
+                    };
+                    out.push_str(&format!("\n{n:>3}  {state:<8} {pkgs}"));
+                }
+                _ => return Ok(String::from(list.as_str())),
+            }
+        }
+        out.push_str("\n(current? = not yet known to start well)");
+        Ok(out)
+    }
+
+    /// `vros exec APP ARGS`: the store makes the app's program runnable;
+    /// it runs in an account of its own below the shell's with the
+    /// permissions approved for its package, and the answer is what it
+    /// printed and why it ran.
+    fn run_installed(&mut self, app: &str, args: &[String]) -> Answer {
+        let failed = |why: &str| Err((Fail::Failed, format!("{app}: {why}")));
+        let (text, handles) = self.ask_store(format!("exec {app}").as_bytes(), &[])?;
+        let Some(&image) = handles.first() else {
+            return failed("the store sent no program");
+        };
+        // package version generation unsigned length permissions
+        let f: Vec<&str> = text.split(' ').collect();
+        let [package, version, generation, unsigned, len, perms] = f[..] else {
+            let _ = sys::handle_close(image);
+            return failed("malformed answer from the store");
+        };
+        let image_len: u64 = len.parse().unwrap_or(0);
+        let reason = format!(
+            "{package} {version} from the store (generation {generation}{})",
+            if unsigned == "1" { ", unsigned" } else { "" }
+        );
+        let close_all = |hs: &[Option<Handle>]| {
+            for h in hs.iter().flatten() {
+                let _ = sys::handle_close(*h);
+            }
+        };
+        let Some(parent) = self.spawn else {
+            close_all(&[Some(image)]);
+            return failed("no account to run it in");
+        };
+        let Ok(account) = sys::account_create(parent, app) else {
+            close_all(&[Some(image)]);
+            return failed("cannot make its account");
+        };
+        let mut home = None;
+        let mut network = None;
+        let mut programs = None;
+        let mut caps: Vec<(&str, Handle)> = Vec::new();
+        let mut not_given = Vec::new();
+        for perm in perms.split(',').filter(|p| *p != "-") {
+            match perm {
+                "home" => home = home_directory(),
+                "network" => network = vros_rt::net::open_for(app.as_bytes()).ok(),
+                "spawn" => programs = sys::account_create(account, "programs").ok(),
+                "inspect" => match self.inspect {
+                    Some(h) => caps.push(("inspect", h)),
+                    None => not_given.push(perm),
+                },
+                other => not_given.push(other),
+            }
+        }
+        if !not_given.is_empty() {
+            println!(
+                "shell: {app}: {} not given to a program without a window",
+                not_given.join(", ")
+            );
+        }
+        let Ok((out, out_theirs)) = sys::channel_create() else {
+            close_all(&[Some(image), Some(account), home, network, programs]);
+            return failed("no channel");
+        };
+        let mut argv: Vec<&[u8]> = alloc::vec![app.as_bytes()];
+        argv.extend(args.iter().map(|a| a.as_bytes()));
+        let s = Spawn {
+            image,
+            image_len,
+            account,
+            name: app.as_bytes(),
+            reason: reason.as_bytes(),
+            args: &argv,
+            env: &[],
+            stdio: [
+                Stdio::Null,
+                Stdio::Channel(out_theirs),
+                Stdio::Channel(out_theirs),
+            ],
+            namespace: home,
+            spawn_account: programs,
+            network,
+            extra: &[],
+            intent: self.intent,
+        };
+        let started = process::spawn_with_caps(&s, &caps);
+        close_all(&[Some(image), Some(out_theirs), home, network, programs]);
+        if let Some(i) = self.intent.take() {
+            let _ = sys::handle_close(i);
+        }
+        let process = match started {
+            Ok(p) => p,
+            Err(e) => {
+                close_all(&[Some(out), Some(account)]);
+                return failed(&format!("did not start: {e:?}"));
+            }
+        };
+        let pid = sys::process_record(process).map_or(0, |r| r.pid);
+        let why = sys::provenance(process)
+            .map(|p| String::from(p.reason_str()))
+            .unwrap_or_default();
+        println!("shell: {app} (pid {pid}): {why}");
+        let deadline = clock_ns() + 60_000_000_000;
+        let mut printed = Vec::new();
+        loop {
+            match sys::channel_recv(out, &mut self.scratch, &mut [], 1) {
+                Ok(got) => {
+                    printed.extend_from_slice(&self.scratch[..got.bytes]);
+                    continue;
+                }
+                Err(Error::ShouldWait | Error::TimedOut) => {}
+                Err(_) => break,
+            }
+            if clock_ns() >= deadline {
+                let _ = sys::process_kill(process, -1);
+                printed.extend_from_slice(b"\n(stopped after 60 s)");
+                break;
+            }
+            let _ = sys::object_wait_one(out, signal::READABLE | signal::PEER_CLOSED, deadline);
+        }
+        let _ = sys::object_wait_one(process, signal::TERMINATED, clock_ns() + 1_000_000_000);
+        let record = sys::process_record(process).unwrap_or_default();
+        // What it was refused (a permission it was not given): the
+        // kernel's record, not the program's word.
+        let mut ring = alloc::vec![0u8; 16 * vros_rt::Denial::SIZE];
+        let denied: Vec<String> = sys::object_inspect(process, topic::DENIALS, &mut ring)
+            .map(|len| {
+                ring[..len]
+                    .as_chunks::<{ vros_rt::Denial::SIZE }>()
+                    .0
+                    .iter()
+                    .map(|b| {
+                        let d = vros_rt::Denial::decode(b);
+                        match vros_rt::absent::name(d.handle) {
+                            Some(cap) => format!("call {} without {cap}", d.call),
+                            None => format!("call {} on handle {}", d.call, d.handle),
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        close_all(&[Some(out), Some(process), Some(account)]);
+        let mut text = String::from(String::from_utf8_lossy(&printed).trim_end());
+        text.push_str(&format!(
+            "\nwhy: pid {pid}: {why}; exit {}{}",
+            record.exit_code,
+            if denied.is_empty() {
+                String::new()
+            } else {
+                format!("; refused: {}", denied.join(", "))
+            }
+        ));
+        if record.exit_code == 0 {
+            Ok(text)
+        } else {
+            Err((Fail::Failed, text))
         }
     }
 
@@ -1313,6 +1547,31 @@ impl Host for Apps {
                 };
                 self.ask_supervisor(request, name)
             }
+            Command::Pkg(change) => {
+                let mut request = Vec::from(storeproto::PLAN);
+                request.extend_from_slice(change.request().as_bytes());
+                self.ask_store(&request, &[]).map(|(t, _)| t)
+            }
+            Command::Approve => {
+                // Only the key press that typed it can approve; a line from
+                // a program carries none (serve_control drops it).
+                let intent: Vec<Handle> = self.intent.take().into_iter().collect();
+                let r = self.ask_store(storeproto::APPROVE, &intent).map(|(t, _)| t);
+                for h in intent {
+                    let _ = sys::handle_close(h);
+                }
+                r
+            }
+            Command::Generations => self.generations(),
+            Command::Rollback(n) => {
+                let request = match n {
+                    Some(n) => format!("rollback {n}"),
+                    None => String::from("rollback"),
+                };
+                self.ask_store(request.as_bytes(), &[]).map(|(t, _)| t)
+            }
+            Command::Gc => self.ask_store(storeproto::GC, &[]).map(|(t, _)| t),
+            Command::Exec { app, args } => self.run_installed(app, args),
             Command::ThemeList => Ok(self.theme_list()),
             Command::ThemeCheck(dir) => self.run_theme(b"check", dir),
             Command::ThemeInstall(dir) => self.run_theme(b"install", dir),
@@ -1642,6 +1901,7 @@ fn serve_control(p: &mut VrosPlatform, shell: &mut Shell<'_>, apps: &mut Apps, i
 fn run() -> Result<(), &'static str> {
     let has = |flag: &[u8]| env::args().any(|a| a == flag);
     let (exit_when_shown, command_open) = (has(b"--exit-when-shown"), has(b"--command-open"));
+    let never_good = has(b"--never-good");
     let archive_mo = env::capability("boot-archive").ok_or("no boot archive")?;
     let archive = archive(archive_mo)?;
     let fonts = Fonts {
@@ -1666,6 +1926,7 @@ fn run() -> Result<(), &'static str> {
         devmgr,
         inspect: env::capability("inspect"),
         supervisor: env::capability("supervisor"),
+        store: env::capability("connect:store"),
         spawn: process::spawn_account().ok(),
         accounts: Vec::new(),
         intent: None,
@@ -1750,6 +2011,18 @@ fn run() -> Result<(), &'static str> {
             Some(Event::Frame { .. }) if !shown => {
                 shown = true;
                 settings_at = Some((0, clock_ns() + 5_000_000_000));
+                // The current generation started well: boots fall back
+                // to it (M14).
+                if apps.store.is_some() {
+                    if never_good {
+                        println!("shell: --never-good: not telling the store");
+                    } else {
+                        match apps.ask_store(storeproto::GOOD, &[]) {
+                            Ok((text, _)) => println!("shell: store: {text}"),
+                            Err((_, why)) => println!("shell: store: {why}"),
+                        }
+                    }
+                }
                 let o = p.output();
                 // The clock reading lets the harness add up the boot to
                 // the desktop: bootloader, kernel up to init (whose line

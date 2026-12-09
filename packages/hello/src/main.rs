@@ -1,5 +1,6 @@
 //! `hello`: the smallest VROS package (docs/plans/M14.md). Prints a
-//! greeting, its version and its arguments. `hello net` opens a TCP
+//! greeting and its arguments (which package version runs is the store's
+//! to say: `why`). `hello net` opens a TCP
 //! connection, which needs the `network` permission this package does
 //! not ask for: the call is refused and recorded in the process's denials
 //! (the M14 exit test).
@@ -10,8 +11,7 @@ use std::net::TcpStream;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     println!(
-        "hello {} from the store; arguments: {}",
-        env!("CARGO_PKG_VERSION"),
+        "hello from the store; arguments: {}",
         if args.is_empty() {
             "none".into()
         } else {

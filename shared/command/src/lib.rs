@@ -23,7 +23,20 @@
 //! vros copy FROM TO
 //! vros theme list|check DIR|install DIR|use NAME
 //! vros settings
+//! vros install NAME[@VERSION]... [--from SOURCE] [--unsigned]
+//! vros remove NAME...
+//! vros apply [--from SOURCE] [--unsigned]
+//! vros upgrade [--from SOURCE]
+//! vros approve
+//! vros generations
+//! vros rollback [N]
+//! vros gc
+//! vros exec APP [ARGS...]
 //! ```
+//!
+//! The package commands (M14, docs/plans/M14.md) go to the `store`
+//! service. SOURCE is a folder (`/media/stick/repo`) or
+//! `http://host:port/path`.
 //!
 //! Tasks are numbered from 1 as the rail shows them. A TARGET names an app
 //! a task started, `task2/hog` (`task2/hog#2` for its second `hog`), so a
@@ -155,6 +168,24 @@ pub enum Command {
     /// Every setting: its value, the command that sets it and the file it
     /// is kept in.
     Settings,
+    /// A package change (M14): planned by the store, made at once or
+    /// after `vros approve`.
+    Pkg(PkgChange),
+    /// Approves the waiting package change (needs the key press that
+    /// typed it).
+    Approve,
+    /// The generations, the current and the good one marked.
+    Generations,
+    /// Makes generation N (default: the one before) current.
+    Rollback(Option<u32>),
+    /// Deletes old generations and unused store entries.
+    Gc,
+    /// Runs an installed package's app with arguments; answers with what
+    /// it printed.
+    Exec {
+        app: String,
+        args: Vec<String>,
+    },
     /// Sets output `output`'s mode (refresh in millihertz; `None` keeps
     /// the rate).
     DisplayMode {
@@ -163,6 +194,88 @@ pub enum Command {
         height: u32,
         refresh_mhz: Option<u32>,
     },
+}
+
+/// What a package command changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PkgVerb {
+    /// Add packages (`NAME` or `NAME@1.2`).
+    Install(Vec<String>),
+    /// Remove packages.
+    Remove(Vec<String>),
+    /// Make `system.toml` so.
+    Apply,
+    /// Move every package to the newest version allowed.
+    Upgrade,
+}
+
+/// A package command: what, from where, whether unsigned packages may be
+/// taken (D5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PkgChange {
+    pub verb: PkgVerb,
+    pub from: Option<String>,
+    pub unsigned: bool,
+}
+
+impl PkgChange {
+    /// The store's request words (`storeproto::PLAN`).
+    pub fn request(&self) -> String {
+        let mut out = String::new();
+        let names = match &self.verb {
+            PkgVerb::Install(n) => {
+                out.push_str("install");
+                n.as_slice()
+            }
+            PkgVerb::Remove(n) => {
+                out.push_str("remove");
+                n.as_slice()
+            }
+            PkgVerb::Apply => {
+                out.push_str("apply");
+                &[]
+            }
+            PkgVerb::Upgrade => {
+                out.push_str("upgrade");
+                &[]
+            }
+        };
+        for n in names {
+            out.push(' ');
+            out.push_str(n);
+        }
+        if let Some(f) = &self.from {
+            out.push_str(" --from ");
+            out.push_str(f);
+        }
+        if self.unsigned {
+            out.push_str(" --unsigned");
+        }
+        out
+    }
+}
+
+/// Whether `w` is a package name, maybe with `@` and a version
+/// requirement (`notes`, `notes@0.3`).
+fn package_word(w: &str, versioned: bool) -> bool {
+    let (name, req) = match w.split_once('@') {
+        Some((n, r)) if versioned => (n, Some(r)),
+        Some(_) => return false,
+        None => (w, None),
+    };
+    let name_ok = (1..=32).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let req_ok = req.is_none_or(|r| {
+        let parts: Vec<&str> = r.split('.').collect();
+        (1..=3).contains(&parts.len())
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    });
+    name_ok && req_ok
 }
 
 /// `1.25` as thousandths, if it is a scale from 1 to 3 in steps of 0.05.
@@ -495,6 +608,73 @@ impl Command {
                 }
             }
             "net" => Command::Net,
+            verb @ ("install" | "remove" | "apply" | "upgrade") => {
+                let mut names = Vec::new();
+                let mut from = None;
+                let mut unsigned = false;
+                while let Some(&word) = w.words.get(w.at) {
+                    match word {
+                        "--from" if verb != "remove" && from.is_none() => {
+                            w.at += 1;
+                            let f = w.next(
+                                "a folder such as /media/stick/repo or http://host:port/path",
+                            )?;
+                            if !(f.starts_with('/') || f.starts_with("http://")) {
+                                w.at -= 1;
+                                return w.err("expected a folder (/...) or http://host:port/path");
+                            }
+                            from = Some(f.to_string());
+                        }
+                        "--unsigned" if verb == "install" || verb == "apply" => {
+                            w.at += 1;
+                            unsigned = true;
+                        }
+                        name if (verb == "install" || verb == "remove")
+                            && from.is_none()
+                            && !unsigned
+                            && package_word(name, verb == "install") =>
+                        {
+                            w.at += 1;
+                            names.push(name.to_string());
+                        }
+                        _ => return w.err(&alloc::format!("unexpected {word:?}")),
+                    }
+                }
+                let verb = match verb {
+                    "install" | "remove" if names.is_empty() => {
+                        return w.err("expected a package name such as notes");
+                    }
+                    "install" => PkgVerb::Install(names),
+                    "remove" => PkgVerb::Remove(names),
+                    "apply" => PkgVerb::Apply,
+                    _ => PkgVerb::Upgrade,
+                };
+                Command::Pkg(PkgChange {
+                    verb,
+                    from,
+                    unsigned,
+                })
+            }
+            "approve" => Command::Approve,
+            "generations" => Command::Generations,
+            "rollback" => match w.words.get(w.at) {
+                None => Command::Rollback(None),
+                Some(_) => Command::Rollback(Some(w.number("a generation number")?)),
+            },
+            "gc" => Command::Gc,
+            "exec" => {
+                let app = w.next("an installed app such as notes")?;
+                if !package_word(app, false) {
+                    w.at -= 1;
+                    return w.err("expected an app name");
+                }
+                let args = w.words[w.at..].iter().map(|a| a.to_string()).collect();
+                w.at = w.words.len();
+                Command::Exec {
+                    app: app.to_string(),
+                    args,
+                }
+            }
             "theme" => match w.next("list, check, install or use")? {
                 "list" => Command::ThemeList,
                 verb @ ("check" | "install") => {
@@ -623,7 +803,7 @@ impl Command {
             },
             _ => {
                 w.at -= 1;
-                return w.err("expected task, run, proc, ps, svc, net, audio, display, theme, settings or copy");
+                return w.err("expected task, run, proc, ps, svc, net, audio, display, theme, settings, copy, install, remove, apply, upgrade, approve, generations, rollback, gc or exec");
             }
         };
         w.end()?;
@@ -662,6 +842,7 @@ impl Command {
                 | Command::ThemeList
                 | Command::Settings
                 | Command::ThemeCheck(_)
+                | Command::Generations
                 | Command::SvcList
                 | Command::Proc(Verb::Why | Verb::Log, _)
                 | Command::Svc(SvcVerb::Log, _)
@@ -708,6 +889,19 @@ impl fmt::Display for Command {
             Command::ThemeCheck(dir) => write!(f, "vros theme check {dir}"),
             Command::ThemeInstall(dir) => write!(f, "vros theme install {dir}"),
             Command::ThemeUse(name) => write!(f, "vros theme use {name}"),
+            Command::Pkg(change) => write!(f, "vros {}", change.request()),
+            Command::Approve => write!(f, "vros approve"),
+            Command::Generations => write!(f, "vros generations"),
+            Command::Rollback(None) => write!(f, "vros rollback"),
+            Command::Rollback(Some(n)) => write!(f, "vros rollback {n}"),
+            Command::Gc => write!(f, "vros gc"),
+            Command::Exec { app, args } => {
+                write!(f, "vros exec {app}")?;
+                for a in args {
+                    write!(f, " {a}")?;
+                }
+                Ok(())
+            }
             Command::DisplayScale {
                 output,
                 scale_milli,

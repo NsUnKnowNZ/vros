@@ -1,5 +1,6 @@
 use super::*;
 use alloc::string::ToString;
+use alloc::vec;
 
 fn round_trip(line: &str) -> Command {
     let c = Command::parse(line).unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -116,6 +117,53 @@ fn values_are_parsed() {
     assert!(Command::parse("vros theme use ../x").is_err());
     assert!(Command::parse("vros theme install paper").is_err());
     assert!(Command::parse("vros theme paint").is_err());
+    // Packages (M14).
+    assert_eq!(
+        round_trip("vros install notes hello@1.2 --from /media/stick/repo"),
+        Command::Pkg(PkgChange {
+            verb: PkgVerb::Install(vec!["notes".into(), "hello@1.2".into()]),
+            from: Some("/media/stick/repo".into()),
+            unsigned: false,
+        })
+    );
+    round_trip("vros install notes --from /volume/home/pkgs --unsigned");
+    round_trip("vros install notes --from http://10.0.2.2:8080/repo");
+    round_trip("vros remove notes hello");
+    round_trip("vros apply");
+    round_trip("vros apply --from /media/stick/repo");
+    round_trip("vros upgrade --from http://10.0.2.2:8080");
+    assert_eq!(round_trip("vros approve"), Command::Approve);
+    assert_eq!(round_trip("vros generations"), Command::Generations);
+    assert!(Command::Generations.is_query());
+    assert_eq!(round_trip("vros rollback"), Command::Rollback(None));
+    assert_eq!(round_trip("vros rollback 2"), Command::Rollback(Some(2)));
+    assert_eq!(round_trip("vros gc"), Command::Gc);
+    assert_eq!(
+        round_trip("vros exec notes add buy milk"),
+        Command::Exec {
+            app: "notes".into(),
+            args: vec!["add".into(), "buy".into(), "milk".into()]
+        }
+    );
+    round_trip("vros exec hello");
+    for bad in [
+        "vros install",
+        "vros install Notes",
+        "vros install notes@x",
+        "vros install notes --from repo",
+        "vros install notes --from https://x/repo",
+        "vros remove notes@1",
+        "vros remove notes --from /x",
+        "vros upgrade --unsigned",
+        "vros apply notes",
+        "vros install --from /x notes",
+        "vros rollback 0",
+        "vros rollback two",
+        "vros exec",
+        "vros approve now",
+    ] {
+        assert!(Command::parse(bad).is_err(), "{bad}");
+    }
     assert_eq!(parse_cpus("0-1,3"), Some(0b1011));
     assert_eq!(print_cpus(0b1011), "0-1,3");
     assert_eq!(print_cpus(1 << 63 | 1), "0,63");
