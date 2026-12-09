@@ -9,11 +9,13 @@
 
 extern crate alloc;
 
+use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use vros_rt::dispproto::{MAX_RECTS, OPAQUE, Reader, SurfaceInfo, Writer, op};
+use vros_rt::inputproto::{self, Record, flag};
 use vros_rt::sys::{self, Handle, Mapping};
-use vros_rt::{clock_ns, fsproto, perm, signal};
-use vros_ui::platform::{Error, Event, Output, Placement, Platform, SurfaceId};
+use vros_rt::{WaitResult, clock_ns, fsproto, perm, signal};
+use vros_ui::platform::{Error, Event, Key, Output, Placement, Platform, SurfaceId};
 use vros_ui::{Canvas, Rect};
 
 const PERIOD_NS: u64 = 16_666_667;
@@ -32,12 +34,21 @@ struct Surface {
     stale: Vec<Rect>,
 }
 
-/// A connection to the display service.
+/// Waitset keys the platform keeps for itself.
+const KEY_DISPLAY: u64 = u64::MAX;
+const KEY_INPUT: u64 = u64::MAX - 1;
+
+/// A connection to the display service (and, if given, the input service).
 pub struct VrosPlatform {
     display: Handle,
     output: Output,
     surfaces: Vec<Surface>,
     frame_requested: bool,
+    waitset: Handle,
+    input: Option<Handle>,
+    /// The intent that came with the last press, until taken or replaced.
+    intent: Option<Handle>,
+    events: VecDeque<Event>,
 }
 
 fn err(e: vros_rt::Error) -> Error {
@@ -61,7 +72,12 @@ impl VrosPlatform {
             },
             surfaces: Vec::new(),
             frame_requested: false,
+            waitset: sys::waitset_create().map_err(err)?,
+            input: None,
+            intent: None,
+            events: VecDeque::new(),
         };
+        sys::waitset_add(p.waitset, display, signal::PEER_CLOSED, KEY_DISPLAY).map_err(err)?;
         let mut req = Writer::<4>::new();
         req.u32(op::OUTPUT);
         let (body, n) = p.call(req.bytes(), &mut [])?;
@@ -91,6 +107,51 @@ impl VrosPlatform {
     /// The display connection.
     pub fn channel(&self) -> Handle {
         self.display
+    }
+
+    /// Takes keys and pointer events from `input`, a connection to the
+    /// input service (`vros_abi::inputproto`).
+    pub fn set_input(&mut self, input: Handle) -> Result<(), Error> {
+        sys::waitset_add(self.waitset, input, signal::READABLE, KEY_INPUT).map_err(err)?;
+        self.input = Some(input);
+        Ok(())
+    }
+
+    /// Makes `next_event` return `Event::Wake(key)` when `handle` has any
+    /// of `signals` (`key` below `u64::MAX - 1`).
+    pub fn watch(&mut self, handle: Handle, signals: u32, key: u64) -> Result<(), Error> {
+        sys::waitset_add(self.waitset, handle, signals, key).map_err(err)
+    }
+
+    /// Stops watching what `key` named.
+    pub fn unwatch(&mut self, key: u64) {
+        let _ = sys::waitset_remove(self.waitset, key);
+    }
+
+    /// The intent that came with the last key or button press, if it is
+    /// still here (each press replaces the one before; it lives 2 s).
+    pub fn take_intent(&mut self) -> Option<Handle> {
+        self.intent.take()
+    }
+
+    /// Reads what the input service sent.
+    fn read_input(&mut self) {
+        let Some(input) = self.input else { return };
+        let mut buf = [0u8; Record::SIZE];
+        let mut handles = [0; 1];
+        while let Ok(got) = sys::channel_recv(input, &mut buf, &mut handles, 1) {
+            if got.handles == 1
+                && let Some(old) = self.intent.replace(handles[0])
+            {
+                let _ = sys::handle_close(old);
+            }
+            if got.bytes == Record::SIZE {
+                let r = Record::decode(&buf);
+                if let Some(e) = event_of(&r, &self.output) {
+                    self.events.push_back(e);
+                }
+            }
+        }
     }
 
     /// Becomes the window manager; the event the display signals when a
@@ -171,6 +232,35 @@ impl VrosPlatform {
             s.pending = false;
         }
         Ok(())
+    }
+}
+
+/// The platform event for an input record.
+pub fn event_of(r: &Record, o: &Output) -> Option<Event> {
+    let px = |v: u16, side: u32| (u64::from(v) * u64::from(side) / 32768) as i32;
+    match r.page {
+        inputproto::PAGE_KEYBOARD => Some(Event::Key(key_of(r))),
+        inputproto::PAGE_DESKTOP => Some(Event::Pointer {
+            x: px(r.x, o.width),
+            y: px(r.y, o.height),
+        }),
+        inputproto::PAGE_BUTTON => Some(Event::Button {
+            button: r.usage as u8,
+            pressed: r.flags & flag::PRESSED != 0,
+        }),
+        _ => None,
+    }
+}
+
+/// The platform key for a keyboard record.
+pub fn key_of(r: &Record) -> Key {
+    Key {
+        usage: r.usage,
+        pressed: r.flags & flag::PRESSED != 0,
+        repeat: r.flags & flag::REPEAT != 0,
+        modifiers: r.modifiers,
+        ch: (r.ch != '\0').then_some(r.ch),
+        time_ns: r.time_ns,
     }
 }
 
@@ -266,6 +356,16 @@ impl Platform for VrosPlatform {
         self.call(req.bytes(), &mut []).map(|_| ())
     }
 
+    fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), Error> {
+        let i = self.find(surface)?;
+        let s = self.surfaces.remove(i);
+        let _ = s.buffers.unmap();
+        let _ = sys::handle_close(s.event);
+        let mut req = Writer::<8>::new();
+        req.u32(op::DESTROY).u32(s.id);
+        self.call(req.bytes(), &mut []).map(|_| ())
+    }
+
     fn place(&mut self, surface: SurfaceId, p: Placement) -> Result<(), Error> {
         let mut req = Writer::<24>::new();
         req.u32(op::PLACE)
@@ -282,6 +382,9 @@ impl Platform for VrosPlatform {
     }
 
     fn next_event(&mut self, deadline_ns: Option<u64>) -> Option<Event> {
+        if let Some(e) = self.events.pop_front() {
+            return Some(e);
+        }
         if self.frame_requested {
             self.frame_requested = false;
             // The frame after every pending commit is shown.
@@ -294,9 +397,15 @@ impl Platform for VrosPlatform {
                 time_ns: clock_ns() + PERIOD_NS,
             });
         }
-        match sys::object_wait_one(self.display, signal::PEER_CLOSED, deadline_ns.unwrap_or(0)) {
-            Ok(_) => Some(Event::Close),
-            Err(_) => None,
+        let mut results = [WaitResult::default(); 8];
+        let n = sys::waitset_wait(self.waitset, &mut results, deadline_ns.unwrap_or(0)).ok()?;
+        for r in &results[..n] {
+            match r.key {
+                KEY_DISPLAY => return Some(Event::Close),
+                KEY_INPUT => self.read_input(),
+                k => self.events.push_back(Event::Wake(k)),
+            }
         }
+        self.events.pop_front()
     }
 }

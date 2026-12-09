@@ -1712,6 +1712,10 @@ fn m6_input_check(image: &build::Image, smp: u32) -> Result<bool> {
         "one window manager (client shell) places and moves any surface; apps cannot place",
         "m6check: window manager: claimed once",
     );
+    check(
+        "term runs echo, ps and why (its own provenance) from typed keys",
+        "m6check: term ran echo, ps and why",
+    );
     check("m6check passes", "m6check: all checks passed");
     exit_checks(&session, &mut checks);
     let ok = checks.iter().all(|c| c.ok);

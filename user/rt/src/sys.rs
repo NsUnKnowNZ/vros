@@ -390,6 +390,20 @@ pub fn process_record(process: Handle) -> Result<ProcessRecord, Error> {
     inspect_one(process, topic::PROCESS).map(|b| ProcessRecord::decode(&b))
 }
 
+/// The provenance of each process in an account's subtree, as many as
+/// fit in `buf` (`ProvenanceRecord::SIZE` bytes each).
+pub fn account_provenances(
+    account: Handle,
+    buf: &mut [u8],
+) -> Result<impl Iterator<Item = ProvenanceRecord> + '_, Error> {
+    let len = object_inspect(account, topic::PROVENANCES, buf)?;
+    Ok(buf[..len.min(buf.len())]
+        .as_chunks::<{ ProvenanceRecord::SIZE }>()
+        .0
+        .iter()
+        .map(ProvenanceRecord::decode))
+}
+
 /// Fills `out` with the processes in an account's subtree; returns how many
 /// there are (which may be more than fit).
 pub fn account_processes(account: Handle, out: &mut [ProcessRecord]) -> Result<usize, Error> {

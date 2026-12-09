@@ -33,6 +33,15 @@ fn main() -> i32 {
     if env::args().any(|a| a == b"--child") {
         return 0;
     }
+    if env::args().any(|a| a == b"--term") {
+        return match term_check() {
+            Ok(()) => 0,
+            Err(why) => {
+                println!("m6check: term FAILED: {why}");
+                1
+            }
+        };
+    }
     if env::args().any(|a| a == b"--wm") {
         return match wm_check() {
             Ok(()) => 0,
@@ -272,5 +281,143 @@ fn wm_check() -> Result<(), &'static str> {
     println!(
         "m6check: window manager: claimed once, sees surface {id} of client {client}, places and moves it; apps cannot place"
     );
+    Ok(())
+}
+
+/// A key record for usage `usage` typing `ch`, pressed now.
+fn key(usage: u16, ch: char) -> [u8; 4 + Record::SIZE] {
+    let r = Record {
+        time_ns: clock_ns(),
+        page: PAGE_KEYBOARD,
+        usage,
+        flags: flag::PRESSED,
+        ch,
+        ..Record::default()
+    };
+    let mut b = [0u8; 4 + Record::SIZE];
+    b[..4].copy_from_slice(&vros_rt::appproto::KEY.to_le_bytes());
+    let mut rec = [0u8; Record::SIZE];
+    r.encode(&mut rec);
+    b[4..].copy_from_slice(&rec);
+    b
+}
+
+/// The HID usage of the US-keyboard character `c` (letters, digits,
+/// space; Enter for `\n`).
+fn usage_of(c: char) -> u16 {
+    match c {
+        'a'..='z' => 4 + (c as u16 - 'a' as u16),
+        '1'..='9' => 0x1E + (c as u16 - '1' as u16),
+        '0' => 0x27,
+        ' ' => 0x2C,
+        '\n' => 0x28,
+        _ => 0,
+    }
+}
+
+/// Plays the shell for `term`: starts it, gives it a size and types
+/// command lines to it, reading its log lines from its stdout.
+fn term_check() -> Result<(), &'static str> {
+    let devmgr = env::capability("connect:devmgr").ok_or("no devmgr connection")?;
+    let archive_mo = env::capability("boot-archive").ok_or("no boot archive")?;
+    let inspect = env::capability("inspect").ok_or("no inspect view")?;
+    let display = process::open_device(devmgr, "display").map_err(|_| "cannot open the display")?;
+    let (app, app_theirs) = sys::channel_create().map_err(|_| "no channel")?;
+    let (out, out_theirs) = sys::channel_create().map_err(|_| "no channel")?;
+    let mut header = [0u8; 16];
+    sys::mo_read(archive_mo, 0, &mut header).map_err(|_| "cannot read the boot archive")?;
+    let len = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
+    let map = sys::vm_map(archive_mo, 0, len, perm::READ).map_err(|_| "cannot map the archive")?;
+    let archive = Archive::parse(map.bytes()).ok_or("the boot archive is malformed")?;
+    let Some(Node::File(f)) = archive.lookup(b"bin/term") else {
+        return Err("bin/term is not in the boot archive");
+    };
+    let image = sys::mo_copy(archive_mo, f.offset as u64, f.data.len() as u64)
+        .map_err(|_| "cannot copy the image")?;
+    let account = process::spawn_account().map_err(|_| "no account to spawn in")?;
+    let base = Spawn {
+        image,
+        image_len: f.data.len() as u64,
+        account,
+        name: b"term",
+        reason: b"term check",
+        args: &[b"term"],
+        env: &[],
+        stdio: [
+            Stdio::Null,
+            Stdio::Channel(out_theirs),
+            Stdio::Channel(out_theirs),
+        ],
+        namespace: None,
+        spawn_account: None,
+        extra: &[],
+        intent: None,
+    };
+    let child = process::spawn_with_caps(
+        &base,
+        &[
+            ("display", display),
+            ("app", app_theirs),
+            ("boot-archive", archive_mo),
+            ("inspect", inspect),
+        ],
+    )
+    .map_err(|e| {
+        println!("m6check: spawn term: {e:?}");
+        "cannot start term"
+    })?;
+    for h in [image, display, app_theirs, out_theirs] {
+        let _ = sys::handle_close(h);
+    }
+    let pid = sys::process_record(child).map_err(|_| "no record")?.pid;
+    let mut size = Vec::from(vros_rt::appproto::SIZE.to_le_bytes());
+    for v in [800u32, 600, 1000] {
+        size.extend_from_slice(&v.to_le_bytes());
+    }
+    sys::channel_send(app, &size, &[]).map_err(|_| "term is gone")?;
+    let mut log = alloc::string::String::new();
+    let read_until = |what: &str, log: &mut alloc::string::String| -> Result<(), &'static str> {
+        let deadline = clock_ns() + 20_000_000_000;
+        let mut buf = [0u8; 512];
+        while !log.contains(what) {
+            let got = sys::channel_recv(out, &mut buf, &mut [], deadline)
+                .map_err(|_| "term did not answer within 20 s")?;
+            log.push_str(core::str::from_utf8(&buf[..got.bytes]).unwrap_or("?"));
+        }
+        Ok(())
+    };
+    read_until("term: started", &mut log)?;
+    let line = alloc::format!("echo hello\nps\nwhy {pid}\n");
+    for c in line.chars() {
+        sys::channel_send(
+            app,
+            &key(usage_of(c), if c == '\n' { '\0' } else { c }),
+            &[],
+        )
+        .map_err(|_| "term is gone")?;
+        // About typing speed, so each glyph is drawn on its own.
+        vros_rt::thread::sleep_until(clock_ns() + 20_000_000);
+    }
+    read_until("image blake3", &mut log)?;
+    read_until("key-to-glyph", &mut log)?;
+    sys::channel_send(app, &vros_rt::appproto::CLOSE.to_le_bytes(), &[])
+        .map_err(|_| "term is gone")?;
+    process::wait(child).map_err(|_| "term did not end")?;
+    for l in log.lines() {
+        println!("m6check| {l}");
+    }
+    for want in ["term: hello", "term: $ ps", " term ", "cause Spawned"] {
+        if !log.contains(want) {
+            println!("m6check: term log:\n{log}");
+            println!("m6check: missing {want:?}");
+            return Err("term's output is not as expected");
+        }
+    }
+    let latency = log
+        .lines()
+        .rfind(|l| l.contains("key-to-glyph"))
+        .unwrap_or("");
+    println!("m6check: term ran echo, ps and why; {latency}");
+    let _ = (out, app);
     Ok(())
 }

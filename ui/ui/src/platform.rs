@@ -33,16 +33,48 @@ pub struct Placement {
     pub z: i32,
 }
 
+/// Modifier bits of [`Key::modifiers`] (the same as the input service's).
+pub mod modifier {
+    pub const SHIFT: u8 = 1;
+    pub const CTRL: u8 = 2;
+    pub const ALT: u8 = 4;
+    pub const SUPER: u8 = 8;
+}
+
+/// A key going down, repeating, or up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Key {
+    /// HID usage (keyboard page 7).
+    pub usage: u16,
+    pub pressed: bool,
+    /// An auto-repeat of a held key.
+    pub repeat: bool,
+    /// [`modifier`] bits held.
+    pub modifiers: u8,
+    /// The character it types (none for keys that type none, and with
+    /// Ctrl, Alt or Super held).
+    pub ch: Option<char>,
+    /// When it happened, on the platform clock.
+    pub time_ns: u64,
+}
+
 /// Something that happened.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     /// Time to draw the next frame; `time_ns` is when it will be shown
     /// (the next vblank), on the platform clock.
     Frame { time_ns: u64 },
-    /// A key went down or up (HID usage page 7).
-    Key { usage: u16, pressed: bool },
+    /// A key went down, repeated, or went up.
+    Key(Key),
+    /// The pointer moved to (`x`, `y`), output pixels.
+    Pointer { x: i32, y: i32 },
+    /// A pointer button (1 left, 2 right, 3 middle) went down or up.
+    Button { button: u8, pressed: bool },
     /// The output changed (size or scale).
     Output(Output),
+    /// Something the component asked the platform to watch is ready
+    /// (platform-specific; the number is the component's).
+    Wake(u64),
     /// The platform wants the component to end (window closed).
     Close,
 }
@@ -78,6 +110,9 @@ pub trait Platform {
         damage: &[Rect],
         draw: &mut dyn FnMut(&mut Canvas<'_>),
     ) -> Result<(), Error>;
+
+    /// Removes a surface (from the screen at the next frame).
+    fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), Error>;
 
     /// Places (or moves, or fades) a surface. Takes effect on the next frame.
     fn place(&mut self, surface: SurfaceId, placement: Placement) -> Result<(), Error>;

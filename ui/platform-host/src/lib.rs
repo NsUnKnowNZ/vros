@@ -13,7 +13,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use vros_ui::compose::{Damage, Layer, compose};
-use vros_ui::platform::{Error, Event, Output, Placement, Platform, SurfaceId};
+use vros_ui::platform::{Error, Event, Key, Output, Placement, Platform, SurfaceId, modifier};
 use vros_ui::{Canvas, Paint, Rect};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
@@ -49,6 +49,8 @@ struct App {
     events: VecDeque<Event>,
     redraw: bool,
     failed: Option<String>,
+    modifiers: u8,
+    start: Instant,
 }
 
 impl ApplicationHandler for App {
@@ -94,16 +96,56 @@ impl ApplicationHandler for App {
                 self.events.push_back(Event::Close)
             }
             WindowEvent::RedrawRequested => self.redraw = true,
+            WindowEvent::ModifiersChanged(m) => {
+                let s = m.state();
+                self.modifiers = [
+                    (s.shift_key(), modifier::SHIFT),
+                    (s.control_key(), modifier::CTRL),
+                    (s.alt_key(), modifier::ALT),
+                    (s.super_key(), modifier::SUPER),
+                ]
+                .iter()
+                .filter(|(on, _)| *on)
+                .fold(0, |a, (_, b)| a | b);
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key
                     && let Some(usage) = usage(code)
-                    && !event.repeat
                 {
-                    self.events.push_back(Event::Key {
+                    let pressed = event.state.is_pressed();
+                    let commands = modifier::CTRL | modifier::ALT | modifier::SUPER;
+                    let ch = event
+                        .text
+                        .as_ref()
+                        .and_then(|t| t.chars().next())
+                        .filter(|c| pressed && !c.is_control() && self.modifiers & commands == 0);
+                    self.events.push_back(Event::Key(Key {
                         usage,
-                        pressed: event.state.is_pressed(),
-                    });
+                        pressed,
+                        repeat: event.repeat,
+                        modifiers: self.modifiers,
+                        ch,
+                        time_ns: self.start.elapsed().as_nanos() as u64,
+                    }));
                 }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.events.push_back(Event::Pointer {
+                    x: position.x as i32,
+                    y: position.y as i32,
+                });
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    winit::event::MouseButton::Left => 1,
+                    winit::event::MouseButton::Right => 2,
+                    winit::event::MouseButton::Middle => 3,
+                    _ => return,
+                };
+                self.events.push_back(Event::Button {
+                    button,
+                    pressed: state.is_pressed(),
+                });
             }
             _ => {}
         }
@@ -181,6 +223,8 @@ impl HostPlatform {
             events: VecDeque::new(),
             redraw: false,
             failed: None,
+            modifiers: 0,
+            start: p.start,
         };
         let deadline = Instant::now() + Duration::from_secs(10);
         while app.window.is_none() && app.failed.is_none() && Instant::now() < deadline {
@@ -328,6 +372,22 @@ impl Platform for HostPlatform {
                 self.damage.add(r.intersect(&bounds).offset(p.x, p.y));
             }
         }
+        Ok(())
+    }
+
+    fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), Error> {
+        let s = self
+            .surfaces
+            .get_mut((surface.0 as usize).wrapping_sub(1))
+            .ok_or(Error::Invalid)?;
+        if let Some(r) = s.shown() {
+            self.damage.add(r);
+        }
+        // Ids stay stable: the slot stays, empty.
+        s.placement = None;
+        s.pixels = Vec::new();
+        s.width = 0;
+        s.height = 0;
         Ok(())
     }
 

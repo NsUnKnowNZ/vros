@@ -49,6 +49,17 @@ depends = ["devmgr"]
 restart = "never"
 memory_mib = 32
 
+[[service]]
+name = "termcheck"
+image = "bin/m6check"
+reason = "plays the shell for term"
+args = ["--term"]
+capabilities = ["connect:devmgr", "boot-archive", "inspect", "spawn"]
+depends = ["devmgr"]
+restart = "never"
+memory_mib = 64
+processes = 2
+
 [[driver]]
 name = "input-virtio"
 image = "bin/input-virtio"

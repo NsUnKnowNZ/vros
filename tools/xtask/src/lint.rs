@@ -167,6 +167,7 @@ fn clippy() -> Result<()> {
                 "display",
                 "m5check",
                 "m6check",
+                "term",
                 "shell",
                 "platform-vros",
                 "vros-block",
@@ -235,7 +236,7 @@ fn clippy() -> Result<()> {
 }
 
 /// Crates that go into VROS images (bootloader, kernel, programs).
-const IMAGE_CRATES: [&str; 21] = [
+const IMAGE_CRATES: [&str; 22] = [
     "vros-boot",
     "vros-kernel",
     "vros-keel",
@@ -255,6 +256,7 @@ const IMAGE_CRATES: [&str; 21] = [
     "display",
     "m5check",
     "m6check",
+    "term",
     "shell",
     "platform-vros",
 ];
@@ -348,6 +350,8 @@ fn host_tests() -> Result<()> {
             "vros-ui",
             "-p",
             "vros-shell",
+            "-p",
+            "vros-term",
             "-p",
             "shell-host",
             "--features",

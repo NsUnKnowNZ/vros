@@ -349,6 +349,11 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             read(&user_program("m4check", target_dir)?)?,
         ),
         (
+            "bin/term".into(),
+            vros_archive::EXECUTABLE,
+            read(&user_program("term", target_dir)?)?,
+        ),
+        (
             "bin/shell".into(),
             vros_archive::EXECUTABLE,
             read(&user_program("shell", target_dir)?)?,

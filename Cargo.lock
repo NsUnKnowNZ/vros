@@ -1786,6 +1786,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "term"
+version = "0.1.0"
+dependencies = [
+ "platform-vros",
+ "vros-archive",
+ "vros-rt",
+ "vros-term",
+ "vros-ui",
+]
+
+[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2139,6 +2150,14 @@ dependencies = [
 
 [[package]]
 name = "vros-shell"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "vros-ui",
+]
+
+[[package]]
+name = "vros-term"
 version = "0.1.0"
 dependencies = [
  "libm",

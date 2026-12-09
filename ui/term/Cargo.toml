@@ -1,0 +1,14 @@
+[package]
+name = "vros-term"
+description = "The terminal's model and drawing (DESIGN.md §6.5): output lines, the line editor, and its character grid in IBM Plex Mono from tokens."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-ui = { path = "../ui" }
+libm = "0.2"
+
+[lints]
+workspace = true

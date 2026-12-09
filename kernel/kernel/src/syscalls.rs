@@ -697,6 +697,9 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
         (topic::PROCESSES, Object::Account(a)) => {
             encode_all(&process::records(a), ProcessRecord::encode)
         }
+        (topic::PROVENANCES, Object::Account(a)) => {
+            encode_all(&process::provenances(a), ProvenanceRecord::encode)
+        }
         (topic::SYSTEM, Object::Account(a)) => {
             if a.parent.is_some() {
                 return Err(cx.deny(
@@ -716,6 +719,7 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             | topic::THREAD_CPU
             | topic::ACCOUNT_STATS
             | topic::PROCESSES
+            | topic::PROVENANCES
             | topic::SYSTEM
             | topic::REGION
             | topic::DMA_FAULTS

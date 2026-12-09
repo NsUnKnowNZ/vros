@@ -76,6 +76,58 @@ fn held(h: Handle) -> Result<u32, Error> {
     sys::handle_info(h).map(|(_, r)| r)
 }
 
+/// Most capabilities [`spawn_with_caps`] passes.
+pub const CAPS_MAX: usize = 8;
+
+/// Starts `s` with `caps` passed as its extra handles, each named to the
+/// child by an environment variable `VROS_CAP_<name>` (as the supervisor
+/// does). `s.extra` and `s.env` are replaced.
+pub fn spawn_with_caps(s: &Spawn<'_>, caps: &[(&str, Handle)]) -> Result<Handle, Error> {
+    if caps.len() > CAPS_MAX {
+        return Err(Error::InvalidArgument);
+    }
+    let mut handles = [0 as Handle; CAPS_MAX];
+    for (slot, (_, h)) in handles.iter_mut().zip(caps) {
+        *slot = *h;
+    }
+    let mut s = *s;
+    s.extra = &handles[..caps.len()];
+    let mut keys = [[0u8; 48]; CAPS_MAX];
+    let mut values = [[0u8; 10]; CAPS_MAX];
+    let mut lens = [(0usize, 0usize); CAPS_MAX];
+    for (i, (name, _)) in caps.iter().enumerate() {
+        let key = [b"VROS_CAP_".as_slice(), name.as_bytes()];
+        let len = key[0].len() + key[1].len();
+        if len > keys[i].len() {
+            return Err(Error::InvalidArgument);
+        }
+        keys[i][..9].copy_from_slice(key[0]);
+        keys[i][9..len].copy_from_slice(key[1]);
+        // The number, in decimal.
+        let mut n = s.extra_number(i);
+        let mut digits = [0u8; 10];
+        let mut d = 0;
+        loop {
+            digits[d] = b'0' + (n % 10) as u8;
+            d += 1;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        for (j, b) in digits[..d].iter().rev().enumerate() {
+            values[i][j] = *b;
+        }
+        lens[i] = (len, d);
+    }
+    let mut env: [(&[u8], &[u8]); CAPS_MAX] = [(&[], &[]); CAPS_MAX];
+    for i in 0..caps.len() {
+        env[i] = (&keys[i][..lens[i].0], &values[i][..lens[i].1]);
+    }
+    s.env = &env[..caps.len()];
+    spawn(&s)
+}
+
 /// Starts the program; returns a handle to the process. The caller keeps
 /// its own handles.
 pub fn spawn(s: &Spawn<'_>) -> Result<Handle, Error> {

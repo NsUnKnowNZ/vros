@@ -38,6 +38,8 @@ members = [
     "ui/text",
     "ui/ui",
     "ui/shell",
+    "ui/term",
+    "user/term",
     "ui/platform-vros",
     "ui/platform-host",
     "tools/shell-host",

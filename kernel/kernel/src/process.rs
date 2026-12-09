@@ -593,6 +593,16 @@ pub fn records(within: &Account) -> Vec<ProcessRecord> {
         .collect()
 }
 
+/// The provenance of every process in `within`'s subtree.
+pub fn provenances(within: &Account) -> Vec<ProvenanceRecord> {
+    let table: Vec<Arc<Process>> = TABLE.lock().iter().filter_map(Weak::upgrade).collect();
+    table
+        .iter()
+        .filter(|p| p.account().is_within(within))
+        .map(|p| p.provenance)
+        .collect()
+}
+
 /// Names of the exceptions user code can raise, for the kill message.
 fn exception_name(vector: u8) -> &'static str {
     match vector {

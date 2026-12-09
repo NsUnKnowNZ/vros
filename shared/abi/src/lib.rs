@@ -338,6 +338,7 @@ pub mod pci {
     pub const CAP_PCIE: u8 = 0x10;
 }
 
+pub mod appproto;
 pub mod blkproto;
 pub mod block;
 pub mod devproto;
@@ -425,6 +426,9 @@ pub mod topic {
     pub const DMA_FAULTS: u32 = 10;
     /// A `Reservation`'s settings and record: one [`ReservationStats`](super::ReservationStats).
     pub const RESERVATION: u32 = 11;
+    /// Provenance of every process in an account's subtree:
+    /// [`ProvenanceRecord`](super::ProvenanceRecord)s.
+    pub const PROVENANCES: u32 = 12;
 }
 
 /// An `MmioRegion` or `IoPortRange` (`topic::REGION`).

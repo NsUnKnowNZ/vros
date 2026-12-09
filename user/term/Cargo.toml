@@ -1,0 +1,22 @@
+[package]
+name = "term"
+description = "The terminal (DESIGN.md §6.5): a line editor and a basic command shell (help, echo, clear, ps, why) in a window the shell manages."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "term"
+test = false
+bench = false
+
+[dependencies]
+vros-rt = { path = "../rt" }
+vros-ui = { path = "../../ui/ui" }
+vros-term = { path = "../../ui/term" }
+platform-vros = { path = "../../ui/platform-vros" }
+vros-archive = { path = "../../shared/archive" }
+
+[lints]
+workspace = true
