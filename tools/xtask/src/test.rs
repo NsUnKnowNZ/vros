@@ -43,7 +43,7 @@ pub fn run_all() -> Result<()> {
         ("M10", run_m10),
         ("M11", || run_m11(false)),
         ("M12", || run_m12(false)),
-        ("M13", run_m13),
+        ("M13", || run_m13(false)),
         ("metrics", run_metrics),
     ];
     let started = std::time::Instant::now();
@@ -1834,8 +1834,8 @@ pub fn run_m12(bless: bool) -> Result<()> {
 
 /// `cargo xtask test --m13`: the M13 theme scenario (docs/plans/M13.md
 /// step 3).
-pub fn run_m13() -> Result<()> {
-    m13::run()
+pub fn run_m13(bless: bool) -> Result<()> {
+    m13::run(bless)
 }
 
 /// `cargo xtask test --m11` (docs/plans/M11.md step 7). `bless`
@@ -1953,7 +1953,7 @@ enum Act {
 type Region = (usize, usize, usize, usize);
 
 /// The shell's live regions in a `shell: settled` line.
-fn live_regions(line: &str) -> Vec<Region> {
+pub(super) fn live_regions(line: &str) -> Vec<Region> {
     let Some(rest) = line.split("(live").nth(1) else {
         return Vec::new();
     };
@@ -1980,7 +1980,7 @@ fn blank(img: &mut Rgb, regions: &[Region]) {
 /// Compares the screenshot at `shot` (PPM), with `regions` blanked, to
 /// `tests/golden/<name>.png` (or replaces the golden image if `bless`):
 /// whether it matches, and how.
-fn golden(
+pub(super) fn golden(
     name: &str,
     shot: &std::path::Path,
     regions: &[Region],

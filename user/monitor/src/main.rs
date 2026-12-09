@@ -141,8 +141,9 @@ struct Monitor {
     /// the counts at the last refresh.
     net: BTreeMap<String, u64>,
     last_net: BTreeMap<String, u64>,
-    /// Machine memory: used and total bytes.
-    memory: (u64, u64),
+    /// Machine memory: used and total bytes; `None` where this account
+    /// may not read the system's figures (only the root account may).
+    memory: Option<(u64, u64)>,
 }
 
 /// The bottom of the window.
@@ -195,7 +196,7 @@ fn run() -> Result<(), &'static str> {
         bottom: Bottom::Why,
         net: BTreeMap::new(),
         last_net: BTreeMap::new(),
-        memory: (0, 0),
+        memory: None,
     };
     println!("monitor: started");
     let mut next = clock_ns();
@@ -398,12 +399,12 @@ impl Monitor {
         }
         self.last = rates;
         self.rows = rows;
-        if let Ok(st) = sys::system_stats(self.view) {
-            self.memory = (
+        self.memory = sys::system_stats(self.view).ok().map(|st| {
+            (
                 st.memory_total.saturating_sub(st.memory_free),
                 st.memory_total,
-            );
-        }
+            )
+        });
         // Bytes each client moved since the last refresh, per second.
         let text = self.command("vros net");
         let mut counts = BTreeMap::new();
@@ -939,7 +940,7 @@ struct View<'a> {
     net: &'a BTreeMap<String, u64>,
     cpu_permille: u64,
     wakes: u64,
-    memory: (u64, u64),
+    memory: Option<(u64, u64)>,
     log: bool,
 }
 
@@ -1032,11 +1033,14 @@ fn draw(
         format!("filter: {}", v.filter)
     };
     text(c, pad + s.px(110.0), y, &filter, secondary);
+    let memory = v.memory.map_or_else(
+        || String::from("–"),
+        |(used, total)| format!("{} / {}", mem(used), mem(total)),
+    );
     let totals = format!(
-        "cpu {}   mem {} / {}   wake {}/s",
+        "cpu {}   mem {}   wake {}/s",
         percent(v.cpu_permille),
-        mem(v.memory.0),
-        mem(v.memory.1),
+        memory,
         v.wakes
     );
     let tw = shape(font, &totals, style).width as i32;

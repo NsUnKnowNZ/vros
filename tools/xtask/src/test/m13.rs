@@ -14,7 +14,9 @@
 //! settings app changes the theme back to graphite by editing its
 //! command.
 
-use super::{Check, Session, accel_label, boot_with, print_report, session_report};
+use super::{
+    Check, Session, accel_label, boot_with, golden, live_regions, print_report, session_report,
+};
 use crate::screen::Rgb;
 use crate::{Result, build, qemu, root, volume};
 use std::time::Duration;
@@ -257,7 +259,7 @@ const LINES: [&str; 8] = [
     "vros theme use light",
 ];
 
-pub fn run() -> Result<()> {
+pub fn run(bless: bool) -> Result<()> {
     let image = build::image(build::Kind::M13, None)?;
     println!("M13 image: {}", image.summary());
     let build_dir = root().join("build");
@@ -289,7 +291,7 @@ pub fn run() -> Result<()> {
     qemu::set_usb(Some(qemu::Usb {
         stick: Some(stick.clone()),
     }));
-    let result = scenario(&image, &bad);
+    let result = scenario(&image, &bad, bless);
     qemu::set_disks(Vec::new());
     qemu::set_usb(None);
     if result? {
@@ -300,7 +302,7 @@ pub fn run() -> Result<()> {
     }
 }
 
-fn scenario(image: &build::Image, bad: &vros_theme::Checked) -> Result<bool> {
+fn scenario(image: &build::Image, bad: &vros_theme::Checked, bless: bool) -> Result<bool> {
     let shot = root().join("build").join("m13-light.ppm");
     let _ = std::fs::remove_file(&shot);
     let file = shot.to_string_lossy().replace('\\', "\\\\");
@@ -564,6 +566,7 @@ fn scenario(image: &build::Image, bad: &vros_theme::Checked) -> Result<bool> {
                 .unwrap_or_else(|| format!("{:.1} s, all steps {second_steps}", second.elapsed)),
         ),
     });
+    checks.extend(tools(image, bless)?);
     let passed = checks.iter().all(|c| c.ok);
     let report = session_report(
         &format!("VROS M13 themes ({})", accel_label()),
@@ -572,4 +575,142 @@ fn scenario(image: &build::Image, bad: &vros_theme::Checked) -> Result<bool> {
     );
     print_report("m13-report.txt", &report, passed);
     Ok(passed)
+}
+
+/// A screendump to `build/<name>.ppm`, and its path.
+fn dump(name: &str) -> (std::path::PathBuf, String) {
+    let ppm = root().join("build").join(format!("{name}.ppm"));
+    let _ = std::fs::remove_file(&ppm);
+    let file = ppm.to_string_lossy().replace('\\', "\\\\");
+    (
+        ppm,
+        format!("{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}"),
+    )
+}
+
+/// Boot 3, same volume (graphite, paper installed): the bundled tools in
+/// both themes. Term and settings side by side are compared with golden
+/// screens (window titles, which are live, blanked); the monitor shows
+/// live numbers, so its looks are kept (build/m13-<theme>-monitor.png)
+/// but not compared.
+fn tools(image: &build::Image, bless: bool) -> Result<Vec<Check>> {
+    let names = [
+        "m13-graphite-tools",
+        "m13-paper-tools",
+        "m13-paper-monitor",
+        "m13-graphite-monitor",
+    ];
+    let shots: Vec<(std::path::PathBuf, String)> = names.iter().map(|n| dump(n)).collect();
+    // The kept scale (1.25 from boot 1) back to 1 first.
+    let mut steps: Vec<Step> = vec![(answered("vros display 0 scale 1.25"), {
+        let mut k = vec!["sleep:1500".into()];
+        k.extend(command("vros display 0 scale 1"));
+        k
+    })];
+    steps.push((answered("vros display 0 scale 1"), Vec::new()));
+    steps.push((settled("command open"), vec![super::qmp_keys(&["esc"], 40)]));
+    steps.push((settled("command closed"), open_command()));
+    let look = |i: usize, wait_ms: u32, then: Vec<String>| {
+        let mut k = vec![
+            format!("sleep:{wait_ms}"),
+            shots[i].1.clone(),
+            "sleep:300".into(),
+        ];
+        k.extend(then);
+        k
+    };
+    steps.extend(line_steps("vros run term", open_command()));
+    let mut s = line_steps("vros run settings", Vec::new());
+    s[3].1 = look(0, 2500, open_command());
+    steps.extend(s);
+    let mut s = line_steps("vros theme use paper", Vec::new());
+    s[3].1 = look(1, 2500, open_command());
+    steps.extend(s);
+    steps.extend(line_steps("vros task new", open_command()));
+    let mut s = line_steps("vros run monitor", Vec::new());
+    s[3].1 = look(2, 3000, open_command());
+    steps.extend(s);
+    let mut s = line_steps("vros theme use graphite", Vec::new());
+    s[3].1 = look(3, 2500, quit());
+    steps.extend(s);
+    let (session, all) = drive(image, steps)?;
+
+    // The live regions: the last settled line before the next command.
+    let regions_before = |command: &str| {
+        let at = session
+            .lines
+            .iter()
+            .position(|(_, l)| l.contains(&format!("shell: command: {command}")));
+        at.and_then(|at| {
+            session.lines[..at]
+                .iter()
+                .rev()
+                .find(|(_, l)| l.contains("shell: settled"))
+                .map(|(_, l)| live_regions(l))
+        })
+        .unwrap_or_default()
+    };
+    let mut checks = Vec::new();
+    for (i, after, theme) in [
+        (0, "vros theme use paper", "graphite"),
+        (1, "vros task new", "paper"),
+    ] {
+        let regions = regions_before(after);
+        let (ok, detail) = golden(names[i], &shots[i].0, &regions, bless)?;
+        checks.push(Check {
+            name: if theme == "graphite" {
+                "term and settings in graphite match their golden screen"
+            } else {
+                "term and settings in paper match their golden screen"
+            },
+            ok,
+            detail,
+        });
+    }
+    let mut kept = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        if let Some(rgb) = std::fs::read(&shots[i].0)
+            .ok()
+            .and_then(|b| Rgb::parse_ppm(&b).ok())
+        {
+            let _ = rgb.save_png(&root().join("build").join(format!("{name}.png")));
+            kept.push(format!("build/{name}.png"));
+        }
+    }
+    let took: Vec<String> = [
+        "term: theme paper",
+        "settings: theme paper",
+        "monitor: theme graphite",
+    ]
+    .iter()
+    .map(|w| {
+        lines(&session, w)
+            .first()
+            .map_or(format!("no \"{w}\""), |l| l.to_string())
+    })
+    .collect();
+    checks.push(Check {
+        name: "the tools take each theme (term, settings to paper; monitor back to graphite)",
+        ok: took.iter().all(|l| !l.starts_with("no ")),
+        detail: took.join(" | "),
+    });
+    checks.push(Check {
+        name: "boot 3 ends (QMP quit), every step reached, every look saved",
+        ok: session.failure.is_none() && all && kept.len() == names.len(),
+        detail: format!(
+            "{}; {}",
+            session
+                .failure
+                .clone()
+                .unwrap_or_else(|| format!("{:.1} s, all steps {all}", session.elapsed)),
+            kept.join(" ")
+        ),
+    });
+    let report = session_report(
+        &format!("VROS M13 tools in graphite and paper ({})", accel_label()),
+        &session,
+        &checks,
+    );
+    print_report("m13-tools-report.txt", &report, checks.iter().all(|c| c.ok));
+    Ok(checks)
 }
