@@ -1,0 +1,52 @@
+# Paper: the external test theme of M13 (light). Andre's palette, made with
+# Google Gemini 2026-12-09 (paper-palette.txt), in OKLCH; his paper
+# wallpaper. `cargo xtask test --m13` installs it from a USB stick with
+# graphite's icons (the package here carries none, to keep them in one
+# place). It is not part of the system: it shows that a theme from outside
+# can restyle every app.
+[meta]
+name        = "paper"
+version     = "0.1.0"
+schema      = 1
+inherits    = "base"
+appearance  = "light"
+
+[color.surface]
+sunken      = "oklch(0.859 0.012 80)"   # D5D0C8 paper-surface-3
+base        = "oklch(0.971 0.009 85)"   # F8F5EF paper-bg-0
+raised      = "oklch(0.930 0.012 80)"   # ECE7DF paper-surface-1
+overlay     = "oklch(0.893 0.015 81)"   # E1DBD1 paper-surface-2
+backdrop    = "oklch(0.219 0.005 68 / 0.35)"
+
+[color.text]
+primary     = "oklch(0.219 0.005 68)"   # 1C1A18 ink-primary
+secondary   = "oklch(0.396 0.010 74)"   # 4A4641 ink-secondary
+muted       = "oklch(0.565 0.012 77)"   # 7A756E ink-muted
+inverse     = "oklch(0.971 0.009 85)"
+
+[color.line]
+hairline    = "oklch(0.840 0.012 80)"
+strong      = "oklch(0.650 0.012 77)"
+
+[color.task]
+lightness   = 0.55
+chroma      = 0.11
+
+[color.state]
+ok          = "oklch(0.52 0.12 150)"
+warn        = "oklch(0.55 0.13 70)"
+error       = "oklch(0.52 0.17 28)"
+info        = "oklch(0.532 0.024 233)"  # 5F6F78 accent-muted
+
+[color.focus]
+selection   = "oklch(0.532 0.024 233 / 0.22)"
+
+[color.data]
+cpu         = "oklch(0.52 0.11 235)"
+memory      = "oklch(0.52 0.11 295)"
+disk        = "oklch(0.55 0.11 85)"
+network     = "oklch(0.52 0.11 175)"
+
+[wallpaper]
+file        = "wallpapers/paper.jpg"
+focus       = [0.5, 0.5]

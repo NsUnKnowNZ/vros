@@ -1,10 +1,12 @@
 //! `cargo xtask test --m13`: the theme scenario (docs/plans/M13.md step 3).
 //!
-//! A USB stick carries two theme packages the harness makes: `light`, a
-//! complete light theme with a wallpaper and a glyph, and `bad`, which
-//! breaks named rules (a glyph painted `#000000`, a glyph name not in the
-//! list, no `LICENSE`). Typed at the Command surface: `vros theme check`
-//! of both, `vros theme install` of `light`, `vros theme list`, `vros
+//! A USB stick carries three theme packages: `light`, a complete light
+//! theme with a wallpaper and a glyph the harness makes; `paper`, the
+//! external theme (`tools/m13/paper`: Andre's palette and wallpaper, with
+//! graphite's icons); and `bad`, which breaks named rules (a glyph painted
+//! `#000000`, a glyph name not in the list, no `LICENSE`). Typed at the
+//! Command surface: `vros theme check` of each, `vros theme install` of
+//! `light` and `paper`, `vros theme list`, `vros
 //! theme use light` with a terminal open (it must take the theme too).
 //! Settings (step 4): `:scale` in Command, Enter, the command edited to
 //! scale 1.25 and run; `vros settings`. A second boot on the same volume
@@ -111,7 +113,24 @@ fn stick_files() -> Result<Vec<(String, Vec<u8>)>> {
             "[wallpaper]\nfile        = \"wallpapers/light.png\"\nfocus       = [0.5, 0.4]\n",
             "",
         );
-    Ok(vec![
+    // Paper, the external theme (tools/m13/paper), with graphite's icons.
+    let mut paper = vros_theme::Package::read_dir(&root().join("tools").join("m13").join("paper"))
+        .map_err(|e| format!("tools/m13/paper: {e}"))?
+        .files;
+    let graphite =
+        vros_theme::Package::read_dir(&root().join("system").join("themes").join("graphite"))
+            .map_err(|e| format!("system/themes/graphite: {e}"))?;
+    paper.extend(
+        graphite
+            .files
+            .into_iter()
+            .filter(|(p, _)| p.starts_with("icons/") || p.starts_with("apps/")),
+    );
+    let mut out: Vec<(String, Vec<u8>)> = paper
+        .into_iter()
+        .map(|(p, d)| (format!("paper/{p}"), d))
+        .collect();
+    out.extend(vec![
         ("light/theme.toml".into(), LIGHT.as_bytes().to_vec()),
         (
             "light/LICENSE".into(),
@@ -125,7 +144,8 @@ fn stick_files() -> Result<Vec<(String, Vec<u8>)>> {
             GLYPH.replace("currentColor", "#000000").into_bytes(),
         ),
         ("bad/icons/rocket.svg".into(), GLYPH.as_bytes().to_vec()),
-    ])
+    ]);
+    Ok(out)
 }
 
 /// The host's verdict on a package from the stick's files.
@@ -226,10 +246,12 @@ fn drive(image: &build::Image, steps: Vec<Step>) -> Result<(Session, bool)> {
     Ok((session, at == n))
 }
 
-const LINES: [&str; 6] = [
+const LINES: [&str; 8] = [
     "vros theme check /media/stick/bad",
     "vros theme check /media/stick/light",
     "vros theme install /media/stick/light",
+    "vros theme check /media/stick/paper",
+    "vros theme install /media/stick/paper",
     "vros theme list",
     "vros run term",
     "vros theme use light",
@@ -245,12 +267,20 @@ pub fn run() -> Result<()> {
     let files = stick_files()?;
     // The fixtures are what they claim before any boot.
     let light = host_check(&files, "light");
+    let paper = host_check(&files, "paper");
     let bad = host_check(&files, "bad");
-    if !light.passes() || bad.passes() {
-        let list: Vec<String> = light.problems.iter().map(ToString::to_string).collect();
+    if !light.passes() || !paper.passes() || bad.passes() {
+        let list = |c: &vros_theme::Checked| {
+            c.problems
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
         return Err(format!(
-            "the test's themes are wrong: light: {}",
-            list.join("; ")
+            "the test's themes are wrong: light: {}; paper: {}",
+            list(&light),
+            list(&paper)
         ));
     }
     let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, d)| (p.as_str(), d.clone())).collect();
@@ -396,13 +426,24 @@ fn scenario(image: &build::Image, bad: &vros_theme::Checked) -> Result<bool> {
             && install.contains("installed light to /volume/themes/light"),
         detail: install,
     });
-    let list = answer(LINES[3]);
+    let paper_check = answer(LINES[3]);
+    let paper_install = answer(LINES[4]);
     checks.push(Check {
-        name: "vros theme list shows graphite (in use) and light (installed)",
-        ok: list.contains("* graphite (built in)") && list.contains("light (installed)"),
+        name: "the external theme paper (Andre's palette, wallpaper and icons) passes and installs",
+        ok: paper_check.contains("answered")
+            && paper_check.contains("passes")
+            && paper_install.contains("installed paper to /volume/themes/paper"),
+        detail: format!("{paper_check} | {paper_install}"),
+    });
+    let list = answer(LINES[5]);
+    checks.push(Check {
+        name: "vros theme list shows graphite (in use), light and paper (installed)",
+        ok: list.contains("* graphite (built in)")
+            && list.contains("light (installed)")
+            && list.contains("paper (installed)"),
         detail: list,
     });
-    let used = answer(LINES[5]);
+    let used = answer(LINES[7]);
     checks.push(Check {
         name: "vros theme use light redraws the shell",
         ok: used.contains("answered") && used.contains("theme light: redrawn"),
