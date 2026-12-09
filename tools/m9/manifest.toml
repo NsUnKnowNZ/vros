@@ -11,7 +11,7 @@ reason = "finds devices and starts their drivers"
 capabilities = ["pci-root", "boot-archive", "spawn", "accept"]
 restart = "always"
 memory_mib = 128
-processes = 8
+processes = 32
 
 [[service]]
 name = "net"

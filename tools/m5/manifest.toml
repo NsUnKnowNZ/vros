@@ -17,7 +17,7 @@ reason = "finds devices and starts their drivers"
 capabilities = ["pci-root", "boot-archive", "spawn", "accept", "sched-control"]
 restart = "always"
 memory_mib = 256
-processes = 8
+processes = 32
 
 [[service]]
 name = "m5check"

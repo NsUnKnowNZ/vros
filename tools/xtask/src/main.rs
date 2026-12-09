@@ -146,6 +146,7 @@ fn main() -> ExitCode {
             None => Err("usage: cargo xtask fsck <file>".into()),
         },
         Some("test") if flag("--std") => test::run_std(),
+        Some("test") if flag("--default") => test::run_default(),
         Some("test") if flag("--m3") => test::run_m3(),
         Some("test") if flag("--m4") => test::run_m4(),
         Some("test") if flag("--m5") => test::run_m5(flag("--bless")),

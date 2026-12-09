@@ -15,6 +15,7 @@
 //! 4. the framebuffer region showing the process table matches the golden image;
 //! 5. QEMU exits through `isa-debug-exit` with the success status.
 
+mod default;
 mod m10;
 mod m7;
 mod m8;
@@ -304,12 +305,17 @@ pub fn run(bless: bool) -> Result<()> {
     });
     let std = std_checks();
     footprint.write();
-    match (m1, suite, idle, std) {
-        (Ok(true), Ok(true), Ok(true), Ok(true)) => {
+    let default = default::run(4);
+    match (m1, suite, idle, std, default) {
+        (Ok(true), Ok(true), Ok(true), Ok(true), Ok(true)) => {
             println!("exit tests: PASSED (reports in build/)");
             Ok(())
         }
-        (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => Err(e),
+        (Err(e), _, _, _, _)
+        | (_, Err(e), _, _, _)
+        | (_, _, Err(e), _, _)
+        | (_, _, _, Err(e), _)
+        | (_, _, _, _, Err(e)) => Err(e),
         _ => Err("exit tests FAILED (reports in build/)".into()),
     }
 }
@@ -1704,6 +1710,16 @@ pub fn run_m8() -> Result<()> {
 /// `cargo xtask test --m9` (docs/plans/M9.md step 7).
 pub fn run_m9() -> Result<()> {
     m9::run()
+}
+
+/// `cargo xtask test --default`: only the default image's boot check.
+pub fn run_default() -> Result<()> {
+    if default::run(4)? {
+        println!("default image check: PASSED (reports in build/)");
+        Ok(())
+    } else {
+        Err("default image check FAILED (reports in build/)".into())
+    }
 }
 
 /// `cargo xtask test --m10` (docs/plans/M10.md step 6).
