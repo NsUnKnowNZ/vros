@@ -361,6 +361,7 @@ pub mod devproto;
 pub mod dispproto;
 pub mod fsproto;
 pub mod inputproto;
+pub mod superproto;
 #[cfg(test)]
 mod tests;
 

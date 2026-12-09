@@ -8,7 +8,8 @@
 //!   shows itself, as in the M5 images);
 //! - `spawn`: the account apps start in (one account per task below it);
 //! - `inspect`: passed on to apps that ask for it (`term`'s `ps`, `why`),
-//!   and read for `vros why`.
+//!   and read for `vros why`;
+//! - `supervisor`: services for `vros svc list|on|off|log`.
 //!
 //! An app gets its own display connection, a channel to the shell
 //! (`vros_abi::appproto`), the capabilities `etc/apps.toml` lists for it,
@@ -45,7 +46,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use platform_vros::{VrosPlatform, client_id};
 use vros_archive::{Archive, Node};
-use vros_command::Verb;
+use vros_command::{SvcVerb, Verb};
 use vros_rt::appproto;
 use vros_rt::inputproto::{PAGE_KEYBOARD, Record, flag};
 use vros_rt::process::{self, Spawn, Stdio};
@@ -53,7 +54,7 @@ use vros_rt::stdio::{self, Output};
 use vros_rt::sys::{self, Handle};
 use vros_rt::{
     AccountLimits, Error, MESSAGE_BYTES_MAX, class, clock_ns, controlproto, env, perm, println,
-    signal,
+    signal, superproto,
 };
 use vros_shell::model::{Model, WinId};
 use vros_shell::{Answer, App, Arrange, Command, Fail, Fonts, Host, Shell, Target};
@@ -163,6 +164,8 @@ struct Apps {
     archive: Archive<'static>,
     devmgr: Handle,
     inspect: Option<Handle>,
+    /// The channel to the supervisor (services).
+    supervisor: Option<Handle>,
     spawn: Option<Handle>,
     /// One account per task, made when the task starts its first app.
     accounts: Vec<Option<Handle>>,
@@ -567,6 +570,54 @@ impl Apps {
         Ok(String::new())
     }
 
+    /// Asks the supervisor `request` + `name`.
+    fn ask_supervisor(&self, request: &[u8], name: &str) -> Answer {
+        let ch = self.supervisor.ok_or((
+            Fail::Unsupported,
+            String::from("this shell has no supervisor capability"),
+        ))?;
+        let mut buf = alloc::vec![0u8; superproto::LOG_ANSWER + 1024];
+        let len = request.len() + name.len();
+        if len > 256 {
+            return Err((Fail::NotFound, String::from("no service by that name")));
+        }
+        buf[..request.len()].copy_from_slice(request);
+        buf[request.len()..len].copy_from_slice(name.as_bytes());
+        let got = sys::channel_call(ch, &mut buf, len, &mut [], 0, clock_ns() + 5_000_000_000)
+            .map_err(|e| {
+                (
+                    Fail::Failed,
+                    format!("the supervisor did not answer: {e:?}"),
+                )
+            })?;
+        let reply = &buf[..got.bytes];
+        let Some((status, text)) = reply.split_first_chunk::<4>() else {
+            return Err((Fail::Failed, String::from("malformed answer")));
+        };
+        let text = String::from_utf8_lossy(text).into_owned();
+        match Error::from_code(i32::from_le_bytes(*status)) {
+            None => Ok(text),
+            Some(Error::NotFound) => Err((Fail::NotFound, text)),
+            Some(Error::AccessDenied) => Err((Fail::Denied, text)),
+            Some(_) => Err((Fail::Failed, text)),
+        }
+    }
+
+    /// `vros svc list`: the supervisor's services as a table.
+    fn services(&self) -> Answer {
+        let list = self.ask_supervisor(superproto::SERVICES, "")?;
+        let mut out = String::from("SERVICE      STATE      PID  RESTARTS  DEPENDS");
+        for line in list.lines() {
+            let f: Vec<&str> = line.split(' ').collect();
+            if let [name, state, pid, restarts, depends] = f[..] {
+                out.push_str(&format!(
+                    "\n{name:<12} {state:<8} {pid:>5} {restarts:>9}  {depends}"
+                ));
+            }
+        }
+        Ok(out)
+    }
+
     /// `vros ps`: the apps the shell started, by task.
     fn ps(&mut self, model: &Model) -> Answer {
         let all = (1u64 << vros_rt::thread::cpus().min(64)).wrapping_sub(1);
@@ -752,10 +803,15 @@ impl Host for Apps {
                 })
             }
             Command::Ps => self.ps(model),
-            Command::SvcList | Command::Svc(..) => Err((
-                Fail::Unsupported,
-                String::from("services are not reachable from this shell yet"),
-            )),
+            Command::SvcList => self.services(),
+            Command::Svc(verb, name) => {
+                let request = match verb {
+                    SvcVerb::On => superproto::ON,
+                    SvcVerb::Off => superproto::OFF,
+                    SvcVerb::Log => superproto::LOG,
+                };
+                self.ask_supervisor(request, name)
+            }
             _ => Err((Fail::Unsupported, format!("{cmd}: not here"))),
         }
     }
@@ -870,6 +926,7 @@ fn run() -> Result<(), &'static str> {
         archive,
         devmgr,
         inspect: env::capability("inspect"),
+        supervisor: env::capability("supervisor"),
         spawn: process::spawn_account().ok(),
         accounts: Vec::new(),
         scale_milli: (p.output().scale * 1000.0 + 0.5) as u32,

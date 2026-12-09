@@ -12,6 +12,11 @@
 //!
 //! A service marked `shutdown_on_exit` ends the system when it ends (test
 //! images): the supervisor stops the others and exits with its code.
+//!
+//! A service given the `supervisor` capability (the shell) gets a channel
+//! to the supervisor itself (`vros_abi::superproto`): it can list the
+//! services, read their logs, and turn them off (stopped and not restarted
+//! until turned on again; this boot only) and on.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -26,7 +31,7 @@ use vros_archive::{Archive, Node};
 use vros_manifest::{Manifest, Restart, Service};
 use vros_rt::process::{self, Spawn, Stdio};
 use vros_rt::sys::{self, Handle};
-use vros_rt::{AccountLimits, Error, WaitResult, perm, println, signal};
+use vros_rt::{AccountLimits, Error, WaitResult, perm, println, signal, superproto};
 
 #[global_allocator]
 static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
@@ -58,6 +63,8 @@ struct Instance {
     log: Option<Handle>,
     /// Our end of its `accept` channel (client connections go in here).
     accept: Option<Handle>,
+    /// Our end of its `supervisor` channel (requests to us).
+    control: Option<Handle>,
     started_ns: u64,
 }
 
@@ -75,11 +82,18 @@ struct Svc {
     /// A `shutdown_on_exit` service that could not start and will not be
     /// retried: the system ends.
     start_failed: bool,
+    /// Turned off (`superproto::OFF`): stays stopped until turned on.
+    off: bool,
 }
 
-/// Waitset keys: service index * 2, + 1 for its log channel.
-fn key(i: usize, log: bool) -> u64 {
-    (i as u64) * 2 + u64::from(log)
+/// What a waitset key is about, after the service index.
+const K_PROCESS: u64 = 0;
+const K_LOG: u64 = 1;
+const K_CONTROL: u64 = 2;
+
+/// Waitset keys: service index * 3, + what.
+fn key(i: usize, what: u64) -> u64 {
+    (i as u64) * 3 + what
 }
 
 fn main() -> i32 {
@@ -121,6 +135,7 @@ fn main() -> i32 {
         svcs.push(Svc {
             shutdown_on_exit: s.shutdown_on_exit,
             start_failed: false,
+            off: false,
             ring: VecDeque::new(),
             spec: s,
             account,
@@ -193,14 +208,16 @@ fn start(given: &Given, svcs: &mut [Svc], i: usize, waitset: Handle) {
                     String::new()
                 }
             );
-            let _ = sys::waitset_add(waitset, inst.process, signal::TERMINATED, key(i, false));
-            if let Some(log) = inst.log {
-                let _ = sys::waitset_add(
-                    waitset,
-                    log,
-                    signal::READABLE | signal::PEER_CLOSED,
-                    key(i, true),
-                );
+            let _ = sys::waitset_add(waitset, inst.process, signal::TERMINATED, key(i, K_PROCESS));
+            for (h, what) in [(inst.log, K_LOG), (inst.control, K_CONTROL)] {
+                if let Some(h) = h {
+                    let _ = sys::waitset_add(
+                        waitset,
+                        h,
+                        signal::READABLE | signal::PEER_CLOSED,
+                        key(i, what),
+                    );
+                }
             }
             svcs[i].instance = Some(inst);
         }
@@ -253,6 +270,7 @@ fn spawn_with(
     to_close.push(log_theirs);
     let mut extra: Vec<(String, Handle)> = Vec::new();
     let mut accept = None;
+    let mut control = None;
     let mut spawn_account = None;
     for cap in &s.spec.capabilities {
         match cap.as_str() {
@@ -283,6 +301,12 @@ fn spawn_with(
                 let (ours, theirs) = sys::channel_create().map_err(|e| format!("{e:?}"))?;
                 to_close.push(theirs);
                 accept = Some(ours);
+                extra.push((cap.clone(), theirs));
+            }
+            "supervisor" => {
+                let (ours, theirs) = sys::channel_create().map_err(|e| format!("{e:?}"))?;
+                to_close.push(theirs);
+                control = Some(ours);
                 extra.push((cap.clone(), theirs));
             }
             other => {
@@ -346,9 +370,8 @@ fn spawn_with(
     sp.args = &arg_bytes;
     sp.env = &env_bytes;
     let process = process::spawn(&sp).map_err(|e| {
-        let _ = sys::handle_close(log_ours);
-        if let Some(a) = accept {
-            let _ = sys::handle_close(a);
+        for h in [Some(log_ours), accept, control].into_iter().flatten() {
+            let _ = sys::handle_close(h);
         }
         format!("process_spawn: {e:?}")
     })?;
@@ -357,6 +380,7 @@ fn spawn_with(
         pid: process::id(process).unwrap_or(0),
         log: Some(log_ours),
         accept,
+        control,
         started_ns: vros_rt::clock_ns(),
     })
 }
@@ -431,16 +455,20 @@ fn run(given: &Given, svcs: &mut [Svc], waitset: Handle) -> i32 {
             }
         };
         for r in &results[..n] {
-            let i = (r.key / 2) as usize;
+            let i = (r.key / 3) as usize;
             if i >= svcs.len() {
                 continue;
             }
-            if r.key % 2 == 1 {
+            if r.key % 3 == K_CONTROL {
+                serve(given, svcs, i, waitset);
+                continue;
+            }
+            if r.key % 3 == K_LOG {
                 if !drain_log(&mut svcs[i])
                     && let Some(inst) = svcs[i].instance.as_mut()
                     && let Some(ch) = inst.log.take()
                 {
-                    let _ = sys::waitset_remove(waitset, key(i, true));
+                    let _ = sys::waitset_remove(waitset, key(i, K_LOG));
                     let _ = sys::handle_close(ch);
                 }
                 continue;
@@ -451,15 +479,23 @@ fn run(given: &Given, svcs: &mut [Svc], waitset: Handle) -> i32 {
                 continue;
             };
             let code = process::try_wait(inst.process).ok().flatten().unwrap_or(-1);
-            let _ = sys::waitset_remove(waitset, key(i, false));
-            let _ = sys::waitset_remove(waitset, key(i, true));
-            for h in [Some(inst.process), inst.log, inst.accept]
+            for what in [K_PROCESS, K_LOG, K_CONTROL] {
+                let _ = sys::waitset_remove(waitset, key(i, what));
+            }
+            for h in [Some(inst.process), inst.log, inst.accept, inst.control]
                 .into_iter()
                 .flatten()
             {
                 let _ = sys::handle_close(h);
             }
             let s = &mut svcs[i];
+            if s.off {
+                println!(
+                    "supervisor: {} (pid {}) stopped: turned off",
+                    s.spec.name, inst.pid
+                );
+                continue;
+            }
             if s.shutdown_on_exit {
                 println!(
                     "supervisor: {} (pid {}) exited with {code}; shutting down",
@@ -494,6 +530,144 @@ fn run(given: &Given, svcs: &mut [Svc], waitset: Handle) -> i32 {
             }
         }
     }
+}
+
+/// Answers what service `from` asked on its `supervisor` channel.
+fn serve(given: &Given, svcs: &mut [Svc], from: usize, waitset: Handle) {
+    let Some(ch) = svcs[from].instance.as_ref().and_then(|i| i.control) else {
+        return;
+    };
+    let mut buf = alloc::vec![0u8; 256];
+    loop {
+        match sys::channel_recv(ch, &mut buf, &mut [], 1) {
+            Ok(r) => {
+                let request = buf[..r.bytes].to_vec();
+                let (code, text) = match answer(given, svcs, from, &request, waitset) {
+                    Ok(text) => (0, text),
+                    Err((e, text)) => (e as i32, text),
+                };
+                let mut m = Vec::from(code.to_le_bytes());
+                m.extend_from_slice(text.as_bytes());
+                let _ = if r.call_id != 0 {
+                    sys::channel_reply(ch, r.call_id, &m, &[])
+                } else {
+                    sys::channel_send(ch, &m, &[])
+                };
+            }
+            Err(Error::ShouldWait | Error::TimedOut) => return,
+            Err(_) => {
+                let _ = sys::waitset_remove(waitset, key(from, K_CONTROL));
+                if let Some(inst) = svcs[from].instance.as_mut()
+                    && let Some(h) = inst.control.take()
+                {
+                    let _ = sys::handle_close(h);
+                }
+                return;
+            }
+        }
+    }
+}
+
+fn answer(
+    given: &Given,
+    svcs: &mut [Svc],
+    from: usize,
+    request: &[u8],
+    waitset: Handle,
+) -> Result<String, (Error, String)> {
+    let request = core::str::from_utf8(request)
+        .map_err(|_| (Error::NotUtf8, String::from("requests are UTF-8")))?;
+    let find = |svcs: &[Svc], name: &str| {
+        svcs.iter()
+            .position(|s| s.spec.name == name)
+            .ok_or((Error::NotFound, format!("no service {name}")))
+    };
+    let arg = |prefix: &[u8]| {
+        request
+            .as_bytes()
+            .starts_with(prefix)
+            .then(|| request[prefix.len()..].trim())
+    };
+    if request == core::str::from_utf8(superproto::SERVICES).unwrap_or("") {
+        let mut out = String::new();
+        for s in svcs.iter() {
+            let state = if s.off {
+                "off"
+            } else if s.instance.is_some() {
+                "running"
+            } else if s.restart_at.is_some() {
+                "waiting"
+            } else {
+                "stopped"
+            };
+            let depends = if s.spec.depends.is_empty() {
+                String::from("-")
+            } else {
+                s.spec.depends.join(",")
+            };
+            let pid = s.instance.as_ref().map_or(0, |i| i.pid);
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&format!(
+                "{} {state} {pid} {} {depends}",
+                s.spec.name, s.restarts
+            ));
+        }
+        return Ok(out);
+    }
+    if let Some(name) = arg(superproto::LOG) {
+        let i = find(svcs, name)?;
+        drain_log(&mut svcs[i]);
+        let (a, b) = svcs[i].ring.as_slices();
+        let mut all = Vec::from(a);
+        all.extend_from_slice(b);
+        let mut at = all.len().saturating_sub(superproto::LOG_ANSWER);
+        if at > 0
+            && let Some(nl) = all[at..].iter().position(|&c| c == b'\n')
+        {
+            at += nl + 1;
+        }
+        return Ok(String::from(String::from_utf8_lossy(&all[at..]).trim_end()));
+    }
+    if let Some(name) = arg(superproto::OFF) {
+        let i = find(svcs, name)?;
+        if i == from {
+            return Err((
+                Error::AccessDenied,
+                String::from("a service cannot turn itself off"),
+            ));
+        }
+        let s = &mut svcs[i];
+        s.off = true;
+        s.restart_at = None;
+        if let Some(inst) = s.instance.as_ref() {
+            let _ = process::kill(inst.process);
+        }
+        println!("supervisor: {name} turned off");
+        return Ok(format!("{name}: off"));
+    }
+    if let Some(name) = arg(superproto::ON) {
+        let i = find(svcs, name)?;
+        let s = &mut svcs[i];
+        let was_off = core::mem::replace(&mut s.off, false);
+        s.backoff_ms = 0;
+        if s.instance.is_none() {
+            s.restart_at = None;
+            println!("supervisor: {name} turned on");
+            start(given, svcs, i, waitset);
+        }
+        let s = &svcs[i];
+        return match s.instance.as_ref() {
+            Some(inst) if was_off => Ok(format!("{name}: on (pid {})", inst.pid)),
+            Some(inst) => Ok(format!("{name}: already on (pid {})", inst.pid)),
+            None => Err((Error::InvalidArgument, format!("{name} did not start"))),
+        };
+    }
+    Err((
+        Error::InvalidArgument,
+        format!("unknown request {request:?}"),
+    ))
 }
 
 /// Stops every service, then reports how much of each log is kept.

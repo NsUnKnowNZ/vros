@@ -112,6 +112,8 @@ pub struct Service {
     /// processes and statistics of everything the supervisor started),
     /// `sched-control` (the right to grant CPU reservations),
     /// `intent-mint` (the right to mint intents: the input service),
+    /// `supervisor` (a channel to the supervisor: list services, read
+    /// their logs, turn them on and off; `vros_abi::superproto`),
     /// `connect:<service>` (a client connection).
     #[serde(default)]
     pub capabilities: Vec<String>,
@@ -206,7 +208,7 @@ pub enum ManifestError {
 }
 
 /// Capabilities a service may ask for (besides `connect:<service>`).
-pub const CAPABILITIES: [&str; 7] = [
+pub const CAPABILITIES: [&str; 8] = [
     "pci-root",
     "boot-archive",
     "spawn",
@@ -214,6 +216,7 @@ pub const CAPABILITIES: [&str; 7] = [
     "inspect",
     "sched-control",
     "intent-mint",
+    "supervisor",
 ];
 
 impl Manifest {
