@@ -58,27 +58,28 @@ fn shell_host() -> Result<()> {
     }
 }
 
-/// `cargo xtask theme-check [DIR]`: resolves `DIR/theme.toml` and applies
-/// the validation rules of DESIGN.md §9.4.
+/// `cargo xtask theme-check [DIR]`: applies the rules of DESIGN.md §9.4
+/// and §10 to the theme package in `DIR` (the same check as `vros theme
+/// check`).
 fn theme_check(dir: Option<String>) -> Result<()> {
     let dir = dir.map_or_else(|| root().join("system/themes/graphite"), PathBuf::from);
-    let path = dir.join("theme.toml");
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let tokens =
-        vros_tokens::Tokens::from_toml(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    let problems = vros_tokens::check(&tokens);
-    for p in &problems {
+    let package = vros_theme::Package::read_dir(&dir)
+        .map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
+    let checked = vros_theme::check(&package);
+    for f in &checked.found {
+        println!("theme-check: {f}");
+    }
+    for p in &checked.problems {
         println!("theme-check: {p}");
     }
-    if problems.is_empty() {
-        println!("theme-check: {} {} passes", tokens.name, tokens.version);
+    if checked.passes() {
+        println!("theme-check: {} passes", dir.display());
         Ok(())
     } else {
         Err(format!(
             "{} problem(s) in {}",
-            problems.len(),
-            path.display()
+            checked.problems.len(),
+            dir.display()
         ))
     }
 }

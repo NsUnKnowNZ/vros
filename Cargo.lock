@@ -2083,6 +2083,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
@@ -2094,6 +2095,12 @@ checksum = "0bb28d6e049a9766c3bd91a8326e6179f5b132dec87906bb97018ef7a2f3431a"
 dependencies = [
  "winnow",
 ]
+
+[[package]]
+name = "toml_writer"
+version = "1.2.0+spec-1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tracing"
@@ -2421,6 +2428,18 @@ dependencies = [
  "libm",
  "rustybuzz",
  "swash",
+]
+
+[[package]]
+name = "vros-theme"
+version = "0.1.0"
+dependencies = [
+ "png",
+ "toml_edit",
+ "vros-qoi",
+ "vros-svg",
+ "vros-tokens",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2904,6 +2923,8 @@ dependencies = [
  "vros-archive",
  "vros-blake3",
  "vros-manifest",
+ "vros-qoi",
+ "vros-theme",
  "vros-tokens",
  "vros-ui",
  "vros-vrfs",
@@ -2949,3 +2970,18 @@ name = "zlib-rs"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+
+[[package]]
+name = "zune-core"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1a65ee146f41cb456b005bc898af3ab1495ded4ee61ac3637103f40ccacac18"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
+dependencies = [
+ "zune-core",
+]

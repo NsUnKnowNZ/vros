@@ -45,6 +45,9 @@ pub struct Shape {
     pub join: Join,
     /// `fill-rule="evenodd"`.
     pub even_odd: bool,
+    /// `paint-order="stroke"`: the stroke under the fill (cursor
+    /// outlines).
+    pub stroke_first: bool,
 }
 
 /// A parsed file.
@@ -81,7 +84,7 @@ const SHAPES: [&str; 7] = [
 ];
 
 /// Attributes allowed (presentation attributes and geometry).
-const ATTRIBUTES: [&str; 33] = [
+const ATTRIBUTES: [&str; 34] = [
     "xmlns",
     "xmlns:xlink",
     "version",
@@ -115,6 +118,7 @@ const ATTRIBUTES: [&str; 33] = [
     "fill-opacity",
     "stroke-opacity",
     "aria-hidden",
+    "paint-order",
 ];
 
 /// Paint and stroke inherited from enclosing elements.
@@ -127,6 +131,7 @@ struct Inherited {
     cap: Cap,
     join: Join,
     even_odd: bool,
+    stroke_first: bool,
 }
 
 /// One XML start tag (or empty-element tag) with its attributes.
@@ -316,9 +321,7 @@ fn shape_path(tag: &Tag<'_>) -> Result<String, Error> {
         }
     };
     Ok(match tag.name {
-        "path" => get("d")
-            .ok_or_else(|| error("path", "no d"))?
-            .to_string(),
+        "path" => get("d").ok_or_else(|| error("path", "no d"))?.to_string(),
         "rect" => {
             let (x, y, w, h) = (num("x")?, num("y")?, num("width")?, num("height")?);
             let (mut rx, mut ry) = (num("rx")?, num("ry")?);
@@ -413,6 +416,11 @@ fn apply(tag: &Tag<'_>, up: &Inherited) -> Result<Inherited, Error> {
     let mut s = up.clone();
     for (key, value) in &tag.attributes {
         let key = *key;
+        // Namespace declarations (editors and provenance tools add them)
+        // change nothing drawn.
+        if key.starts_with("xmlns:") {
+            continue;
+        }
         if !ATTRIBUTES.contains(&key) {
             return Err(error(
                 tag.name,
@@ -433,6 +441,15 @@ fn apply(tag: &Tag<'_>, up: &Inherited) -> Result<Inherited, Error> {
                     "square" => Cap::Square,
                     v => return Err(error(tag.name, format!("stroke-linecap={v:?}"))),
                 }
+            }
+            "paint-order" => {
+                s.stroke_first = match value.split_whitespace().next() {
+                    Some("normal" | "fill") | None => false,
+                    Some("stroke") => true,
+                    Some(_) => {
+                        return Err(error(tag.name, format!("paint-order={value:?}")));
+                    }
+                };
             }
             "stroke-linejoin" => {
                 s.join = match value.as_str() {
@@ -474,6 +491,7 @@ pub fn parse(text: &str) -> Result<Svg, Error> {
         cap: Cap::Butt,
         join: Join::Miter,
         even_odd: false,
+        stroke_first: false,
     };
     while let Some(token) = lexer.next()? {
         if let Some((name, depth)) = &mut skipping {
@@ -547,6 +565,7 @@ pub fn parse(text: &str) -> Result<Svg, Error> {
                         cap: style.cap,
                         join: style.join,
                         even_odd: style.even_odd,
+                        stroke_first: style.stroke_first,
                     });
                 }
                 if !tag.empty {
@@ -607,8 +626,8 @@ impl Svg {
         for s in &self.shapes {
             let [xx, xy, yx, yy, x, y] = s.transform;
             let t = Transform::new(xx, xy, yx, yy, x, y).then(&base);
-            let mut buf = vec![0u8; (size * size) as usize];
-            if let Some(c) = s.fill {
+            let fill = s.fill.map(|c| {
+                let mut buf = vec![0u8; (size * size) as usize];
                 let mut m = Mask::new(s.path.as_str());
                 m.style(if s.even_odd {
                     Fill::EvenOdd
@@ -618,16 +637,24 @@ impl Svg {
                 .transform(Some(t))
                 .size(size, size);
                 m.render_into(&mut buf, None);
-                out.push((c, core::mem::replace(&mut buf, vec![0u8; (size * size) as usize])));
-            }
-            if let Some(c) = s.stroke {
+                (c, buf)
+            });
+            let stroke = s.stroke.map(|c| {
+                let mut buf = vec![0u8; (size * size) as usize];
                 let mut stroke = Stroke::new(s.stroke_width);
                 stroke.cap(s.cap).join(s.join);
                 let mut m = Mask::new(s.path.as_str());
                 m.style(stroke).transform(Some(t)).size(size, size);
                 m.render_into(&mut buf, None);
-                out.push((c, buf));
-            }
+                (c, buf)
+            });
+            let (first, second) = if s.stroke_first {
+                (stroke, fill)
+            } else {
+                (fill, stroke)
+            };
+            out.extend(first);
+            out.extend(second);
         }
         out
     }

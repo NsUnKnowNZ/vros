@@ -51,6 +51,7 @@ members = [
     "ui/tokens",
     "ui/text",
     "ui/svg",
+    "ui/theme",
     "ui/ui",
     "ui/shell",
     "ui/term",

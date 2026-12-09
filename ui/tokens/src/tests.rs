@@ -130,3 +130,31 @@ fn reduced_motion_zeroes_durations() {
     t.motion.reduce = true;
     assert_eq!(t.motion.duration(t.motion.standard), 0.0);
 }
+
+#[test]
+fn wallpaper_and_cursor_are_optional() {
+    let t = Tokens::base();
+    assert_eq!(t.wallpaper, None);
+    assert_eq!(t.cursor, None);
+    let theme = "[meta]\nname = \"w\"\nversion = \"1\"\nschema = 1\ninherits = \"base\"\nappearance = \"dark\"\n";
+    let t = Tokens::from_toml(&format!(
+        "{theme}[wallpaper]\nfile = \"wallpapers/w.qoi\"\nfocus = [0.5, 0.4]\n[cursor]\ntheme = \"cursors\"\nsize = 24\n"
+    ))
+    .unwrap();
+    let w = t.wallpaper.unwrap();
+    assert_eq!(
+        (w.file.as_str(), w.focus, w.dim),
+        ("wallpapers/w.qoi", [0.5, 0.4], 0.0)
+    );
+    assert_eq!(t.cursor.unwrap().size, 24.0);
+    for bad in [
+        "[wallpaper]\nfile = \"../etc/x\"\n",
+        "[wallpaper]\nfile = \"/x.qoi\"\n",
+        "[wallpaper]\nfile = \"x.qoi\"\nfocus = [2, 0]\n",
+        "[wallpaper]\nfile = \"x.qoi\"\ndim = 1.5\n",
+        "[wallpaper]\nfocus = [0.5, 0.5]\n",
+    ] {
+        let e = Tokens::from_toml(&format!("{theme}{bad}")).unwrap_err();
+        assert!(e.key.starts_with("wallpaper"), "{bad}: {e}");
+    }
+}

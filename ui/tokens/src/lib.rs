@@ -369,6 +369,26 @@ pub struct Icon {
     pub app_glyph: f32,
 }
 
+/// The wallpaper (DESIGN.md §9.3, §10.1), a file in the theme package.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wallpaper {
+    /// Path inside the theme package.
+    pub file: String,
+    /// The point kept visible when cropping, as fractions of the image.
+    pub focus: [f32; 2],
+    /// Extra darkening, 0-1.
+    pub dim: f32,
+}
+
+/// The pointer's look (DESIGN.md §10.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cursor {
+    /// Folder in the theme package.
+    pub theme: String,
+    /// Logical px.
+    pub size: f32,
+}
+
 /// The resolved token set.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tokens {
@@ -396,6 +416,10 @@ pub struct Tokens {
     pub layout: Layout,
     pub motion: Motion,
     pub icon: Icon,
+    /// None: the plain `surface.sunken` colour.
+    pub wallpaper: Option<Wallpaper>,
+    /// None: the system's drawn pointer.
+    pub cursor: Option<Cursor>,
 }
 
 /// Merges `over` into `under`: tables key by key, anything else replaced.
@@ -495,6 +519,18 @@ impl<'a> Reader<'a> {
             )),
         }
     }
+}
+
+/// A relative path inside the theme package: no `..`, no leading `/`.
+fn package_path(r: &Reader<'_>, name: &str) -> Result<String, Error> {
+    let p = r.string(name)?;
+    if p.is_empty() || p.starts_with('/') || p.split('/').any(|c| c.is_empty() || c == "..") {
+        return Err(error(
+            &r.key(name),
+            "expected a relative path inside the theme",
+        ));
+    }
+    Ok(p.to_string())
 }
 
 fn number(v: &Value) -> Option<f32> {
@@ -701,6 +737,43 @@ impl Tokens {
                 corner: icon.number("corner")?,
                 app_tile: icon.number("app_tile")?,
                 app_glyph: icon.number("app_glyph")?,
+            },
+            wallpaper: match root.get("wallpaper") {
+                Err(_) => None,
+                Ok(_) => {
+                    let w = root.table("wallpaper")?;
+                    let focus = match w.get("focus") {
+                        Err(_) => [0.5, 0.5],
+                        Ok(_) => match w.numbers("focus")?.as_slice() {
+                            &[x, y] if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) => {
+                                [x, y]
+                            }
+                            _ => return Err(error("wallpaper.focus", "expected [x, y] in 0-1")),
+                        },
+                    };
+                    let dim = match w.get("dim") {
+                        Err(_) => 0.0,
+                        Ok(_) => w.number("dim")?,
+                    };
+                    if !(0.0..=1.0).contains(&dim) {
+                        return Err(error("wallpaper.dim", "expected 0-1"));
+                    }
+                    Some(Wallpaper {
+                        file: package_path(&w, "file")?,
+                        focus,
+                        dim,
+                    })
+                }
+            },
+            cursor: match root.get("cursor") {
+                Err(_) => None,
+                Ok(_) => {
+                    let c = root.table("cursor")?;
+                    Some(Cursor {
+                        theme: package_path(&c, "theme")?,
+                        size: c.number("size")?,
+                    })
+                }
             },
         })
     }

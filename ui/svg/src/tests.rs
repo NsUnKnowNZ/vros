@@ -10,7 +10,11 @@ fn parses_a_glyph() {
     assert_eq!(svg.shapes.len(), 2);
     assert!(svg.colors().is_empty());
     assert_eq!(svg.stroke_widths(), vec![1.5]);
-    assert!(svg.shapes.iter().all(|s| s.fill.is_none() && s.stroke == Some(Color::Current)));
+    assert!(
+        svg.shapes
+            .iter()
+            .all(|s| s.fill.is_none() && s.stroke == Some(Color::Current))
+    );
 }
 
 #[test]
@@ -31,12 +35,27 @@ fn renders_strokes_not_fills() {
 fn refuses_what_is_not_in_the_subset() {
     for (text, element) in [
         (r#"<svg viewBox="0 0 20 20"><text>hi</text></svg>"#, "text"),
-        (r#"<svg viewBox="0 0 20 20"><image href="a.png"/></svg>"#, "image"),
-        (r#"<svg viewBox="0 0 20 20"><path d="M0 0" style="fill:red"/></svg>"#, "path"),
-        (r#"<svg viewBox="0 0 20 20"><path d="M0 0" filter="url(#f)"/></svg>"#, "path"),
-        (r#"<svg viewBox="0 0 20 20"><path d="M0 0" stroke="red"/></svg>"#, "path"),
+        (
+            r#"<svg viewBox="0 0 20 20"><image href="a.png"/></svg>"#,
+            "image",
+        ),
+        (
+            r#"<svg viewBox="0 0 20 20"><path d="M0 0" style="fill:red"/></svg>"#,
+            "path",
+        ),
+        (
+            r#"<svg viewBox="0 0 20 20"><path d="M0 0" filter="url(#f)"/></svg>"#,
+            "path",
+        ),
+        (
+            r#"<svg viewBox="0 0 20 20"><path d="M0 0" stroke="red"/></svg>"#,
+            "path",
+        ),
         (r#"<svg width="20"><path d="M0 0"/></svg>"#, "svg"),
-        (r#"<svg viewBox="0 0 20 20"><g><path d="M0 0"/></svg>"#, "svg"),
+        (
+            r#"<svg viewBox="0 0 20 20"><g><path d="M0 0"/></svg>"#,
+            "svg",
+        ),
     ] {
         let e = parse(text).unwrap_err();
         assert_eq!(e.element, element, "{text}: {e}");
@@ -61,3 +80,22 @@ fn transforms_and_groups_apply() {
     assert_eq!(m[5 * 20 + 5], 0, "not left");
 }
 
+#[test]
+fn paint_order_puts_the_stroke_under_the_fill() {
+    // A white square with a black 4-unit outline: with the stroke first,
+    // the fill covers its inner half, so the edge inside is white.
+    let text = |order: &str| {
+        alloc::format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:c2pa="x" viewBox="0 0 20 20"><rect x="4" y="4" width="12" height="12" fill="#FFFFFF" stroke="#000000" stroke-width="4" {order}/></svg>"##
+        )
+    };
+    let over = parse(&text("")).unwrap().pixels(20, 0);
+    let under = parse(&text(r#"paint-order="stroke fill""#))
+        .unwrap()
+        .pixels(20, 0);
+    // Pixel (5, 10): inside the square, within the outline's inner half.
+    assert_eq!(over[10 * 20 + 5] & 0xFF_FFFF, 0x000000);
+    assert_eq!(under[10 * 20 + 5] & 0xFF_FFFF, 0xFFFFFF);
+    // Outside the square only the outline paints.
+    assert_eq!(under[10 * 20 + 3], 0xFF00_0000);
+}
