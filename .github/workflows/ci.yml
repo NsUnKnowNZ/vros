@@ -136,6 +136,7 @@ jobs:
           - { name: "M8 M13", tests: "m8 m13" }
           - { name: "M9 M11 M12", tests: "m9 m11 m12" }
           - { name: "M10", tests: "m10" }
+          - { name: "M14", tests: "m14" }
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -177,6 +178,7 @@ jobs:
           - { name: "M8 M13", tests: "m8 m13" }
           - { name: "M9 M11 M12", tests: "m9 m11 m12" }
           - { name: "M10", tests: "m10" }
+          - { name: "M14", tests: "m14" }
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
@@ -201,6 +203,9 @@ jobs:
           VROS_QEMU: ${{ steps.msys2.outputs.msys2-location }}\ucrt64\bin\qemu-system-x86_64.exe
           VROS_ACCEL: tcg
           VROS_TEST_TIMEOUT: "90"
+          # TCG boots take ~4x longer: 10 of the 30 M14 kills fit the job
+          # (Linux KVM runs all 30).
+          VROS_M14_KILLS: "10"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

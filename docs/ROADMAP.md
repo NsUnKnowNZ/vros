@@ -229,6 +229,23 @@ all bundled tools polished to the DESIGN.md spec, footprint work.
 - an 8-hour scripted soak run: no process crashes, RAM growth < 1% after the
   first hour.
 
+### M14: Installing software (L)
+**Scope:** packages and the `store` service on the NixOS model
+(docs/plans/M14.md): content-addressed store, `system.toml` and
+`system.lock`, generations switched in one commit, signed repositories
+(folder, USB, plain HTTP), permissions approved with a key press, the
+`exec_grant` capability so installed programs can run.
+**Exit criterion** (`cargo xtask test --m14`): install two packages from a
+USB repository and run both from the store (`why` names package, version,
+generation); upgrade one and roll back, surviving reboots; 30 kills at
+random points during `vros apply`-type changes each leave the old or the new
+generation, complete; a package with one changed byte and an index with a
+bad signature are refused; an app using a permission it was not given gets a
+recorded denial; an upgrade asking for a new permission waits for a key
+press, and a program's line cannot approve it; a generation that never
+starts well falls back on the next boot; packages from Windows and Linux CI
+are byte-identical.
+
 ---
 
 ## Phase 2: Real hardware

@@ -20,6 +20,7 @@ mod m10;
 mod m11;
 mod m12;
 mod m13;
+mod m14;
 mod m7;
 mod m8;
 mod m9;
@@ -31,7 +32,7 @@ mod soak;
 /// (`build/acceptance.txt`; each part keeps its own report too).
 pub fn run_all() -> Result<()> {
     type Part = (&'static str, fn() -> Result<()>);
-    let parts: [Part; 13] = [
+    let parts: [Part; 14] = [
         ("M1, M2 (suite, idle), std, default", || run(false)),
         ("M3", run_m3),
         ("M4", run_m4),
@@ -44,6 +45,7 @@ pub fn run_all() -> Result<()> {
         ("M11", || run_m11(false)),
         ("M12", || run_m12(false)),
         ("M13", || run_m13(false)),
+        ("M14", run_m14),
         ("metrics", run_metrics),
     ];
     let started = std::time::Instant::now();
@@ -1836,6 +1838,11 @@ pub fn run_m12(bless: bool) -> Result<()> {
 /// step 3).
 pub fn run_m13(bless: bool) -> Result<()> {
     m13::run(bless)
+}
+
+/// `cargo xtask test --m14` (docs/plans/M14.md step 7).
+pub fn run_m14() -> Result<()> {
+    m14::run()
 }
 
 /// `cargo xtask test --m11` (docs/plans/M11.md step 7). `bless`

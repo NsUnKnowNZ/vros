@@ -69,6 +69,12 @@ pub struct Built {
 /// as the directory, with a `package.toml` template). Every app's image
 /// must be `bin/<crate>`.
 pub fn build(dir: &Path) -> Result<Built> {
+    build_in(dir, &out_dir(), &|t| t.to_string())
+}
+
+/// [`build`] into `out`, with `edit` applied to the template first (the
+/// M14 test makes a later version that asks for more this way).
+pub fn build_in(dir: &Path, out: &Path, edit: &dyn Fn(&str) -> String) -> Result<Built> {
     let dir = if dir.is_absolute() {
         dir.to_path_buf()
     } else {
@@ -79,7 +85,9 @@ pub fn build(dir: &Path) -> Result<Built> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| format!("{}: not a package directory", dir.display()))?
         .to_string();
-    let template = String::from_utf8_lossy(&read(&dir.join(vros_pkg::PACKAGE_TOML))?).into_owned();
+    let template = edit(&String::from_utf8_lossy(&read(
+        &dir.join(vros_pkg::PACKAGE_TOML),
+    )?));
     let meta = vros_pkg::Meta::from_template(&template, &commit()?, &toolchain()?)
         .map_err(|p| problems(&dir, &p))?;
     let image = format!("bin/{krate}");
@@ -97,8 +105,7 @@ pub fn build(dir: &Path) -> Result<Built> {
         (&image, vros_archive::EXECUTABLE, &program),
     ])?;
     let package = vros_pkg::Package::parse(&file).map_err(|p| problems(&dir, &p))?;
-    let out = out_dir();
-    std::fs::create_dir_all(&out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
     let version = meta.package.version.clone();
     let path = out.join(format!("{}-{version}.vpkg", meta.package.name));
     write(&path, &file)?;
