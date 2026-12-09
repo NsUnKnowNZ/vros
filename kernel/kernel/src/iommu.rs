@@ -97,10 +97,14 @@ static READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::n
 /// driver needs it; the system calls that do wait for it
 /// ([`wait_ready`]). Runs it here if no thread can be made.
 pub fn start(info: &'static BootInfo) {
-    let spawned = crate::sched::spawn_kernel("iommu", move || {
-        init(info);
-        READY.store(true, core::sync::atomic::Ordering::Release);
-    });
+    // Off the boot CPU when there is another (kernel threads are not
+    // preempted, so sharing it would hold the boot up all the same).
+    let others = crate::sched::online_mask() & !(1 << vros_keel::cpu::index());
+    let spawned =
+        crate::sched::spawn_kernel_on("iommu", (others != 0).then_some(others), move || {
+            init(info);
+            READY.store(true, core::sync::atomic::Ordering::Release);
+        });
     if spawned.is_err() {
         init(info);
         READY.store(true, core::sync::atomic::Ordering::Release);

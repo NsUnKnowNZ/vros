@@ -276,8 +276,20 @@ pub fn spawn_kernel(
     name: &str,
     f: impl FnOnce() + Send + 'static,
 ) -> Result<Arc<Thread>, task::OutOfMemory> {
+    spawn_kernel_on(name, None, f)
+}
+
+/// [`spawn_kernel`], on the CPUs in `mask` (bit `i` = CPU `i`) if given.
+pub fn spawn_kernel_on(
+    name: &str,
+    mask: Option<u64>,
+    f: impl FnOnce() + Send + 'static,
+) -> Result<Arc<Thread>, task::OutOfMemory> {
     let account = current().account();
     let t = create(name, Start::Kernel(Box::new(f)), None, account.clone())?;
+    if let Some(mask) = mask {
+        t.set_affinity(mask);
+    }
     account.add(Count::Threads, 1);
     start(&t);
     Ok(t)
@@ -670,9 +682,30 @@ fn program_timer(c: &mut Cpu, now: u64) {
 /// Switches to the best runnable thread on this CPU (possibly the current
 /// one). The current thread must already be marked if it is blocking or
 /// exiting. Returns when this thread runs again.
+/// Where a switch's time goes, for the kernel's measurements (one CPU):
+/// TSC ticks summed over switches while [`profile`] is on: choosing the
+/// next thread, the context switch itself, after it, and waking threads.
+static PROFILING: AtomicBool = AtomicBool::new(false);
+static PROFILE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static SWITCH_AT: AtomicU64 = AtomicU64::new(0);
+
+/// Turns the switch profile on (zeroed) or off; off returns the sums in
+/// nanoseconds: `[choose, switch, after, wake, switches]`.
+pub fn profile(on: bool) -> [u64; 5] {
+    PROFILING.store(on, Ordering::Release);
+    let mut out = [0; 5];
+    for (i, p) in PROFILE.iter().enumerate() {
+        let v = p.swap(0, Ordering::AcqRel);
+        out[i] = if i == 4 { v } else { tsc_to_ns(v) };
+    }
+    out
+}
+
 pub fn schedule() {
     let irq = cpu::interrupts_enabled();
     cpu::disable_interrupts();
+    let profiling = PROFILING.load(Ordering::Relaxed);
+    let entered = if profiling { clock::raw_tsc() } else { 0 };
     let next_ctx = {
         let now = clock::raw_tsc();
         let mut c = this_cpu().lock();
@@ -758,9 +791,25 @@ pub fn schedule() {
         switch
     };
     if let Some(ctx) = next_ctx {
+        if profiling {
+            let t = clock::raw_tsc();
+            PROFILE[0].fetch_add(t - entered, Ordering::Relaxed);
+            PROFILE[4].fetch_add(1, Ordering::Relaxed);
+            SWITCH_AT.store(t, Ordering::Relaxed);
+        }
         // No `Arc<Thread>` is held here: an exiting thread never comes back.
         task::switch_to(ctx).expect("CPU has no current context");
+        let resumed = PROFILING.load(Ordering::Relaxed).then(clock::raw_tsc);
+        if let Some(t) = resumed {
+            let at = SWITCH_AT.swap(0, Ordering::Relaxed);
+            if at != 0 {
+                PROFILE[1].fetch_add(t - at, Ordering::Relaxed);
+            }
+        }
         reap();
+        if let Some(t) = resumed {
+            PROFILE[2].fetch_add(clock::raw_tsc() - t, Ordering::Relaxed);
+        }
     }
     if irq {
         interrupts::enable();
@@ -828,6 +877,16 @@ pub fn wake_handoff(t: &Arc<Thread>) -> bool {
 }
 
 fn wake_with(t: &Arc<Thread>, handoff: bool) -> bool {
+    if PROFILING.load(Ordering::Relaxed) {
+        let start = clock::raw_tsc();
+        let woke = wake_inner(t, handoff);
+        PROFILE[3].fetch_add(clock::raw_tsc() - start, Ordering::Relaxed);
+        return woke;
+    }
+    wake_inner(t, handoff)
+}
+
+fn wake_inner(t: &Arc<Thread>, handoff: bool) -> bool {
     loop {
         match t.state.load(Ordering::Acquire) {
             BLOCKING => {

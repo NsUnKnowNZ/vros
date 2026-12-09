@@ -227,6 +227,10 @@ fn ping_pong() -> Result<(), &'static str> {
     })
     .map_err(|_| "out of memory")?;
     let arms = vros_keel::interrupts::arm_count();
+    let one_cpu = sched::online_count() == 1;
+    if one_cpu {
+        sched::profile(true);
+    }
     let start = clock::raw_tsc();
     for _ in 0..ROUNDS {
         ping.signals.set(signal::SIGNALED);
@@ -238,6 +242,17 @@ fn ping_pong() -> Result<(), &'static str> {
     }
     let ns = clock::ns_since_tsc(start) / ROUNDS;
     kprintln!("measure: kernel::event_round_trip_ns {ns}");
+    if one_cpu {
+        let [choose, switch, after, wake, n] = sched::profile(false);
+        let per = |v: u64| v / n.max(1);
+        kprintln!(
+            "measure: kernel::switch_profile_ns choose {} switch {} after {} wake {} ({n} switches)",
+            per(choose),
+            per(switch),
+            per(after),
+            wake / (2 * ROUNDS)
+        );
+    }
     let arms = vros_keel::interrupts::arm_count() - arms;
     kprintln!("measure: kernel::event_round_trip_timer_writes {arms} in {ROUNDS} round trips");
     costs()?;
