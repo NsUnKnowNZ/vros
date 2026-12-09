@@ -94,6 +94,11 @@ pub const CURSOR_GRID: f32 = 24.0;
 /// Wallpaper limits (DESIGN.md §10.1).
 pub const WALLPAPER_MIN: (u32, u32) = (3840, 2160);
 pub const WALLPAPER_BYTES_MAX: usize = 32 << 20;
+/// Full-colour icons: the smallest side accepted, and the side they are
+/// stored at once installed (enough for a 64 px tile at scale 3, and
+/// more).
+pub const COLOUR_ICON_MIN: u32 = 256;
+pub const COLOUR_ICON_STORED: u32 = 256;
 
 /// A theme package: relative path (with `/`) to contents.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -427,33 +432,48 @@ pub fn check(p: &Package) -> Checked {
     }
     let mut icons = 0;
     let mut apps = 0;
+    let mut colour = 0;
     for (path, data) in &p.files {
-        if let Some(name) = path.strip_prefix("icons/") {
-            assets = true;
+        let (kind, name) = if let Some(n) = path.strip_prefix("icons/") {
+            ("icons", n)
+        } else if let Some(n) = path.strip_prefix("apps/") {
+            ("apps", n)
+        } else {
+            continue;
+        };
+        assets = true;
+        let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+        if kind == "icons" {
             icons += 1;
-            match name.strip_suffix(".svg") {
-                Some(n) if ICONS.contains(&n) => {}
-                Some(_) => {
-                    problems.push(problem(path, "not a system glyph name (DESIGN.md §10.2)"))
-                }
-                None => problems.push(problem(path, "icons are .svg files")),
+            if !ICONS.contains(&stem) {
+                problems.push(problem(path, "not a system glyph name (DESIGN.md §10.2)"));
             }
-            check_svg(
+        } else {
+            apps += 1;
+        }
+        match ext {
+            "svg" if kind == "icons" => check_svg(
                 path,
                 data,
                 tokens.icon.grid,
                 Some(tokens.icon.stroke),
                 0,
                 &mut problems,
-            );
-        } else if let Some(name) = path.strip_prefix("apps/") {
-            assets = true;
-            apps += 1;
-            if !name.ends_with(".svg") {
-                problems.push(problem(path, "app glyphs are .svg files"));
+            ),
+            "svg" => check_svg(path, data, tokens.icon.app_glyph, None, 0, &mut problems),
+            // Full-colour icons (Andre's choice, docs/plans/M13.md).
+            "png" | "qoi" => {
+                colour += 1;
+                check_colour_icon(path, data, &mut problems);
             }
-            check_svg(path, data, tokens.icon.app_glyph, None, 0, &mut problems);
+            _ => problems.push(problem(
+                path,
+                "icons are .svg (one colour) or .png (full colour, with alpha)",
+            )),
         }
+    }
+    if colour > 0 {
+        found.push(format!("{colour} full-colour icon(s)"));
     }
     if icons > 0 {
         found.push(format!("{icons} system glyph(s)"));
@@ -491,6 +511,124 @@ pub fn check(p: &Package) -> Checked {
         problems,
         found,
     }
+}
+
+/// Full-colour icons: square, at least [`COLOUR_ICON_MIN`] pixels, sRGB,
+/// with an alpha channel (the shape is cut out; the theme draws no tile
+/// behind it).
+fn check_colour_icon(path: &str, data: &[u8], problems: &mut Vec<Problem>) {
+    let alpha = if data.starts_with(b"\x89PNG") {
+        png::Decoder::new(std::io::Cursor::new(data))
+            .read_info()
+            .ok()
+            .map(|r| {
+                let i = r.info();
+                matches!(
+                    i.color_type,
+                    png::ColorType::Rgba | png::ColorType::GrayscaleAlpha
+                ) || i.trns.is_some()
+            })
+    } else {
+        vros_qoi::Header::read(data).map(|h| h.channels == 4)
+    };
+    match image_facts(data) {
+        Err(e) => problems.push(problem(path, e)),
+        Ok(f) => {
+            if f.width != f.height || f.width < COLOUR_ICON_MIN {
+                problems.push(problem(
+                    path,
+                    format!(
+                        "{}x{}, needs a square of at least {COLOUR_ICON_MIN}x{COLOUR_ICON_MIN}",
+                        f.width, f.height
+                    ),
+                ));
+            }
+            if f.foreign_profile {
+                problems.push(problem(
+                    path,
+                    "tagged with a colour profile other than sRGB",
+                ));
+            }
+            if alpha != Some(true) {
+                problems.push(problem(
+                    path,
+                    "no alpha channel: full-colour icons are cut out (transparent background)",
+                ));
+            }
+        }
+    }
+}
+
+/// Decodes a PNG or QOI icon to RGBA.
+fn decode_rgba(data: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    if let Some(mut d) = vros_qoi::Decoder::new(data) {
+        let h = d.header();
+        let n = h.width as usize * h.height as usize;
+        return Ok((
+            h.width,
+            h.height,
+            (0..n).flat_map(|_| d.next_rgba()).collect(),
+        ));
+    }
+    let mut d = png::Decoder::new(std::io::Cursor::new(data));
+    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = d.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; r.output_buffer_size().ok_or("PNG too large")?];
+    let frame = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    let buf = &buf[..frame.buffer_size()];
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => buf.to_vec(),
+        png::ColorType::Rgb => buf
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect(),
+        png::ColorType::GrayscaleAlpha => buf
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[0], p[0], p[1]])
+            .collect(),
+        png::ColorType::Grayscale => buf.iter().flat_map(|&g| [g, g, g, 255]).collect(),
+        png::ColorType::Indexed => return Err("indexed PNG not expanded".into()),
+    };
+    Ok((frame.width, frame.height, rgba))
+}
+
+/// `rgba` (`size` square) box-filtered down to `to` square, averaging
+/// premultiplied colour so transparent edges keep no fringe.
+fn shrink_rgba(size: u32, rgba: &[u8], to: u32) -> Vec<u8> {
+    if size <= to {
+        return rgba.to_vec();
+    }
+    let mut out = Vec::with_capacity((to * to * 4) as usize);
+    for y in 0..to {
+        let (y0, y1) = (y * size / to, ((y + 1) * size / to).max(y * size / to + 1));
+        for x in 0..to {
+            let (x0, x1) = (x * size / to, ((x + 1) * size / to).max(x * size / to + 1));
+            let mut sum = [0u64; 4];
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = ((sy * size + sx) * 4) as usize;
+                    let a = u64::from(rgba[i + 3]);
+                    for c in 0..3 {
+                        sum[c] += u64::from(rgba[i + c]) * a;
+                    }
+                    sum[3] += a;
+                }
+            }
+            let n = u64::from((x1 - x0) * (y1 - y0));
+            let mean = |c: usize| sum[c].checked_div(sum[3]).unwrap_or(0) as u8;
+            let alpha = if sum[3] == 0 {
+                0
+            } else {
+                ((sum[3] + n / 2) / n) as u8
+            };
+            out.extend_from_slice(&[mean(0), mean(1), mean(2), alpha]);
+        }
+    }
+    out
 }
 
 fn check_cursors(p: &Package, folder: &str, problems: &mut Vec<Problem>, found: &mut Vec<String>) {
@@ -550,6 +688,18 @@ pub fn install(p: &Package) -> Result<Package, Vec<Problem>> {
         return Err(checked.problems);
     }
     let mut out = p.clone();
+    for (path, data) in &p.files {
+        if (path.starts_with("icons/") || path.starts_with("apps/")) && path.ends_with(".png") {
+            let (w, _, rgba) = decode_rgba(data).map_err(|e| vec![problem(path, e)])?;
+            let small = shrink_rgba(w, &rgba, COLOUR_ICON_STORED);
+            let side = w.min(COLOUR_ICON_STORED);
+            let qoi = vros_qoi::encode(side, side, 4, &small)
+                .ok_or_else(|| vec![problem(path, "cannot store as QOI")])?;
+            out.files.remove(path);
+            out.files
+                .insert(format!("{}.qoi", &path[..path.len() - 4]), qoi);
+        }
+    }
     if let Some(w) = checked.tokens.as_ref().and_then(|t| t.wallpaper.as_ref())
         && !w.file.ends_with(".qoi")
     {

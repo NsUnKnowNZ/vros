@@ -930,10 +930,7 @@ impl Apps {
 impl Apps {
     /// Theme `name`'s `theme.toml` and wallpaper: installed
     /// (`/volume/themes/<name>/`) first, else the boot archive's.
-    fn read_theme(
-        &self,
-        name: &str,
-    ) -> Result<ThemeFiles, (Fail, String)> {
+    fn read_theme(&self, name: &str) -> Result<ThemeFiles, (Fail, String)> {
         let installed = format!("volume/themes/{name}");
         let from_volume = read_file(&format!("{installed}/theme.toml")).ok();
         let (text, dir): (&'static [u8], String) = match from_volume {

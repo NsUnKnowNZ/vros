@@ -590,9 +590,9 @@ opaque, so any image works.
 |---|---|---|---|
 | System glyphs | SVG, restricted subset | 20 × 20 logical px | Paths, strokes, fills, groups, transforms only. No text, filters, embedded images, scripts or CSS beyond presentation attributes. Single colour via `currentColor`. Stroke 1.5. |
 | App glyphs | Same SVG subset | 40 × 40 inside a 64 × 64 tile | The app supplies the glyph only; the system draws the tile (shape from `radius`, colour from the app's task or a neutral surface) so every app icon is coherent with the theme. |
-| Raster fallback | PNG, sRGB, with alpha | 64, 128, 256 px squares | Only for glyphs that can't be expressed in the SVG subset; tinted to a single colour unless the theme allows full-colour icons. |
+| Full-colour icons | PNG, sRGB, with alpha | Square, at least 256 px (1024 recommended) | Any system or app glyph may be a full-colour image instead of an SVG (Andre's choice for 0.1, see docs/plans/M13.md). The background is cut out (alpha); the system draws no tile behind it. Installed as 256 px RGBA QOI. State (running, stopped, limited) is shown as a small coloured badge drawn over the icon, not by tinting it. |
 
-Icon packages are folders of `name.svg` files; names follow a fixed list
+Icon packages are folders of `name.svg` or `name.png` files; names follow a fixed list
 published with the schema (e.g. `process`, `task`, `network`, `audio`,
 `display`, `storage`, `stop`, `pause`, `limit`, `pin`, `log`).
 

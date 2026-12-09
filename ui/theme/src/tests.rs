@@ -173,3 +173,75 @@ fn wallpapers_are_checked_and_installed_as_qoi() {
     assert!(check(&installed).passes());
     assert_eq!(install(&installed).unwrap(), installed);
 }
+
+fn rgba_png(width: u32, height: u32, alpha: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut e = png::Encoder::new(&mut out, width, height);
+    let channels = if alpha { 4 } else { 3 };
+    e.set_color(if alpha {
+        png::ColorType::Rgba
+    } else {
+        png::ColorType::Rgb
+    });
+    e.set_compression(png::Compression::Fastest);
+    let mut w = e.write_header().unwrap();
+    // Left half opaque amber, right half transparent.
+    let mut data = Vec::new();
+    for _ in 0..height {
+        for x in 0..width {
+            let a = if x < width / 2 { 255 } else { 0 };
+            data.extend_from_slice(&[0xE0, 0xA4, 0x58, a][..channels]);
+        }
+    }
+    w.write_image_data(&data).unwrap();
+    w.finish().unwrap();
+    out
+}
+
+#[test]
+fn colour_icons_need_alpha_and_size_and_install_as_qoi() {
+    let bad = package(&[
+        ("theme.toml", META.as_bytes()),
+        ("LICENSE", b"x"),
+        ("icons/file.png", &rgba_png(256, 256, false)),
+        ("icons/folder.png", &rgba_png(128, 128, true)),
+        ("icons/rocket.png", &rgba_png(256, 256, true)),
+        ("apps/term.gif", b"GIF89a"),
+    ]);
+    assert_eq!(
+        problems(&bad),
+        [
+            "apps/term.gif: icons are .svg (one colour) or .png (full colour, with alpha)",
+            "icons/file.png: no alpha channel: full-colour icons are cut out (transparent background)",
+            "icons/folder.png: 128x128, needs a square of at least 256x256",
+            "icons/rocket.png: not a system glyph name (DESIGN.md §10.2)",
+        ]
+    );
+
+    let p = package(&[
+        ("theme.toml", META.as_bytes()),
+        ("LICENSE", b"x"),
+        ("icons/file.png", &rgba_png(1024, 1024, true)),
+        ("icons/folder.svg", GLYPH.as_bytes()),
+        ("apps/term.png", &rgba_png(256, 256, true)),
+    ]);
+    let c = check(&p);
+    assert!(c.passes(), "{:?}", c.problems);
+    assert!(
+        c.found.iter().any(|f| f == "2 full-colour icon(s)"),
+        "{:?}",
+        c.found
+    );
+    let installed = install(&p).unwrap();
+    assert!(!installed.files.contains_key("icons/file.png"));
+    assert!(installed.files.contains_key("icons/folder.svg"));
+    let mut d = vros_qoi::Decoder::new(&installed.files["icons/file.qoi"]).unwrap();
+    let h = d.header();
+    assert_eq!((h.width, h.height, h.channels), (256, 256, 4));
+    assert_eq!(d.next_rgba(), [0xE0, 0xA4, 0x58, 255]);
+    let row: Vec<[u8; 4]> = (1..256).map(|_| d.next_rgba()).collect();
+    assert_eq!(row[254], [0, 0, 0, 0]);
+    assert!(installed.files.contains_key("apps/term.qoi"));
+    assert!(check(&installed).passes());
+    assert_eq!(install(&installed).unwrap(), installed);
+}
