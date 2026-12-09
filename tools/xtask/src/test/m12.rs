@@ -269,7 +269,7 @@ fn desktop(bless: bool) -> Result<bool> {
             8 if settled(line, "command open \"monitor\"") => press(&["ret"], &mut out),
             9 if settled(line, "task 1 of 2, 1 window(s), command closed") => {
                 out.push("sleep:1000".into());
-                press(&["d"], &mut out);
+                press(&["o"], &mut out);
                 press(&["down"], &mut out);
                 press(&["minus"], &mut out);
             }

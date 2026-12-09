@@ -1296,6 +1296,15 @@ impl<'a> Shell<'a> {
                             hue: None,
                         }
                     }
+                    Item::Panel(i) => {
+                        let (name, what, _) = command::PANELS[i];
+                        Row {
+                            group: Some(Group::Panel),
+                            name: String::from(name),
+                            detail: alloc::format!("{what}  Enter shows it"),
+                            hue: None,
+                        }
+                    }
                     Item::Setting(i) => {
                         let s = &self.setting_rows[i];
                         Row {
@@ -1405,9 +1414,13 @@ impl<'a> Shell<'a> {
                 ids.into_iter().map(Item::Why).collect()
             }
             command::Mode::Services => (0..self.services.len()).map(Item::Service).collect(),
-            command::Mode::Settings(q) => (0..self.setting_rows.len())
-                .filter(|&i| self.setting_rows[i].matches(q))
-                .map(Item::Setting)
+            command::Mode::Settings(q) => command::panel_results(q)
+                .into_iter()
+                .chain(
+                    (0..self.setting_rows.len())
+                        .filter(|&i| self.setting_rows[i].matches(q))
+                        .map(Item::Setting),
+                )
                 .collect(),
             command::Mode::Files(q) => match &self.files {
                 Some((_, entries)) => command::file_results(entries, command::split_path(q).1),
@@ -2721,6 +2734,18 @@ impl<'a> Shell<'a> {
                 let _ = self.draw_panel(p);
                 self.unsettled = true;
                 return;
+            }
+            Item::Panel(i) => {
+                let line = command::PANELS[i].2;
+                if line.starts_with(':') {
+                    self.query = String::from(line);
+                    self.selected = 0;
+                    self.refresh_lists(host);
+                    let _ = self.draw_panel(p);
+                    self.unsettled = true;
+                    return;
+                }
+                Some(Command::parse(line).map_err(|e| alloc::format!("{e}")))
             }
             Item::Setting(i) => {
                 // Its command goes in the input: edit the value, Enter runs it.

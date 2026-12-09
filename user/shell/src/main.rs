@@ -231,6 +231,9 @@ struct Apps {
     /// Themes read so far: `theme.toml` and wallpaper (read once each;
     /// switching back costs nothing).
     loaded: BTreeMap<String, ThemeFiles>,
+    /// The command running came from a program and is a query: its
+    /// answer is not echoed to the log.
+    quiet: bool,
 }
 
 /// Sends the theme (`appproto::THEME`): `text` in a new memory object.
@@ -1344,6 +1347,9 @@ impl Host for Apps {
     }
 
     fn answered(&mut self, line: &str, answer: &vros_shell::Answer) {
+        if self.quiet {
+            return;
+        }
         let (how, text) = match answer {
             Ok(t) => ("answered", t),
             Err((_, t)) => ("refused", t),
@@ -1581,9 +1587,14 @@ fn serve_control(p: &mut VrosPlatform, shell: &mut Shell<'_>, apps: &mut Apps, i
                 if let Some(old) = apps.intent.take() {
                     let _ = sys::handle_close(old);
                 }
-                shell
+                // Programs poll queries (the monitor asks `vros net`
+                // each second): those answers are not echoed to the log.
+                apps.quiet = cmd.is_query();
+                let r = shell
                     .execute(p, apps, &cmd)
-                    .map_err(|(f, why)| (error_of(f), why))
+                    .map_err(|(f, why)| (error_of(f), why));
+                apps.quiet = false;
+                r
             }
         };
         answer(conn, call_id, r);
@@ -1633,6 +1644,7 @@ fn run() -> Result<(), &'static str> {
         theme: &[],
         theme_name: String::from(THEME),
         loaded: BTreeMap::new(),
+        quiet: false,
     };
     let start = clock_ns();
     let (tokens, wallpaper, theme_text) = theme(&archive);

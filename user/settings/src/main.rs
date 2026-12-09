@@ -378,7 +378,7 @@ fn draw(
         }
         None => text(
             c,
-            sans,
+            mono,
             body,
             pad,
             pad / 2,

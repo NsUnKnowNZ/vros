@@ -51,6 +51,7 @@ pub enum Group {
     Process,
     Service,
     File,
+    Panel,
     Setting,
 }
 
@@ -63,6 +64,7 @@ impl Group {
             Group::Process => "PROCESS",
             Group::Service => "SERVICE",
             Group::File => "FILE",
+            Group::Panel => "PANEL",
             Group::Setting => "SETTING",
         }
     }
@@ -82,6 +84,8 @@ pub enum Item {
     File(usize),
     /// A setting (index in the list the shell made when `:` was typed).
     Setting(usize),
+    /// A panel (index in [`PANELS`]).
+    Panel(usize),
 }
 
 impl Item {
@@ -94,6 +98,7 @@ impl Item {
             Item::Service(_) => Group::Service,
             Item::File(_) => Group::File,
             Item::Setting(_) => Group::Setting,
+            Item::Panel(_) => Group::Panel,
         }
     }
 }
@@ -217,5 +222,35 @@ pub fn results(query: &str, apps: &[App], tasks: &[&str]) -> Vec<Item> {
     a.into_iter()
         .map(Item::App)
         .chain(t.into_iter().map(Item::Task))
+        .collect()
+}
+
+/// The panels `:` offers (DESIGN.md §6.5): name, what it shows, and the
+/// command line that shows it (`:services` lists the services instead).
+pub const PANELS: [(&str, &str, &str); 4] = [
+    (
+        "network",
+        "link, address and each program's sockets",
+        "vros net",
+    ),
+    ("audio", "device, volumes and each stream", "vros audio"),
+    (
+        "display",
+        "each output's mode, refresh, scale and frame times",
+        "vros display",
+    ),
+    (
+        "services",
+        "what runs on this machine; Enter turns one off or on",
+        ":services",
+    ),
+];
+
+/// The panels whose name starts with what was typed after `:`.
+pub fn panel_results(query: &str) -> Vec<Item> {
+    let q = query.trim().to_ascii_lowercase();
+    (0..PANELS.len())
+        .filter(|&i| PANELS[i].0.starts_with(&q))
+        .map(Item::Panel)
         .collect()
 }

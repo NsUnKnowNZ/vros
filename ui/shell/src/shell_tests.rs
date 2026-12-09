@@ -579,17 +579,42 @@ fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
     let mut s = start(&mut p);
     tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
     type_any(&mut s, &mut p, &mut h, ":");
-    // The theme, the one output's scale and the one service.
+    // The panels, then the theme, the one output's scale and the one
+    // service.
     assert_eq!(
         s.results(),
-        [Item::Setting(0), Item::Setting(1), Item::Setting(2)]
+        [
+            Item::Panel(0),
+            Item::Panel(1),
+            Item::Panel(2),
+            Item::Panel(3),
+            Item::Setting(0),
+            Item::Setting(1),
+            Item::Setting(2)
+        ]
     );
     let names: Vec<String> = s.rows().into_iter().map(|r| r.name).collect();
     assert_eq!(
         names,
-        ["theme  base", "display 0 scale  1", "service net  on"]
+        [
+            "network",
+            "audio",
+            "display",
+            "services",
+            "theme  base",
+            "display 0 scale  1",
+            "service net  on"
+        ]
     );
+    // `:net` offers the network panel first; Enter shows it.
     type_any(&mut s, &mut p, &mut h, "net");
+    assert_eq!(s.results(), [Item::Panel(0), Item::Setting(2)]);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(h.system.last().unwrap(), "vros net");
+    for _ in 0..3 {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    type_any(&mut s, &mut p, &mut h, "service net");
     assert_eq!(s.results(), [Item::Setting(2)]);
     tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
     // Its command is in the input, to edit.

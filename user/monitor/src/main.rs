@@ -1,19 +1,26 @@
 //! `monitor`: the full-detail view behind the Lens (DESIGN.md §6.5; M7,
-//! docs/plans/M7.md step 8). Every process the shell can see, grouped by
-//! task (the `task N` accounts) then by process tree, with the rest under
-//! `system`: NAME, PID, CAUSE, CPU, MEM and WAKE, refreshed every second;
-//! all six are measured by the kernel. The selected process's provenance
-//! is shown at the bottom. It acts through `control`, with the same
-//! command lines as the Lens and the `vros` CLI: `k` stop, `p` pause,
-//! `r` resume (apps the shell started); `s` shows the supervisor's
-//! services, where `Enter` turns the selected one off or on.
+//! docs/plans/M7.md step 8; to the full spec in M13 step 5). Every process
+//! the shell can see, grouped by task (the `task N` accounts) then by
+//! process tree, with the rest under `system` (or one flat list by CPU):
+//! NAME, PID, CAUSE, CPU, MEM, DISK, NET and WAKE, refreshed every second.
+//! Each column says where its data comes from: `·k` measured by the
+//! kernel, `·s` reported by a service (NET from `net`; DISK shows `–`
+//! until the file service reports per-program I/O). The header totals CPU,
+//! memory (used of the machine's) and wake-ups. The selected process's
+//! provenance, log or dependencies are shown at the bottom. It acts
+//! through `control`, with the same command lines as the Lens and the
+//! `vros` CLI.
 //!
 //! Capabilities: `display`, `app` (keys, size, close), `boot-archive`
 //! (fonts), `inspect` (what it shows), `control` (what it does).
 //!
-//! Keys: Up/Down select, `k` `p` `r` act, `s` services, `n` network,
-//! `a` audio, `d` display (Up/Down pick an output, `-` `=` its scale by
-//! 0.05 through `vros display <n> scale <s>`), Escape back.
+//! Keys: Up/Down select; `k` stop, `p` pause, `r` resume, `m` limit and
+//! `c` pin (the command goes in the edit line: change it, Enter runs it),
+//! `` ` `` its log, `d` its dependencies; `/` filter by name, `g` group by
+//! task or not; `s` services ("what runs on this machine": the manifest's
+//! services as a dependency tree, Enter turns one off or on), `n` network,
+//! `a` audio, `o` outputs (Up/Down pick one, `-` `=` its scale by 0.05
+//! through `vros display <n> scale <s>`); Escape back.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
@@ -46,6 +53,7 @@ const UP: u16 = 0x52;
 const DOWN: u16 = 0x51;
 const ENTER: u16 = 0x28;
 const ESCAPE: u16 = 0x29;
+const BACKSPACE: u16 = 0x2A;
 
 fn main() -> i32 {
     match run() {
@@ -74,6 +82,10 @@ fn font(mo: Handle) -> Result<Font<'static>, &'static str> {
 /// One row of the table.
 #[derive(Clone)]
 struct Row {
+    /// Its name at `net` (`task2/term`, or a service's name).
+    key: String,
+    /// Its parent's pid (processes).
+    parent: u64,
     /// Group heading (a task, or `system`) or a process.
     pid: Option<u64>,
     depth: usize,
@@ -113,6 +125,32 @@ struct Monitor {
     /// account, at the last refresh; and the line they make.
     last_billing: BTreeMap<u64, (u64, u64)>,
     billing: String,
+    /// One flat list by CPU instead of by task.
+    flat: bool,
+    /// Rows whose name contains it (typed after `/`, while `filtering`).
+    filter: String,
+    filtering: bool,
+    /// A command line being edited (`m` limit, `c` pin): Enter runs it.
+    editing: Option<String>,
+    /// What the bottom shows for the selected process.
+    bottom: Bottom,
+    /// Network bytes per second (in plus out) by client, from `net`, and
+    /// the counts at the last refresh.
+    net: BTreeMap<String, u64>,
+    last_net: BTreeMap<String, u64>,
+    /// Machine memory: used and total bytes.
+    memory: (u64, u64),
+}
+
+/// The bottom of the window.
+#[derive(Clone, PartialEq)]
+enum Bottom {
+    /// How the selected process came to run.
+    Why,
+    /// Its log (`` ` ``).
+    Log(Vec<String>),
+    /// What it needs and what needs it (`d`).
+    Deps(Vec<String>),
 }
 
 fn run() -> Result<(), &'static str> {
@@ -146,6 +184,14 @@ fn run() -> Result<(), &'static str> {
         last_ns: clock_ns(),
         last_billing: BTreeMap::new(),
         billing: String::new(),
+        flat: false,
+        filter: String::new(),
+        filtering: false,
+        editing: None,
+        bottom: Bottom::Why,
+        net: BTreeMap::new(),
+        last_net: BTreeMap::new(),
+        memory: (0, 0),
     };
     println!("monitor: started");
     let mut next = clock_ns();
@@ -285,7 +331,15 @@ impl Monitor {
                 continue;
             }
             let head = rows.len();
+            // `task 2` is `task2/` at net.
+            let prefix = if task.is_some() {
+                format!("{}/", name.replace(' ', ""))
+            } else {
+                String::new()
+            };
             rows.push(Row {
+                key: String::new(),
+                parent: 0,
                 pid: None,
                 depth: 0,
                 name,
@@ -308,6 +362,8 @@ impl Monitor {
                 };
                 let (cpu, wakes) = rate(r);
                 rows.push(Row {
+                    key: format!("{prefix}{}", r.name_str()),
+                    parent: r.parent,
                     pid: Some(r.pid),
                     depth,
                     name: String::from(r.name_str()),
@@ -326,6 +382,33 @@ impl Monitor {
         }
         self.last = rates;
         self.rows = rows;
+        if let Ok(st) = sys::system_stats(self.view) {
+            self.memory = (
+                st.memory_total.saturating_sub(st.memory_free),
+                st.memory_total,
+            );
+        }
+        // Bytes each client moved since the last refresh, per second.
+        let text = self.command("vros net");
+        let mut counts = BTreeMap::new();
+        for l in text.lines() {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            if let ["client", name, "in", rx, "out", tx] = w[..] {
+                let n = rx.parse::<u64>().unwrap_or(0) + tx.parse::<u64>().unwrap_or(0);
+                counts.insert(String::from(name), n);
+            }
+        }
+        self.net = counts
+            .iter()
+            .map(|(k, &n)| {
+                let before = self.last_net.get(k).copied().unwrap_or(n);
+                (
+                    k.clone(),
+                    n.saturating_sub(before) * 1_000_000_000 / interval,
+                )
+            })
+            .collect();
+        self.last_net = counts;
         self.billing = self.billing_line(accounts, interval);
         if self
             .selected
@@ -452,16 +535,134 @@ impl Monitor {
         self.refresh();
     }
 
+    /// The rows shown: filtered by name, grouped by task or one flat list
+    /// by CPU.
+    fn visible(&self) -> Vec<Row> {
+        let f = self.filter.to_ascii_lowercase();
+        let keep = |r: &Row| f.is_empty() || r.name.to_ascii_lowercase().contains(&f);
+        if self.flat {
+            let mut v: Vec<Row> = self
+                .rows
+                .iter()
+                .filter(|r| r.pid.is_some() && keep(r))
+                .cloned()
+                .map(|mut r| {
+                    r.depth = 0;
+                    r
+                })
+                .collect();
+            v.sort_by(|a, b| b.cpu_permille.cmp(&a.cpu_permille).then(a.pid.cmp(&b.pid)));
+            return v;
+        }
+        let mut out: Vec<Row> = Vec::new();
+        let mut head: Option<Row> = None;
+        for r in &self.rows {
+            if r.pid.is_none() {
+                head = Some(r.clone());
+            } else if keep(r) {
+                if let Some(h) = head.take() {
+                    out.push(h);
+                }
+                out.push(r.clone());
+            }
+        }
+        out
+    }
+
+    /// What process `pid` needs and what needs it: for a service, the
+    /// manifest's dependencies both ways; for any process, who started it.
+    fn deps(&mut self, pid: u64) -> Vec<String> {
+        let mut out = Vec::new();
+        let Some(row) = self.rows.iter().find(|r| r.pid == Some(pid)).cloned() else {
+            return out;
+        };
+        let services = self.service_list();
+        if let Some((_, state, needs)) = services.iter().find(|(n, ..)| *n == row.name) {
+            let needed_by: Vec<&str> = services
+                .iter()
+                .filter(|(_, _, d)| d.split(", ").any(|x| x == row.name))
+                .map(|(n, ..)| n.as_str())
+                .collect();
+            out.push(format!("service {} ({state})", row.name));
+            out.push(format!(
+                "needs: {}",
+                if needs == "-" || needs.is_empty() {
+                    "nothing"
+                } else {
+                    needs
+                }
+            ));
+            out.push(format!(
+                "needed by: {}",
+                if needed_by.is_empty() {
+                    String::from("nothing")
+                } else {
+                    needed_by.join(", ")
+                }
+            ));
+        }
+        // Who started it, up to init.
+        let mut chain = Vec::new();
+        let mut at = row.parent;
+        while let Some(p) = self.rows.iter().find(|r| r.pid == Some(at)) {
+            chain.push(format!("{} {}", p.name, at));
+            at = p.parent;
+            if chain.len() > 16 {
+                break;
+            }
+        }
+        out.push(format!(
+            "started by: {}",
+            if chain.is_empty() {
+                String::from("the kernel")
+            } else {
+                chain.join(" < ")
+            }
+        ));
+        out
+    }
+
     fn key(&mut self, r: &Record) {
         let k = key_of(r);
         if !k.pressed {
+            return;
+        }
+        if let Some(line) = &mut self.editing {
+            match (k.usage, k.ch) {
+                (ESCAPE, _) => self.editing = None,
+                (BACKSPACE, _) => {
+                    line.pop();
+                }
+                (ENTER, _) => {
+                    let line = core::mem::take(line);
+                    self.editing = None;
+                    self.run_command(line);
+                }
+                (_, Some(c)) if !c.is_control() => line.push(c),
+                _ => {}
+            }
+            return;
+        }
+        if self.filtering {
+            match (k.usage, k.ch) {
+                (ESCAPE, _) => {
+                    self.filter.clear();
+                    self.filtering = false;
+                }
+                (ENTER, _) => self.filtering = false,
+                (BACKSPACE, _) => {
+                    self.filter.pop();
+                }
+                (_, Some(c)) if !c.is_control() => self.filter.push(c),
+                _ => {}
+            }
             return;
         }
         if let Some((key, lines)) = &self.network {
             let key = *key;
             if k.usage == ESCAPE || k.ch == Some(key) {
                 self.network = None;
-            } else if key == 'd' {
+            } else if key == 'o' {
                 let outputs = display_outputs(lines);
                 let at = self.display_at.min(outputs.len().saturating_sub(1));
                 match (k.usage, k.ch) {
@@ -486,13 +687,15 @@ impl Monitor {
             return;
         }
         if let Some(list) = &self.services {
+            let order = service_tree(list);
             match (k.usage, k.ch) {
                 (UP, _) => self.service_at = self.service_at.saturating_sub(1),
                 (DOWN, _) => {
-                    self.service_at = (self.service_at + 1).min(list.len().saturating_sub(1))
+                    self.service_at = (self.service_at + 1).min(order.len().saturating_sub(1))
                 }
                 (ENTER, _) => {
-                    if let Some((name, state, _)) = list.get(self.service_at).cloned() {
+                    if let Some(&(i, _)) = order.get(self.service_at) {
+                        let (name, state, _) = list[i].clone();
                         let verb = if state == "off" { "on" } else { "off" };
                         self.run_command(format!("vros svc {verb} {name}"));
                     }
@@ -502,11 +705,12 @@ impl Monitor {
             }
             return;
         }
-        let pids: Vec<u64> = self.rows.iter().filter_map(|r| r.pid).collect();
+        let pids: Vec<u64> = self.visible().iter().filter_map(|r| r.pid).collect();
         let at = self
             .selected
             .and_then(|s| pids.iter().position(|&p| p == s))
             .unwrap_or(0);
+        let before = self.selected;
         match (k.usage, k.ch) {
             (UP, _) => self.selected = pids.get(at.saturating_sub(1)).copied(),
             (DOWN, _) => {
@@ -514,6 +718,7 @@ impl Monitor {
                     .get((at + 1).min(pids.len().saturating_sub(1)))
                     .copied()
             }
+            (ESCAPE, _) => self.bottom = Bottom::Why,
             (_, Some(c @ ('k' | 'p' | 'r'))) => {
                 if let Some(pid) = self.selected {
                     let verb = match c {
@@ -524,15 +729,55 @@ impl Monitor {
                     self.run_command(format!("vros proc {verb} pid:{pid}"));
                 }
             }
+            (_, Some('m')) => {
+                if let Some(pid) = self.selected {
+                    self.editing = Some(format!("vros proc limit pid:{pid} --cpu 50%"));
+                }
+            }
+            (_, Some('c')) => {
+                if let Some(pid) = self.selected {
+                    self.editing = Some(format!("vros proc pin pid:{pid} --cpus 0"));
+                }
+            }
+            (_, Some('`')) => {
+                if let Some(pid) = self.selected {
+                    let text = self.command(&format!("vros proc log pid:{pid}"));
+                    self.bottom = Bottom::Log(text.lines().map(String::from).collect());
+                }
+            }
+            (_, Some('d')) => {
+                if let Some(pid) = self.selected {
+                    self.bottom = Bottom::Deps(self.deps(pid));
+                }
+            }
+            (_, Some('/')) => self.filtering = true,
+            (_, Some('g')) => self.flat = !self.flat,
             (_, Some('s')) => {
                 self.service_at = 0;
                 self.services = Some(self.service_list());
             }
-            (_, Some(c @ ('n' | 'a' | 'd'))) => {
+            (_, Some(c @ ('n' | 'a' | 'o'))) => {
                 self.display_at = 0;
                 self.network = Some((c, self.panel_lines(c)))
             }
             _ => {}
+        }
+        // A log or dependencies follow the selection.
+        if self.selected != before {
+            match &self.bottom {
+                Bottom::Log(_) => {
+                    if let Some(pid) = self.selected {
+                        let text = self.command(&format!("vros proc log pid:{pid}"));
+                        self.bottom = Bottom::Log(text.lines().map(String::from).collect());
+                    }
+                }
+                Bottom::Deps(_) => {
+                    if let Some(pid) = self.selected {
+                        self.bottom = Bottom::Deps(self.deps(pid));
+                    }
+                }
+                Bottom::Why => {}
+            }
         }
     }
 
@@ -540,47 +785,98 @@ impl Monitor {
         let Some((id, w, h, scale)) = self.surface else {
             return Ok(());
         };
-        let why = match self.selected {
-            Some(pid) if self.services.is_none() && self.network.is_none() => {
-                vros_inspect::why(self.view, pid).unwrap_or_default()
+        let bottom: Vec<String> = match (&self.bottom, self.selected) {
+            (Bottom::Log(l), _) => l.clone(),
+            (Bottom::Deps(l), _) => l.clone(),
+            (Bottom::Why, Some(pid)) if self.services.is_none() && self.network.is_none() => {
+                vros_inspect::why(self.view, pid)
+                    .unwrap_or_default()
+                    .lines()
+                    .map(String::from)
+                    .collect()
             }
-            _ => String::new(),
+            _ => Vec::new(),
+        };
+        let rows = self.visible();
+        let totals = self
+            .rows
+            .iter()
+            .filter(|r| r.pid.is_none())
+            .fold((0, 0), |(c, wk), r| {
+                (c + r.cpu_permille, wk + r.wakes_per_s)
+            });
+        let view = View {
+            rows: &rows,
+            selected: self.selected,
+            services: self.services.as_deref(),
+            service_at: self.service_at,
+            network: self
+                .network
+                .as_ref()
+                .map(|(k, l)| (*k, l.as_slice(), self.display_at)),
+            bottom: &bottom,
+            said: &self.said,
+            billing: &self.billing,
+            flat: self.flat,
+            filter: &self.filter,
+            filtering: self.filtering,
+            editing: self.editing.as_deref(),
+            net: &self.net,
+            cpu_permille: totals.0,
+            wakes: totals.1,
+            memory: self.memory,
+            log: matches!(self.bottom, Bottom::Log(_)),
         };
         let (t, font, raster) = (&self.tokens, &self.font, &mut self.raster);
-        let (rows, selected, services, service_at, said, billing, network, display_at) = (
-            &self.rows,
-            self.selected,
-            &self.services,
-            self.service_at,
-            &self.said,
-            &self.billing,
-            &self.network,
-            self.display_at,
-        );
         self.p
             .draw(id, &[Rect::new(0, 0, w as i32, h as i32)], &mut |c| {
-                draw(
-                    c,
-                    t,
-                    scale,
-                    font,
-                    raster,
-                    rows,
-                    selected,
-                    services.as_deref(),
-                    service_at,
-                    network
-                        .as_ref()
-                        .map(|(k, l)| (*k, l.as_slice(), display_at)),
-                    &why,
-                    said,
-                    billing,
-                )
+                draw(c, t, scale, font, raster, &view)
             })
             .map_err(|_| "the display is gone")?;
         self.p.request_frame();
         Ok(())
     }
+}
+
+/// The services as a dependency tree: (index in `list`, depth), each
+/// service under the first service it needs; roots need none (or only
+/// services not in the list).
+fn service_tree(list: &[(String, String, String)]) -> Vec<(usize, usize)> {
+    // The first listed service each one needs, if any.
+    let parent: Vec<Option<usize>> = list
+        .iter()
+        .map(|(_, _, needs)| {
+            needs
+                .split(", ")
+                .find_map(|d| list.iter().position(|(n, ..)| n == d))
+        })
+        .collect();
+    let mut out = Vec::new();
+    let mut placed = alloc::vec![false; list.len()];
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let roots: Vec<usize> = (0..list.len())
+        .filter(|&i| parent[i].is_none())
+        .chain(0..list.len())
+        .collect();
+    for root in roots {
+        if placed[root] {
+            continue;
+        }
+        stack.push((root, 0));
+        while let Some((i, depth)) = stack.pop() {
+            if placed[i] {
+                continue;
+            }
+            placed[i] = true;
+            out.push((i, depth));
+            for j in (0..list.len()).rev() {
+                if parent[j] == Some(i) && !placed[j] {
+                    stack.push((j, depth + 1));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The outputs in `vros display` lines: (index, scale in thousandths),
@@ -609,21 +905,47 @@ fn mem(bytes: u64) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What one frame of the monitor shows.
+struct View<'a> {
+    rows: &'a [Row],
+    selected: Option<u64>,
+    services: Option<&'a [(String, String, String)]>,
+    service_at: usize,
+    network: Option<(char, &'a [String], usize)>,
+    bottom: &'a [String],
+    said: &'a str,
+    billing: &'a str,
+    flat: bool,
+    filter: &'a str,
+    filtering: bool,
+    editing: Option<&'a str>,
+    net: &'a BTreeMap<String, u64>,
+    cpu_permille: u64,
+    wakes: u64,
+    memory: (u64, u64),
+    log: bool,
+}
+
+/// Bytes per second as people read it (`40k/s`), `0` when idle.
+fn rate(bytes: u64) -> String {
+    if bytes == 0 {
+        String::from("0")
+    } else if bytes < 1024 {
+        format!("{bytes}/s")
+    } else if bytes < 1024 * 1024 {
+        format!("{}k/s", bytes / 1024)
+    } else {
+        format!("{}.{}M/s", bytes >> 20, ((bytes & 0xF_FFFF) * 10) >> 20)
+    }
+}
+
 fn draw(
     c: &mut Canvas<'_>,
     t: &Tokens,
     scale: f32,
     font: &Font<'_>,
     raster: &mut Rasterizer,
-    rows: &[Row],
-    selected: Option<u64>,
-    services: Option<&[(String, String, String)]>,
-    service_at: usize,
-    network: Option<(char, &[String], usize)>,
-    why: &str,
-    said: &str,
-    billing: &str,
+    v: &View<'_>,
 ) {
     let s = Scale(scale);
     let (w, h) = (c.width(), c.height());
@@ -644,16 +966,46 @@ fn draw(
     let primary = Paint::from(&t.text.primary);
     let secondary = Paint::from(&t.text.secondary);
     let muted = Paint::from(&t.text.muted);
-    // Columns: NAME, then right of it PID, CAUSE, CPU, MEM, WAKE.
-    let col = |i: i32| pad + s.px(220.0) + i * s.px(90.0);
+    let select = |c: &mut Canvas<'_>, y: i32| {
+        c.fill_rounded(
+            Rect::new(pad / 2, y, w - pad, line),
+            s.px(t.radius.small),
+            Paint::from(&t.focus.selection),
+        )
+    };
+    // The header: grouping, filter, totals.
+    let mut y = pad / 2;
+    let group = if v.flat { "group: none" } else { "group: task" };
+    text(c, pad, y, group, secondary);
+    let filter = if v.filtering {
+        format!("filter: {}|", v.filter)
+    } else if v.filter.is_empty() {
+        String::from("filter: ____")
+    } else {
+        format!("filter: {}", v.filter)
+    };
+    text(c, pad + s.px(110.0), y, &filter, secondary);
+    let totals = format!(
+        "cpu {}   mem {} / {}   wake {}/s",
+        percent(v.cpu_permille),
+        mem(v.memory.0),
+        mem(v.memory.1),
+        v.wakes
+    );
+    let tw = shape(font, &totals, style).width as i32;
+    text(c, w - pad - tw, y, &totals, primary);
+    y += line;
+    c.fill(Rect::new(0, y, w, 1), Paint::from(&t.line.hairline));
+    y += pad / 4;
+    // Columns: NAME, then right of it PID, CAUSE, CPU, MEM, DISK, NET, WAKE.
+    let col = |i: i32| pad + s.px(200.0) + i * s.px(78.0);
     let bottom_lines = 8;
     let table_bottom = h - pad - bottom_lines * line;
     c.set_clip(Rect::new(0, 0, w, table_bottom));
-    let mut y = pad;
-    if let Some((key, lines, display_at)) = network {
+    if let Some((key, lines, display_at)) = v.network {
         let title = match key {
             'a' => "AUDIO",
-            'd' => "DISPLAY",
+            'o' => "DISPLAY",
             _ => "NETWORK",
         };
         text(c, pad, y, title, muted);
@@ -665,12 +1017,8 @@ fn draw(
                 .map_or(u32::MAX, |o| o.0)
         );
         for l in lines {
-            if key == 'd' && l.starts_with(&picked) {
-                c.fill_rounded(
-                    Rect::new(pad / 2, y, w - pad, line),
-                    s.px(t.radius.small),
-                    Paint::from(&t.focus.selection),
-                );
+            if key == 'o' && l.starts_with(&picked) {
+                select(c, y);
             }
             let paint = if l.starts_with(' ') {
                 secondary
@@ -680,43 +1028,41 @@ fn draw(
             text(c, pad, y, l, paint);
             y += line;
         }
-    } else if let Some(list) = services {
-        text(c, pad, y, "SERVICE", muted);
-        text(c, col(1), y, "STATE", muted);
-        text(c, col(2), y, "NEEDS", muted);
+    } else if let Some(list) = v.services {
+        text(c, pad, y, "WHAT RUNS ON THIS MACHINE", muted);
+        text(c, col(2), y, "STATE", muted);
+        text(c, col(3), y, "NEEDS", muted);
         y += line;
-        for (i, (name, state, needs)) in list.iter().enumerate() {
-            if i == service_at {
-                c.fill_rounded(
-                    Rect::new(pad / 2, y, w - pad, line),
-                    s.px(t.radius.small),
-                    Paint::from(&t.focus.selection),
-                );
+        for (at, (i, depth)) in service_tree(list).into_iter().enumerate() {
+            let (name, state, needs) = &list[i];
+            if at == v.service_at {
+                select(c, y);
             }
-            text(c, pad, y, name, primary);
-            text(c, col(1), y, state, secondary);
-            text(c, col(2), y, needs, secondary);
+            let branch = if depth == 0 { "" } else { "› " };
+            let indent = s.px(16.0) * depth.saturating_sub(1) as i32;
+            text(c, pad + indent, y, &format!("{branch}{name}"), primary);
+            let paint = if state == "off" { muted } else { secondary };
+            text(c, col(2), y, state, paint);
+            text(c, col(3), y, needs, secondary);
             y += line;
         }
     } else {
         text(c, pad, y, "NAME", muted);
-        for (i, head) in ["PID", "CAUSE", "CPU·k", "MEM·k", "WAKE·k"]
-            .iter()
-            .enumerate()
+        for (i, head) in [
+            "PID", "CAUSE", "CPU·k", "MEM·k", "DISK·s", "NET·s", "WAKE·k",
+        ]
+        .iter()
+        .enumerate()
         {
             text(c, col(i as i32), y, head, muted);
         }
         y += line;
-        for r in rows {
+        for r in v.rows {
             if y > table_bottom {
                 break;
             }
-            if r.pid.is_some() && r.pid == selected {
-                c.fill_rounded(
-                    Rect::new(pad / 2, y, w - pad, line),
-                    s.px(t.radius.small),
-                    Paint::from(&t.focus.selection),
-                );
+            if r.pid.is_some() && r.pid == v.selected {
+                select(c, y);
             }
             let indent = s.px(14.0) * r.depth as i32;
             let (name_paint, name) = match r.pid {
@@ -727,38 +1073,60 @@ fn draw(
             if let Some(pid) = r.pid {
                 text(c, col(0), y, &format!("{pid}"), secondary);
                 text(c, col(1), y, r.cause, secondary);
+                // The file service does not report per program (yet).
+                text(c, col(4), y, "–", muted);
+                match v.net.get(&r.key) {
+                    Some(&b) => text(c, col(5), y, &rate(b), primary),
+                    None => text(c, col(5), y, "–", muted),
+                }
             }
             text(c, col(2), y, &percent(r.cpu_permille), primary);
             text(c, col(3), y, &mem(r.memory), primary);
-            text(c, col(4), y, &format!("{}/s", r.wakes_per_s), primary);
+            text(c, col(6), y, &format!("{}/s", r.wakes_per_s), primary);
             y += line;
         }
     }
     c.set_clip(Rect::new(0, 0, w, h));
-    // The bottom: provenance, the last command, the keys.
+    // The bottom: provenance (or log, or dependencies), the last command,
+    // the keys.
     c.fill(
         Rect::new(0, table_bottom, w, 1),
         Paint::from(&t.line.hairline),
     );
     let mut y = table_bottom + pad / 2;
-    for l in why.lines().take(bottom_lines as usize - 4) {
+    let shown = bottom_lines as usize - 4;
+    let from = if v.log {
+        v.bottom.len().saturating_sub(shown)
+    } else {
+        0
+    };
+    for l in v.bottom.iter().skip(from).take(shown) {
         text(c, pad, y, l, secondary);
         y += line;
     }
     let y = h - pad - 3 * line;
-    text(c, pad, y, billing, secondary);
+    text(c, pad, y, v.billing, secondary);
     let y = y + line;
-    text(c, pad, y, said, primary);
-    let keys = if let Some((key, _, _)) = network {
+    match v.editing {
+        Some(l) => text(
+            c,
+            pad,
+            y,
+            &format!("{l}|   Enter runs it   Esc cancels"),
+            primary,
+        ),
+        None => text(c, pad, y, v.said, primary),
+    }
+    let keys = if let Some((key, _, _)) = v.network {
         match key {
             'a' => "a or Esc back",
-            'd' => "Up/Down select output   - smaller   = larger   d or Esc back",
+            'o' => "Up/Down select output   - smaller   = larger   o or Esc back",
             _ => "n or Esc back",
         }
-    } else if services.is_some() {
+    } else if v.services.is_some() {
         "Up/Down select   Enter turns it off or on   s or Esc back"
     } else {
-        "Up/Down select   k stop   p pause   r resume   s services   n network   a audio   d display   ·k kernel-measured"
+        "k stop  p pause  m limit  c pin  ` log  d deps   / filter  g group   s services  n network  a audio  o outputs   ·k kernel-measured  ·s service-reported"
     };
     text(c, pad, y + line, keys, muted);
 }
