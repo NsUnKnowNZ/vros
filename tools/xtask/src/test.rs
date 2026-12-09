@@ -2094,20 +2094,35 @@ pub(super) fn m6_exit_check(
             detail: format!("{} taken (the scenario stopped at step {step})", live.len()),
         });
     }
-    // Key-to-glyph latency: the medians term reported.
-    let medians: Vec<u64> = text
+    // Key-to-glyph latency: the median of every key typed into term (the
+    // samples of all its reports; a line of two keys alone has no
+    // meaningful median), with each line's median for the report.
+    let reports: Vec<&str> = text
+        .iter()
+        .filter(|l| l.contains("term: key-to-glyph"))
+        .copied()
+        .collect();
+    let medians: Vec<u64> = reports
         .iter()
         .filter_map(|l| l.split("median ").nth(1))
         .filter_map(|r| r.split(" us").next()?.parse().ok())
         .collect();
-    let worst_median = medians.iter().copied().max();
+    let mut samples: Vec<u64> = reports
+        .iter()
+        .filter_map(|l| l.split("samples ").nth(1))
+        .flat_map(|r| r.trim().split(',').filter_map(|n| n.parse().ok()))
+        .collect();
+    samples.sort_unstable();
+    let median = samples.get(samples.len() / 2).copied();
     let accelerated = qemu::accelerated();
     checks.push(Check {
-        name: "key-to-glyph latency at most 1 frame + 2 ms (18.7 ms) with acceleration",
-        ok: worst_median.is_some_and(|m| !accelerated || m <= 18_700),
-        detail: match worst_median {
-            Some(_) => format!(
-                "medians {medians:?} us{}",
+        name: "key-to-glyph latency at most 1 frame + 2 ms (18.7 ms) with acceleration (median of all keys)",
+        ok: median.is_some_and(|m| !accelerated || m <= 18_700),
+        detail: match median {
+            Some(m) => format!(
+                "median {m} us over {} keys, worst {} us; per line {medians:?} us{}",
+                samples.len(),
+                samples.last().copied().unwrap_or(0),
                 if accelerated {
                     ""
                 } else {

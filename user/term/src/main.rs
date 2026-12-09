@@ -19,13 +19,14 @@
 //! Key-to-glyph latency: from a key's time stamp (when its driver took it
 //! from the device) to the moment the frame showing its glyph is presented
 //! (the display signals the commit as shown). Printed after each command
-//! line as `term: key-to-glyph ...`.
+//! line as `term: key-to-glyph ...`, with every sample.
 #![no_std]
 #![no_main]
 #![deny(unsafe_code)]
 
 extern crate alloc;
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use platform_vros::{VrosPlatform, key_of};
@@ -303,11 +304,13 @@ impl App<'_> {
         }
         let mut l = core::mem::take(&mut self.latencies);
         l.sort_unstable();
+        let samples: Vec<String> = l.iter().map(|us| format!("{us}")).collect();
         println!(
-            "term: key-to-glyph over {} keys: median {} us, worst {} us",
+            "term: key-to-glyph over {} keys: median {} us, worst {} us, samples {}",
             l.len(),
             l[l.len() / 2],
-            l[l.len() - 1]
+            l[l.len() - 1],
+            samples.join(",")
         );
     }
 
