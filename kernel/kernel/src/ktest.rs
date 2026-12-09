@@ -226,6 +226,7 @@ fn ping_pong() -> Result<(), &'static str> {
         }
     })
     .map_err(|_| "out of memory")?;
+    let arms = vros_keel::interrupts::arm_count();
     let start = clock::raw_tsc();
     for _ in 0..ROUNDS {
         ping.signals.set(signal::SIGNALED);
@@ -237,6 +238,9 @@ fn ping_pong() -> Result<(), &'static str> {
     }
     let ns = clock::ns_since_tsc(start) / ROUNDS;
     kprintln!("measure: kernel::event_round_trip_ns {ns}");
+    let arms = vros_keel::interrupts::arm_count() - arms;
+    kprintln!("measure: kernel::event_round_trip_timer_writes {arms} in {ROUNDS} round trips");
+    costs()?;
     wait_dead(&t)
 }
 
@@ -317,4 +321,64 @@ pub fn run() -> bool {
         TESTS.len() - failed
     );
     failed == 0
+}
+
+/// What the pieces of a thread switch cost here (M13 step 6: where the
+/// IPC round trip goes): reading the TSC, a spin lock, an `Arc` clone,
+/// `sched::current`, a timer programming, and (one CPU only) a switch
+/// between two kernel threads that yield to each other.
+fn costs() -> Result<(), &'static str> {
+    const N: u64 = 2000;
+    let per = |start: u64| clock::ns_since_tsc(start) / N;
+    let start = clock::raw_tsc();
+    let mut x = 0u64;
+    for _ in 0..N {
+        x = x.wrapping_add(clock::raw_tsc());
+    }
+    let tsc = per(start);
+    let lock = vros_keel::sync::SpinLock::new(0u64);
+    let start = clock::raw_tsc();
+    for _ in 0..N {
+        *lock.lock() += 1;
+    }
+    let locked = per(start);
+    let shared = Arc::new(0u64);
+    let start = clock::raw_tsc();
+    for _ in 0..N {
+        x = x.wrapping_add(*core::hint::black_box(shared.clone()));
+    }
+    let arc = per(start);
+    let start = clock::raw_tsc();
+    for _ in 0..N {
+        x = x.wrapping_add(core::hint::black_box(sched::current()).id);
+    }
+    let current = per(start);
+    let arm = sched::arm_cost_ns(200);
+    let switch = if sched::online_count() == 1 {
+        let done = Arc::new(AtomicU64::new(0));
+        let d2 = done.clone();
+        let t = sched::spawn_kernel("ktest-yield", move || {
+            for _ in 0..N {
+                sched::yield_now();
+            }
+            d2.store(1, Ordering::Release);
+        })
+        .map_err(|_| "out of memory")?;
+        let start = clock::raw_tsc();
+        let mut switches = 0u64;
+        while done.load(Ordering::Acquire) == 0 {
+            sched::yield_now();
+            switches += 1;
+        }
+        let ns = clock::ns_since_tsc(start) / (2 * switches.max(1));
+        wait_dead(&t)?;
+        alloc::format!("{ns}")
+    } else {
+        alloc::string::String::from("-")
+    };
+    core::hint::black_box(x);
+    kprintln!(
+        "measure: kernel::costs_ns tsc {tsc} lock {locked} arc {arc} current {current} timer-write {arm} yield-switch {switch}"
+    );
+    Ok(())
 }

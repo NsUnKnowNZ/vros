@@ -567,9 +567,19 @@ pub fn uses_tsc_deadline() -> bool {
     TSC_DEADLINE.load(Ordering::Relaxed)
 }
 
+/// Timer programmings since boot (each a VM exit under a hypervisor), for
+/// the kernel's measurements.
+static ARMS: AtomicU64 = AtomicU64::new(0);
+
+/// How many times [`arm`] has run on any CPU.
+pub fn arm_count() -> u64 {
+    ARMS.load(Ordering::Relaxed)
+}
+
 /// Programs this CPU's timer to interrupt once at TSC value `deadline`
 /// (immediately if it has passed). Replaces any earlier deadline.
 pub fn arm(deadline: u64) {
+    ARMS.fetch_add(1, Ordering::Relaxed);
     if TSC_DEADLINE.load(Ordering::Relaxed) {
         // SAFETY: IA32_TSC_DEADLINE exists when CPUID says TSC-deadline is
         // supported, which `oneshot_mode` checked; writing it only schedules

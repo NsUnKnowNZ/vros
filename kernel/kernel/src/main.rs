@@ -131,6 +131,11 @@ fn main(boot_info: u64) -> ! {
     irq::init(info);
     phase("irq");
     iommu::start(info);
+    if test_image && sched::online_count() == 1 {
+        // One CPU: the VT-d thread would share it with the timer check
+        // (kernel threads are not preempted), so it finishes first.
+        iommu::wait_ready();
+    }
     phase("iommu");
     if test_image {
         timer_check();

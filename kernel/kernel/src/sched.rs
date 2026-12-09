@@ -1149,6 +1149,24 @@ pub fn interrupt_count() -> u64 {
     CPUS.iter().map(|c| c.lock().interrupts).sum()
 }
 
+/// For the kernel's measurements: nanoseconds per timer programming on
+/// this CPU (`n` writes of the deadline already armed, so nothing changes).
+pub fn arm_cost_ns(n: u64) -> u64 {
+    let irq = cpu::interrupts_enabled();
+    cpu::disable_interrupts();
+    let c = this_cpu().lock();
+    let start = clock::raw_tsc();
+    for _ in 0..n {
+        interrupts::arm(c.armed);
+    }
+    let ns = clock::ns_since_tsc(start) / n.max(1);
+    drop(c);
+    if irq {
+        interrupts::enable();
+    }
+    ns
+}
+
 /// Gives other runnable threads on this CPU a turn.
 pub fn yield_now() {
     this_cpu().lock().need_resched = true;
