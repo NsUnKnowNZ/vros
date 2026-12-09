@@ -1,0 +1,17 @@
+# The apps the Command surface offers (DESIGN.md §6.3; M6 step 7). The
+# build puts this file in the boot archive as etc/apps.toml.
+#
+# name          what is typed and shown
+# description   one line, shown next to the name
+# image         the program in the boot archive
+# capabilities  what the shell gives it, from the ones it knows:
+#               display       its own connection to the display service
+#               app           the channel to the shell (keys, size, close)
+#               boot-archive  the boot archive, read-only (fonts)
+#               inspect       a read-only view of every account (ps, why)
+
+[[app]]
+name = "term"
+description = "Terminal: ps, why and other commands"
+image = "bin/term"
+capabilities = ["display", "app", "boot-archive", "inspect"]

@@ -117,6 +117,19 @@ pub trait Platform {
     /// Places (or moves, or fades) a surface. Takes effect on the next frame.
     fn place(&mut self, surface: SurfaceId, placement: Placement) -> Result<(), Error>;
 
+    /// Moves a placed surface from where it is to (`x`, `y`) by the clock,
+    /// over `duration_ms`, along the cubic Bézier `curve` (`x1, y1, x2,
+    /// y2`, the motion tokens' form; DESIGN.md §8). A platform that cannot
+    /// animate places it there at once.
+    fn move_to(
+        &mut self,
+        surface: SurfaceId,
+        x: i32,
+        y: i32,
+        duration_ms: u32,
+        curve: [f32; 4],
+    ) -> Result<(), Error>;
+
     /// Asks for an `Event::Frame` before the next vblank.
     fn request_frame(&mut self);
 

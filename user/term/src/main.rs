@@ -171,6 +171,10 @@ impl App<'_> {
                     };
                     self.resize(w(0), w(4), w(8) as f32 / 1000.0)?;
                 }
+                appproto::TASK if body.len() >= 4 => {
+                    self.task = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
+                    self.redraw(true)?;
+                }
                 appproto::CLOSE => return Ok(false),
                 _ => {}
             }

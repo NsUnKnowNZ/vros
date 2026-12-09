@@ -171,7 +171,12 @@ fn claim_vector(slot: Slot) -> Result<u8, Error> {
         .iter()
         .position(|v| match v {
             Slot::Free => true,
-            Slot::User(w) => w.strong_count() == 0,
+            // Taken until its interrupt's Drop releases it: a slot whose
+            // interrupt is still being built (`Arc::new_cyclic`) has no
+            // strong reference yet, and treating that as free let two
+            // drivers binding at once share one vector, so one of them
+            // never saw its interrupts.
+            Slot::User(_) => false,
             Slot::Kernel(_) => false,
         })
         .ok_or(Error::LimitReached)?;
@@ -186,6 +191,20 @@ fn release_vector(vector: u8) {
     {
         *slot = Slot::Free;
     }
+}
+
+/// Kernel test: two vectors claimed for interrupts still being built
+/// differ.
+pub fn ktest_vectors_unique() -> Result<(), &'static str> {
+    let a = claim_vector(Slot::User(Weak::new())).map_err(|_| "no vector")?;
+    let b = claim_vector(Slot::User(Weak::new()));
+    release_vector(a);
+    let b = b.map_err(|_| "no second vector")?;
+    release_vector(b);
+    if a == b {
+        return Err("one vector given twice");
+    }
+    Ok(())
 }
 
 /// A vector for a kernel handler, run in interrupt context.

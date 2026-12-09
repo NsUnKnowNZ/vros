@@ -195,11 +195,22 @@ fn boot_with(
             Ok(entry) => {
                 let waiting = entry.1.contains(WAITING);
                 let fatal = entry.1.contains("FATAL") || entry.1.contains("PANIC");
-                let commands = hook(&entry.1);
-                if !commands.is_empty()
-                    && let Err(e) = crate::screen::qmp(port, &commands)
-                {
-                    failure = Some(format!("QMP failed: {e}"));
+                // QMP commands, in batches split by "sleep:<ms>" pauses.
+                let mut batch: Vec<String> = Vec::new();
+                for c in hook(&entry.1).into_iter().chain([String::from("sleep:0")]) {
+                    let Some(ms) = c.strip_prefix("sleep:") else {
+                        batch.push(c);
+                        continue;
+                    };
+                    let quits = batch.iter().any(|c| c.contains("\"quit\""));
+                    if !batch.is_empty()
+                        && let Err(e) = crate::screen::qmp(port, &batch)
+                        && !quits
+                    {
+                        failure = Some(format!("QMP failed: {e}"));
+                    }
+                    batch.clear();
+                    std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
                 }
                 lines.push(entry);
                 if fatal {
@@ -1648,11 +1659,16 @@ fn qmp_button(down: bool) -> String {
     )
 }
 
-/// `cargo xtask test --m6` (docs/plans/M6.md step 9; grows step by step).
-pub fn run_m6(_bless: bool) -> Result<()> {
+/// `cargo xtask test --m6`: the input, window-manager and term checks
+/// (`m6check`), then the exit criterion on the real shell
+/// (docs/plans/M6.md step 9). `bless` replaces its golden images.
+pub fn run_m6(bless: bool) -> Result<()> {
     let image = build::image(build::Kind::M6, None)?;
     println!("M6 image: {}", image.summary());
-    let ok = m6_input_check(&image, 4)?;
+    let mut ok = m6_input_check(&image, 4)?;
+    let image = build::image(build::Kind::M6Shell, None)?;
+    println!("M6 shell image: {}", image.summary());
+    ok &= m6_exit_check(&image, 4, bless)?;
     if ok {
         println!("M6 checks: PASSED (reports in build/)");
         Ok(())
@@ -1664,10 +1680,11 @@ pub fn run_m6(_bless: bool) -> Result<()> {
 /// The input service: keymap and modifiers, auto-repeat, intents (m6check).
 fn m6_input_check(image: &build::Image, smp: u32) -> Result<bool> {
     let mut hook = |line: &str| -> Vec<String> {
+        let keys = |keys: &[&str], hold_ms: u32| vec![qmp_keys(keys, hold_ms)];
         if line.contains("m6check: ready for shift-a") {
-            vec![qmp_keys(&["shift", "a"], 100)]
+            keys(&["shift", "a"], 100)
         } else if line.contains("m6check: ready for held b") {
-            vec![qmp_keys(&["b"], 1500)]
+            keys(&["b"], 1500)
         } else if line.contains("m6check: ready for click") {
             vec![qmp_move(8000, 9000), qmp_button(true), qmp_button(false)]
         } else {
@@ -1717,6 +1734,12 @@ fn m6_input_check(image: &build::Image, smp: u32) -> Result<bool> {
         "m6check: term ran echo, ps and why",
     );
     check("m6check passes", "m6check: all checks passed");
+    let again = text.iter().filter(|l| l.contains("(asked again:")).count();
+    if again > 0
+        && let Some(c) = checks.iter_mut().find(|c| c.name == "m6check passes")
+    {
+        c.detail += &format!(" (input asked for again {again} time(s): QEMU dropped it)");
+    }
     exit_checks(&session, &mut checks);
     let ok = checks.iter().all(|c| c.ok);
     let report = session_report(
@@ -1729,5 +1752,282 @@ fn m6_input_check(image: &build::Image, smp: u32) -> Result<bool> {
         &checks,
     );
     print_report(&format!("m6-input-smp{smp}-report.txt"), &report, ok);
+    Ok(ok)
+}
+
+/// The QMP qcode of a character the M6 scenario types.
+fn qcode(c: char) -> String {
+    match c {
+        ' ' => "spc".into(),
+        '\n' => "ret".into(),
+        c => c.to_string(),
+    }
+}
+
+/// What the M6 exit scenario waits for, and what it then does.
+enum Act {
+    Keys(Vec<&'static str>),
+    Type(String),
+    /// A screenshot named so, of the screen with the shell's live regions
+    /// (from the line that triggered it) blanked.
+    Shot(&'static str),
+    Quit,
+}
+
+/// A screen rectangle: x, y, width, height.
+type Region = (usize, usize, usize, usize);
+
+/// The shell's live regions in a `shell: settled` line.
+fn live_regions(line: &str) -> Vec<Region> {
+    let Some(rest) = line.split("(live").nth(1) else {
+        return Vec::new();
+    };
+    rest.trim_end_matches(')')
+        .split_whitespace()
+        .filter_map(|r| {
+            let v: Vec<usize> = r.split(',').filter_map(|n| n.parse().ok()).collect();
+            (v.len() == 4).then(|| (v[0], v[1], v[2], v[3]))
+        })
+        .collect()
+}
+
+fn blank(img: &mut Rgb, regions: &[Region]) {
+    for &(x, y, w, h) in regions {
+        for row in y..(y + h).min(img.height) {
+            for col in x..(x + w).min(img.width) {
+                let i = (row * img.width + col) * 3;
+                img.data[i..i + 3].fill(0);
+            }
+        }
+    }
+}
+
+/// The M6 exit criterion on the real shell, driven by keys through QMP:
+/// `Super+Space`, type `term`, `Enter`: a terminal in the current task;
+/// `ps`, `why <its pid>` (`UserIntent`), `clear`; `Super+N` makes task 2,
+/// `Super+1`, `Super+Shift+2` moves the window there, `Super+2` shows it.
+/// Golden screenshots (live statistics blanked) after typing `term`, once
+/// the terminal is up, and after the move. Key-to-glyph latency (median)
+/// at most 1 frame + 2 ms on hardware acceleration; reported under TCG.
+fn m6_exit_check(image: &build::Image, smp: u32, bless: bool) -> Result<bool> {
+    let shots_dir = root().join("build");
+    let shot_path = |name: &str| shots_dir.join(format!("m6-{name}.ppm"));
+    for name in ["command", "term", "moved"] {
+        let _ = std::fs::remove_file(shot_path(name));
+    }
+    let mut step = 0usize;
+    let mut pid = String::new();
+    let mut glyph_reports = 0;
+    let mut live: Vec<(&'static str, Vec<Region>)> = Vec::new();
+    let mut hook = |line: &str| -> Vec<String> {
+        if let Some(p) = line
+            .split("shell: started term as window 1 in task 1 (pid ")
+            .nth(1)
+        {
+            pid = p.trim_end_matches(')').to_string();
+        }
+        if line.contains("term: key-to-glyph") {
+            glyph_reports += 1;
+        }
+        let settled = |what: &str| line.contains("shell: settled") && line.contains(what);
+        let acts: Vec<Act> = match step {
+            0 if settled("command closed") => vec![Act::Keys(vec!["meta_l", "spc"])],
+            1 if settled("command open \"\"") => vec![Act::Type("term".into())],
+            2 if settled("command open \"term\"") => {
+                vec![Act::Shot("command"), Act::Keys(vec!["ret"])]
+            }
+            3 if settled("task 1 of 1, 1 window(s), command closed") => {
+                vec![Act::Shot("term"), Act::Type("ps\n".into())]
+            }
+            4 if glyph_reports == 1 => vec![Act::Type(format!("why {pid}\n"))],
+            5 if glyph_reports == 2 => vec![Act::Type("clear\n".into())],
+            6 if glyph_reports == 3 => vec![Act::Keys(vec!["meta_l", "n"])],
+            7 if settled("task 2 of 2, 0 window(s)") => vec![Act::Keys(vec!["meta_l", "1"])],
+            8 if settled("task 1 of 2, 1 window(s)") => {
+                vec![Act::Keys(vec!["meta_l", "shift", "2"])]
+            }
+            9 if settled("task 1 of 2, 0 window(s)") => vec![Act::Keys(vec!["meta_l", "2"])],
+            10 if settled("task 2 of 2, 1 window(s)") => vec![Act::Shot("moved"), Act::Quit],
+            _ => return Vec::new(),
+        };
+        step += 1;
+        let mut commands = Vec::new();
+        for act in acts {
+            match act {
+                Act::Keys(keys) => commands.push(qmp_keys(&keys, 80)),
+                Act::Type(text) => {
+                    // One key at a time, as fast as a quick typist, so
+                    // QEMU never holds two at once.
+                    for c in text.chars() {
+                        commands.push(qmp_keys(&[&qcode(c)], 40));
+                        commands.push("sleep:120".into());
+                    }
+                }
+                Act::Shot(name) => {
+                    // Let apps draw what the shell placed.
+                    commands.push("sleep:1500".into());
+                    live.push((name, live_regions(line)));
+                    let file = shot_path(name).to_string_lossy().replace('\\', "\\\\");
+                    commands.push(format!(
+                        "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}"
+                    ));
+                }
+                Act::Quit => commands.push("{\"execute\":\"quit\"}".into()),
+            }
+        }
+        commands
+    };
+    let session = boot_with(&image.path, smp, false, Duration::from_secs(180), &mut hook)?;
+    let text: Vec<&str> = session.lines.iter().map(|(_, l)| l.as_str()).collect();
+    let find = |s: &str| {
+        text.iter()
+            .find(|l| l.contains(s))
+            .map(|l| l.trim().to_string())
+    };
+    let mut checks = Vec::new();
+    let mut check = |name: &'static str, found: Option<String>, missing: &str| {
+        checks.push(Check {
+            name,
+            ok: found.is_some(),
+            detail: found.unwrap_or_else(|| format!("no line {missing:?}")),
+        })
+    };
+    check(
+        "Super+Space opens the Command surface; typing \"term\" lists it",
+        find("command open \"term\""),
+        "shell: settled ... command open \"term\"",
+    );
+    check(
+        "Enter starts term in the current task",
+        find("shell: started term as window 1 in task 1"),
+        "shell: started term as window 1 in task 1",
+    );
+    let ps_lists_term = text
+        .iter()
+        .skip_while(|l| !l.contains("term: $ ps"))
+        .take_while(|l| !l.contains("key-to-glyph"))
+        .find(|l| l.starts_with("term:") && l.contains(" term ") && l.contains("UserIntent"))
+        .map(|l| l.trim().to_string());
+    check(
+        "ps lists term, started by a user intent",
+        ps_lists_term,
+        "term: <pid> term UserIntent ... after term: $ ps",
+    );
+    check(
+        "term's provenance (why on its own pid) shows UserIntent",
+        find("term: cause UserIntent"),
+        "term: cause UserIntent",
+    );
+    check(
+        "Super+N makes task 2 and Super+Shift+2 moves the window there",
+        find("task 2 of 2, 1 window(s)"),
+        "shell: settled ... task 2 of 2, 1 window(s)",
+    );
+    // Golden screenshots.
+    for (name, regions) in &live {
+        let golden_path = root()
+            .join("tests")
+            .join("golden")
+            .join(format!("m6-{name}.png"));
+        let screen = std::fs::read(shot_path(name))
+            .map_err(|e| e.to_string())
+            .and_then(|b| crate::screen::Rgb::parse_ppm(&b));
+        let (ok, detail) = match screen {
+            Err(e) => (false, format!("no screenshot: {e}")),
+            Ok(mut actual) => {
+                blank(&mut actual, regions);
+                if bless {
+                    actual.save_png(&golden_path)?;
+                    (true, format!("blessed {}", golden_path.display()))
+                } else {
+                    match crate::screen::Rgb::load_png(&golden_path) {
+                        Ok(g) if g == actual => (
+                            true,
+                            format!(
+                                "tests/golden/m6-{name}.png, exact match ({} live region(s) blanked)",
+                                regions.len()
+                            ),
+                        ),
+                        Ok(g) => {
+                            let differ = g
+                                .data
+                                .chunks(3)
+                                .zip(actual.data.chunks(3))
+                                .filter(|(a, b)| a != b)
+                                .count();
+                            let out = root().join("build").join(format!("m6-{name}-actual.png"));
+                            let _ = actual.save_png(&out);
+                            (
+                                false,
+                                format!(
+                                    "{differ} pixels differ (actual saved as {})",
+                                    out.display()
+                                ),
+                            )
+                        }
+                        Err(e) => (false, format!("cannot load the golden image: {e}")),
+                    }
+                }
+            }
+        };
+        checks.push(Check {
+            name: match *name {
+                "command" => "screen with \"term\" typed matches its golden image",
+                "term" => "screen with the terminal up matches its golden image",
+                _ => "screen after the move to task 2 matches its golden image",
+            },
+            ok,
+            detail,
+        });
+    }
+    if live.len() < 3 {
+        checks.push(Check {
+            name: "all three golden screenshots taken",
+            ok: false,
+            detail: format!("{} taken (the scenario stopped at step {step})", live.len()),
+        });
+    }
+    // Key-to-glyph latency: the medians term reported.
+    let medians: Vec<u64> = text
+        .iter()
+        .filter_map(|l| l.split("median ").nth(1))
+        .filter_map(|r| r.split(" us").next()?.parse().ok())
+        .collect();
+    let worst_median = medians.iter().copied().max();
+    let accelerated = qemu::accelerated();
+    checks.push(Check {
+        name: "key-to-glyph latency at most 1 frame + 2 ms (18.7 ms) with acceleration",
+        ok: worst_median.is_some_and(|m| !accelerated || m <= 18_700),
+        detail: match worst_median {
+            Some(_) => format!(
+                "medians {medians:?} us{}",
+                if accelerated {
+                    ""
+                } else {
+                    " (TCG: reported, not checked)"
+                }
+            ),
+            None => "term reported no key-to-glyph line".into(),
+        },
+    });
+    checks.push(Check {
+        name: "the scenario ends (QMP quit) within the timeout",
+        ok: session.failure.is_none() && step == 11,
+        detail: session
+            .failure
+            .clone()
+            .unwrap_or_else(|| format!("{:.1} s, reached step {step} of 11", session.elapsed)),
+    });
+    let ok = checks.iter().all(|c| c.ok);
+    let report = session_report(
+        &format!(
+            "VROS M6 exit criterion (shell, term, tasks), {smp} CPU(s) ({})\nimage sha256 {}",
+            accel_label(),
+            image.sha256
+        ),
+        &session,
+        &checks,
+    );
+    print_report(&format!("m6-exit-smp{smp}-report.txt"), &report, ok);
     Ok(ok)
 }

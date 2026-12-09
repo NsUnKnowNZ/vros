@@ -67,8 +67,7 @@ fn main() -> i32 {
 fn next(ch: Handle, deadline: u64) -> Result<(Record, Option<Handle>), &'static str> {
     let mut buf = [0u8; Record::SIZE];
     let mut handles = [0; 1];
-    let got = sys::channel_recv(ch, &mut buf, &mut handles, deadline)
-        .map_err(|_| "no input record within 10 s")?;
+    let got = sys::channel_recv(ch, &mut buf, &mut handles, deadline).map_err(|_| NO_RECORD)?;
     if got.bytes != Record::SIZE {
         return Err("an input message is not one record");
     }
@@ -78,14 +77,43 @@ fn next(ch: Handle, deadline: u64) -> Result<(Record, Option<Handle>), &'static 
     ))
 }
 
+const NO_RECORD: &str = "no input record within 10 s";
+
+/// Asks the harness for input (`ready for {what}`) and runs `step`; if no
+/// record at all arrives in 5 s, asks once more: QEMU on a loaded TCG host
+/// sometimes drops injected events while the guest is busy (seen in CI).
+fn ask<T>(
+    what: &str,
+    mut step: impl FnMut(u64) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    println!("m6check: ready for {what}");
+    match step(clock_ns() + 5_000_000_000) {
+        Err(NO_RECORD) => {
+            println!("m6check: ready for {what} (asked again: nothing arrived in 5 s)");
+            step(clock_ns() + 10_000_000_000)
+        }
+        other => other,
+    }
+}
+
 fn check() -> Result<(), &'static str> {
     let input = env::capability("connect:input").ok_or("no input connection")?;
     let mut buf = *b"sync";
     sys::channel_call(input, &mut buf, 4, &mut [], 0, clock_ns() + 5_000_000_000)
         .map_err(|_| "the input service does not answer")?;
     // 1. Shift+A.
-    println!("m6check: ready for shift-a");
-    let deadline = clock_ns() + 10_000_000_000;
+    let (latency_us, intent) = ask("shift-a", |deadline| shift_a(input, deadline))?;
+    println!("m6check: typed 'A' with Shift ({latency_us} us from the driver to here)");
+    // 2. The intent makes a spawn UserIntent.
+    spawn_with(intent)?;
+    // 3. A held key repeats, without intents.
+    let repeats = ask("held b", |deadline| held_b(input, deadline))?;
+    println!("m6check: held b repeated {repeats} times");
+    // 4. A click.
+    ask("click", |deadline| click(input, deadline))
+}
+
+fn shift_a(input: Handle, deadline: u64) -> Result<(u64, Handle), &'static str> {
     let mut typed = None;
     let mut released = false;
     while !released {
@@ -108,13 +136,10 @@ fn check() -> Result<(), &'static str> {
         }
         released = typed.is_some() && r.usage == 0x04 && r.flags & flag::PRESSED == 0;
     }
-    let (latency_us, intent) = typed.ok_or("no press of A")?;
-    println!("m6check: typed 'A' with Shift ({latency_us} us from the driver to here)");
-    // 2. The intent makes a spawn UserIntent.
-    spawn_with(intent)?;
-    // 3. A held key repeats, without intents.
-    println!("m6check: ready for held b");
-    let deadline = clock_ns() + 10_000_000_000;
+    typed.ok_or("no press of A")
+}
+
+fn held_b(input: Handle, deadline: u64) -> Result<u32, &'static str> {
     let (mut presses, mut repeats) = (0, 0);
     loop {
         let (r, intent) = next(input, deadline)?;
@@ -136,10 +161,10 @@ fn check() -> Result<(), &'static str> {
         println!("m6check: b: {presses} presses, {repeats} repeats");
         return Err("a held key did not repeat");
     }
-    println!("m6check: held b repeated {repeats} times");
-    // 4. A click.
-    println!("m6check: ready for click");
-    let deadline = clock_ns() + 10_000_000_000;
+    Ok(repeats)
+}
+
+fn click(input: Handle, deadline: u64) -> Result<(), &'static str> {
     let mut moved = false;
     loop {
         let (r, intent) = next(input, deadline)?;

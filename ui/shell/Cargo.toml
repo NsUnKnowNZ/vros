@@ -1,6 +1,6 @@
 [package]
 name = "vros-shell"
-description = "The shell's surfaces (DESIGN.md §6): the rail and the Command surface, drawn from tokens on any Platform."
+description = "The shell (DESIGN.md §6): rail, tasks and windows on the grid, the Command surface and the switcher, drawn from tokens on any Platform."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 libm = "0.2"
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 vros-ui = { path = "../ui" }
 
 [lints]

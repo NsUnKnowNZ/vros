@@ -6,7 +6,7 @@
 #![forbid(unsafe_code)]
 
 use platform_host::HostPlatform;
-use vros_shell::{Fonts, Shell};
+use vros_shell::{Fonts, NoApps, Shell};
 use vros_ui::Paint;
 use vros_ui::platform::{Event, Platform};
 use vros_ui::text::Font;
@@ -14,6 +14,7 @@ use vros_ui::tokens::Tokens;
 
 const SANS: &[u8] = include_bytes!("../../../assets/fonts/IBMPlexSans-Variable.ttf");
 const MONO: &[u8] = include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf");
+const APPS: &str = include_str!("../../../system/apps.toml");
 
 struct Args {
     scale: f32,
@@ -58,7 +59,8 @@ pub fn headless_frame(size: (u32, u32), scale: f32) -> Result<Vec<u32>, String> 
     let background = Paint::from(&tokens.surface.sunken);
     let mut p = HostPlatform::headless(size.0, size.1, scale, background);
     let fonts = fonts()?;
-    let _shell = Shell::start(&mut p, tokens, fonts).map_err(|e| format!("{e:?}"))?;
+    let _shell =
+        Shell::start(&mut p, tokens, fonts, Vec::new(), true).map_err(|e| format!("{e:?}"))?;
     p.request_frame();
     p.next_event(Some(0));
     Ok(p.frame().to_vec())
@@ -96,17 +98,23 @@ fn run() -> Result<(), String> {
     let background = Paint::from(&tokens.surface.sunken);
     let title = format!("VROS shell ({}x{}, scale {})", a.size.0, a.size.1, a.scale);
     let mut p = HostPlatform::window(&title, a.size.0, a.size.1, a.scale, background)?;
-    let mut shell = Shell::start(&mut p, tokens, fonts()?).map_err(|e| format!("{e:?}"))?;
+    // The apps list shows in the Command surface; starting one needs VROS.
+    let apps = vros_shell::command::parse_apps(APPS)?;
+    let mut shell =
+        Shell::start(&mut p, tokens, fonts()?, apps, true).map_err(|e| format!("{e:?}"))?;
     loop {
-        match p.next_event(None) {
+        let deadline = shell.deadline(p.now_ns());
+        match p.next_event(deadline) {
             Some(Event::Close) => return Ok(()),
             Some(e) => {
-                if !shell.handle(&mut p, e) {
+                if !shell.handle(&mut p, &mut NoApps, e) {
                     return Ok(());
                 }
             }
             None => {}
         }
+        let now = p.now_ns();
+        shell.tick(&mut p, now);
     }
 }
 

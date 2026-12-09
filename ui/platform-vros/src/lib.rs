@@ -377,6 +377,19 @@ impl Platform for VrosPlatform {
         self.call(req.bytes(), &mut []).map(|_| ())
     }
 
+    /// Through `MOVE_ANY`: the window manager's own surfaces only (others
+    /// get `Invalid`, after the display's `AccessDenied`).
+    fn move_to(
+        &mut self,
+        surface: SurfaceId,
+        x: i32,
+        y: i32,
+        duration_ms: u32,
+        curve: [f32; 4],
+    ) -> Result<(), Error> {
+        self.move_any(surface.0, x, y, duration_ms, curve)
+    }
+
     fn request_frame(&mut self) {
         self.frame_requested = true;
     }

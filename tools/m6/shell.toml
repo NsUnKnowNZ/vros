@@ -1,0 +1,59 @@
+# Manifest of the M6 exit image (`cargo xtask test --m6`, docs/plans/M6.md
+# step 9): the system's services with the real shell; the harness drives
+# it with keys through QMP, takes screenshots and ends the run itself.
+
+[[service]]
+name = "fs"
+image = "bin/fs"
+reason = "file service for the boot archive"
+args = ["{boot-archive}", "{accept}"]
+capabilities = ["boot-archive", "accept"]
+restart = "always"
+threads = 4
+
+[[service]]
+name = "devmgr"
+image = "bin/devmgr"
+reason = "finds devices and starts their drivers"
+capabilities = ["pci-root", "boot-archive", "spawn", "accept", "sched-control"]
+restart = "always"
+memory_mib = 256
+processes = 8
+
+[[service]]
+name = "input"
+image = "bin/input"
+reason = "keyboard and pointer events, the keymap and intents"
+capabilities = ["connect:devmgr", "accept", "intent-mint", "boot-archive"]
+depends = ["devmgr"]
+restart = "always"
+
+[[service]]
+name = "shell"
+image = "bin/shell"
+reason = "tasks, windows, the rail, the Command surface and the switcher"
+capabilities = ["boot-archive", "connect:devmgr", "connect:input", "spawn", "inspect"]
+depends = ["devmgr", "input"]
+restart = "never"
+memory_mib = 256
+processes = 9
+
+[[driver]]
+name = "input-virtio"
+image = "bin/input-virtio"
+pci = { vendor = 0x1af4, device = 0x1052 }
+provides = "input"
+
+[[driver]]
+name = "input-ps2"
+image = "bin/input-ps2"
+legacy = "i8042"
+provides = "input"
+
+[[driver]]
+name = "display"
+image = "bin/display"
+pci = { vendor = 0x1af4, device = 0x1050 }
+provides = "display"
+memory_mib = 96
+reserve = { budget_us = 4000, period_us = 16667 }

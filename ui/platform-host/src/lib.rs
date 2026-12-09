@@ -404,6 +404,22 @@ impl Platform for HostPlatform {
         Ok(())
     }
 
+    fn move_to(
+        &mut self,
+        surface: SurfaceId,
+        x: i32,
+        y: i32,
+        _duration_ms: u32,
+        _curve: [f32; 4],
+    ) -> Result<(), Error> {
+        let s = self
+            .surfaces
+            .get((surface.0 as usize).wrapping_sub(1))
+            .ok_or(Error::Invalid)?;
+        let p = s.placement.ok_or(Error::Invalid)?;
+        self.place(surface, Placement { x, y, ..p })
+    }
+
     fn request_frame(&mut self) {
         self.frame_requested = true;
     }

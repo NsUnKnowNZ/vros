@@ -28,14 +28,19 @@ capabilities = ["connect:devmgr", "accept", "intent-mint", "boot-archive"]
 depends = ["devmgr"]
 restart = "always"
 
+# The window manager (the display lets the client named "shell" be one).
+# Apps it starts run in one account per task below its own, so its limits
+# cover them.
 [[service]]
 name = "shell"
 image = "bin/shell"
-reason = "the rail and the Command surface"
-capabilities = ["boot-archive", "connect:devmgr"]
-depends = ["devmgr"]
+reason = "tasks, windows, the rail, the Command surface and the switcher"
+args = ["--command-open"]
+capabilities = ["boot-archive", "connect:devmgr", "connect:input", "spawn", "inspect"]
+depends = ["devmgr", "input"]
 restart = "always"
-memory_mib = 64
+memory_mib = 256
+processes = 9
 
 [[driver]]
 name = "blk-virtio"

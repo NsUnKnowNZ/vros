@@ -40,6 +40,10 @@ const TESTS: &[Test] = &[
     ("sched::ping_pong", ping_pong),
     ("wait::deadline_times_out", wait_timeout),
     ("waitset::reports_ready_members", waitset_ready),
+    (
+        "irq::vectors_are_never_shared",
+        crate::irq::ktest_vectors_unique,
+    ),
 ];
 
 fn order_for() -> Result<(), &'static str> {

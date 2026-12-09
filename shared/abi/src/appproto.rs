@@ -9,6 +9,8 @@
 //!   pixels, its window's content surface should have now (sent first, and
 //!   again when the window changes size; the app makes a new surface).
 //! - [`CLOSE`]: the window was closed (`Super+W`); the app should end.
+//! - [`TASK`] `(colour)`: its window moved to a task with this colour
+//!   (index on the task colour wheel); focus marks it draws use it.
 //!
 //! App to shell:
 //! - [`TITLE`]: its window's title, UTF-8.
@@ -18,6 +20,7 @@
 pub const KEY: u32 = 1;
 pub const SIZE: u32 = 2;
 pub const CLOSE: u32 = 3;
+pub const TASK: u32 = 4;
 pub const TITLE: u32 = 16;
 
 /// Most bytes in one message.

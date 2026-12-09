@@ -139,6 +139,17 @@ impl<'a> Canvas<'a> {
         &mut self.pixels[start + x0 as usize..start + x1 as usize]
     }
 
+    /// Makes `rect` fully transparent (replacing what was there).
+    pub fn clear(&mut self, rect: Rect) {
+        let r = rect.intersect(&self.clip);
+        if r.is_empty() {
+            return;
+        }
+        for y in r.y..r.bottom() {
+            self.row(y, r.x, r.right()).fill(0);
+        }
+    }
+
     /// Fills `rect` with `paint` (blended unless opaque).
     pub fn fill(&mut self, rect: Rect, paint: Paint) {
         let r = rect.intersect(&self.clip);

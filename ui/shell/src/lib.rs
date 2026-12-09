@@ -1,19 +1,36 @@
-//! The shell (DESIGN.md §6.1). Milestone 5 shows two of its surfaces: the
-//! rail (a 4 px strip on the left edge, one segment per task, the current
-//! one lit in its colour) and the Command surface, empty (its input line
-//! with the placeholder). Everything is drawn from design tokens at the
-//! output's scale, on any [`Platform`]: `platform-vros` on VROS,
-//! `platform-host` in a window on the development machine.
+//! The shell (DESIGN.md §6): the rail (a 4 px strip on the left edge, one
+//! segment per task, the current one lit in its colour), tasks whose
+//! windows sit on a 12-column grid with hairline frames and title strips
+//! (M6), the Command surface (`Super+Space`) and the switcher
+//! (`Super+Tab`). Everything is drawn from design tokens at the output's
+//! scale, on any [`Platform`]: `platform-vros` on VROS, `platform-host` in
+//! a window on the development machine. What only a system can do (start
+//! apps, hand them keys, place their content) goes through [`Host`].
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
-use vros_ui::platform::{Error, Event, Output, Placement, Platform, SurfaceId};
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use alloc::vec::Vec;
+use vros_ui::platform::{Error, Event, Key, Output, Placement, Platform, SurfaceId, modifier};
 use vros_ui::text::{Font, Rasterizer, Style, shape};
 use vros_ui::tokens::{Color, Tokens};
 use vros_ui::{Canvas, Paint, Rect, Scale};
 
+pub mod command;
+pub mod geometry;
+pub mod model;
+
+pub use command::{App, Group, Item};
+use geometry::Grid;
+use model::{Dir, Model, WinId};
+
+#[cfg(test)]
+mod model_tests;
+#[cfg(test)]
+mod shell_tests;
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +44,40 @@ const SEGMENT: f32 = 40.0;
 const COMMAND_TOP: f32 = 0.2;
 /// Font numbers in the glyph cache.
 const SANS: usize = 0;
+/// What the switcher's input line shows while empty.
+pub const SWITCHER_PLACEHOLDER: &str = "Switch to a window: type to filter";
+/// Most result rows the Command surface and the switcher show.
+pub const MAX_ROWS: usize = 8;
+/// Stacking: windows (frame, then content above it), rail, Command.
+const Z_WINDOWS: i32 = 100;
+const Z_RAIL: i32 = 1000;
+const Z_COMMAND: i32 = 2000;
+const Z_POINTER: i32 = 3000;
+
+/// HID usages (keyboard page) the shell acts on.
+pub mod usage {
+    pub const A: u16 = 0x04;
+    pub const Z: u16 = 0x1D;
+    pub const H: u16 = 0x0B;
+    pub const L: u16 = 0x0F;
+    pub const N: u16 = 0x11;
+    pub const W: u16 = 0x1A;
+    pub const ONE: u16 = 0x1E;
+    pub const NINE: u16 = 0x26;
+    pub const ENTER: u16 = 0x28;
+    pub const ESCAPE: u16 = 0x29;
+    pub const BACKSPACE: u16 = 0x2A;
+    pub const TAB: u16 = 0x2B;
+    pub const SPACE: u16 = 0x2C;
+    pub const LEFT_BRACKET: u16 = 0x2F;
+    pub const RIGHT_BRACKET: u16 = 0x30;
+    pub const RIGHT: u16 = 0x4F;
+    pub const LEFT: u16 = 0x50;
+    pub const DOWN: u16 = 0x51;
+    pub const UP: u16 = 0x52;
+    pub const LEFT_SUPER: u16 = 0xE3;
+    pub const RIGHT_SUPER: u16 = 0xE7;
+}
 
 /// The fonts the shell draws with (IBM Plex, DESIGN.md §7).
 pub struct Fonts<'a> {
@@ -76,6 +127,62 @@ pub fn draw_rail(c: &mut Canvas<'_>, t: &Tokens, scale: f32, tasks: usize, curre
     }
 }
 
+/// One row of a list under the input line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// A heading drawn above the row when it differs from the row
+    /// before's.
+    pub group: Option<Group>,
+    pub name: String,
+    pub detail: String,
+    /// A task colour swatch before the name.
+    pub hue: Option<usize>,
+}
+
+/// Heights of the parts of a panel, physical px.
+struct PanelMetrics {
+    input: i32,
+    row: i32,
+    heading: i32,
+    pad: i32,
+}
+
+impl PanelMetrics {
+    fn new(t: &Tokens, scale: f32) -> Self {
+        let s = Scale(scale);
+        PanelMetrics {
+            input: s.px(2.0 * t.space[5] + t.scale.body.line_height),
+            row: s.px(t.scale.body.line_height + t.space[3]),
+            heading: s.px(t.scale.caption.line_height + t.space[2]),
+            pad: s.px(t.space[3]),
+        }
+    }
+
+    /// The panel's height with `rows` (headings counted).
+    fn height(&self, rows: &[Row]) -> i32 {
+        if rows.is_empty() {
+            return self.input;
+        }
+        let headings = headings(rows).count() as i32;
+        self.input + self.pad + headings * self.heading + rows.len() as i32 * self.row + self.pad
+    }
+}
+
+/// The rows that start a new group.
+fn headings(rows: &[Row]) -> impl Iterator<Item = (usize, Group)> + '_ {
+    rows.iter().enumerate().filter_map(|(i, r)| {
+        let g = r.group?;
+        (i == 0 || rows[i - 1].group != Some(g)).then_some((i, g))
+    })
+}
+
+/// The tallest a panel gets: the input line, two headings and
+/// [`MAX_ROWS`] rows.
+pub fn panel_max_height(t: &Tokens, scale: f32) -> i32 {
+    let m = PanelMetrics::new(t, scale);
+    m.input + 2 * m.pad + 2 * m.heading + MAX_ROWS as i32 * m.row
+}
+
 /// The empty Command surface: a raised panel with a hairline edge, the
 /// prompt, the caret in the current task's colour, and the placeholder.
 pub fn draw_command(
@@ -86,30 +193,57 @@ pub fn draw_command(
     raster: &mut Rasterizer,
     task: usize,
 ) {
+    draw_panel(c, t, scale, fonts, raster, task, "", PLACEHOLDER, &[], 0);
+}
+
+fn body_style(t: &Tokens, scale: f32) -> Style {
+    Style {
+        size: t.scale.body.size * scale,
+        weight: t.scale.body.weight,
+        tabular: false,
+    }
+}
+
+/// A panel (the Command surface or the switcher): the input line with the
+/// prompt, `query` (or `placeholder` while it is empty) and the caret in
+/// task `task`'s colour; below it `rows`, `selected` highlighted. Clears
+/// the rest of the canvas.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_panel(
+    c: &mut Canvas<'_>,
+    t: &Tokens,
+    scale: f32,
+    fonts: &Fonts<'_>,
+    raster: &mut Rasterizer,
+    task: usize,
+    query: &str,
+    placeholder: &str,
+    rows: &[Row],
+    selected: usize,
+) {
     let s = Scale(scale);
-    let (w, h) = (c.width(), c.height());
-    let all = Rect::new(0, 0, w, h);
-    c.fill(all, Paint(0));
+    let m = PanelMetrics::new(t, scale);
+    let w = c.width();
+    c.clear(Rect::new(0, 0, w, c.height()));
+    let panel = Rect::new(0, 0, w, m.height(rows).min(c.height()));
     let radius = s.px(t.radius.large);
     let hair = 1;
-    c.fill_rounded(all, radius, Paint::from(&t.line.hairline));
+    c.fill_rounded(panel, radius, Paint::from(&t.line.hairline));
     c.fill_rounded(
-        Rect::new(hair, hair, w - 2 * hair, h - 2 * hair),
+        Rect::new(hair, hair, w - 2 * hair, panel.h - 2 * hair),
         (radius - hair).max(0),
         Paint::from(&t.surface.overlay),
     );
 
-    let body = t.scale.body;
-    let style = Style {
-        size: body.size * scale,
-        weight: body.weight,
-        tabular: false,
-    };
-    let m = fonts.sans.metrics(style.size);
+    let style = body_style(t, scale);
+    let metrics = fonts.sans.metrics(style.size);
     let pad = s.px(t.space[5]);
-    let line_h = s.px(body.line_height);
-    // Centre the ascent-to-descent box in the line.
-    let baseline = pad + libm::roundf((line_h as f32 + m.ascent - m.descent) / 2.0) as i32;
+    let line_h = s.px(t.scale.body.line_height);
+    // Centre the ascent-to-descent box in a line of height `h` at `top`.
+    let baseline_in = |top: i32, h: i32, m: &vros_ui::text::LineMetrics| {
+        top + libm::roundf((h as f32 + m.ascent - m.descent) / 2.0) as i32
+    };
+    let baseline = baseline_in(pad, line_h, &metrics);
     let mut x = pad as f32;
     let prompt = shape(&fonts.sans, PROMPT, style);
     c.text(
@@ -123,36 +257,294 @@ pub fn draw_command(
         Paint::from(&t.text.secondary),
     );
     x += prompt.width + s.px(t.space[3]) as f32;
-    // The caret: focus stroke wide, cap height plus a little above and
-    // below, in the task's colour (focus ring = "task").
+    if !query.is_empty() {
+        let typed = shape(&fonts.sans, query, style);
+        c.text(
+            raster,
+            SANS,
+            &fonts.sans,
+            style,
+            &typed,
+            x,
+            baseline,
+            Paint::from(&t.text.primary),
+        );
+        x += typed.width + s.px(t.space[1]) as f32;
+    }
+    // The caret: focus stroke wide, ascent plus descent tall, in the
+    // task's colour (focus ring = "task").
     let caret_w = s.px(t.stroke_focus).max(1);
-    let caret_h = libm::roundf(m.ascent + m.descent) as i32;
+    let caret_h = libm::roundf(metrics.ascent + metrics.descent) as i32;
     let caret_x = libm::roundf(x) as i32;
     c.fill(
         Rect::new(
             caret_x,
-            baseline - libm::roundf(m.ascent) as i32,
+            baseline - libm::roundf(metrics.ascent) as i32,
             caret_w,
             caret_h,
         ),
         Paint::from(&caret_color(t, task)),
     );
-    x = (caret_x + caret_w + s.px(t.space[2])) as f32;
-    let placeholder = shape(&fonts.sans, PLACEHOLDER, style);
+    if query.is_empty() {
+        x = (caret_x + caret_w + s.px(t.space[2])) as f32;
+        let placeholder = shape(&fonts.sans, placeholder, style);
+        c.text(
+            raster,
+            SANS,
+            &fonts.sans,
+            style,
+            &placeholder,
+            x,
+            baseline,
+            Paint::from(&t.text.muted),
+        );
+    }
+    if rows.is_empty() {
+        return;
+    }
+    // The list.
+    c.fill(
+        Rect::new(hair, m.input, w - 2 * hair, 1),
+        Paint::from(&t.line.hairline),
+    );
+    let caption = Style {
+        size: t.scale.caption.size * scale,
+        weight: t.scale.caption.weight,
+        tabular: false,
+    };
+    let caption_m = fonts.sans.metrics(caption.size);
+    let inner = s.px(t.space[3]);
+    let mut y = m.input + m.pad;
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(g) = row.group
+            && (i == 0 || rows[i - 1].group != Some(g))
+        {
+            let b = baseline_in(y, m.heading, &caption_m);
+            let label = shape(&fonts.sans, g.label(), caption);
+            c.text(
+                raster,
+                SANS,
+                &fonts.sans,
+                caption,
+                &label,
+                pad as f32,
+                b,
+                Paint::from(&t.text.muted),
+            );
+            y += m.heading;
+        }
+        if i == selected {
+            c.fill_rounded(
+                Rect::new(inner, y, w - 2 * inner, m.row),
+                s.px(t.radius.small),
+                Paint::from(&t.focus.selection),
+            );
+        }
+        let b = baseline_in(y, m.row, &metrics);
+        let mut x = pad as f32;
+        if let Some(hue) = row.hue {
+            let side = s.px(t.space[3]);
+            c.fill_rounded(
+                Rect::new(pad, y + (m.row - side) / 2, side, side),
+                s.px(t.radius.small) / 2,
+                Paint::from(&t.task.color(hue)),
+            );
+            x += (side + s.px(t.space[3])) as f32;
+        }
+        let name = shape(&fonts.sans, &row.name, style);
+        c.text(
+            raster,
+            SANS,
+            &fonts.sans,
+            style,
+            &name,
+            x,
+            b,
+            Paint::from(&t.text.primary),
+        );
+        x += name.width + s.px(t.space[4]) as f32;
+        let detail = shape(&fonts.sans, &row.detail, style);
+        c.text(
+            raster,
+            SANS,
+            &fonts.sans,
+            style,
+            &detail,
+            x,
+            b,
+            Paint::from(&t.text.secondary),
+        );
+        y += m.row;
+    }
+}
+
+/// A window frame of the canvas's size: the hairline edge with the
+/// window radius, the title strip with `title` on the left and `stats`
+/// (tabular figures) on the right, and, when focused, a 2 px mark in the
+/// task's colour on the left edge. The content area is left to the app's
+/// surface, placed above it.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_frame(
+    c: &mut Canvas<'_>,
+    t: &Tokens,
+    scale: f32,
+    grid: &Grid,
+    fonts: &Fonts<'_>,
+    raster: &mut Rasterizer,
+    title: &str,
+    stats: &str,
+    focus: Option<usize>,
+) {
+    let s = Scale(scale);
+    let (w, h) = (c.width(), c.height());
+    let all = Rect::new(0, 0, w, h);
+    c.clear(all);
+    let hair = 1;
+    c.fill_rounded(all, grid.radius, Paint::from(&t.line.hairline));
+    c.fill_rounded(
+        Rect::new(hair, hair, w - 2 * hair, h - 2 * hair),
+        (grid.radius - hair).max(0),
+        Paint::from(&t.surface.raised),
+    );
+    c.fill(
+        Rect::new(hair, grid.strip - 1, w - 2 * hair, 1),
+        Paint::from(&t.line.hairline),
+    );
+    let style = Style {
+        size: t.scale.small.size * scale,
+        weight: t.scale.small.weight,
+        tabular: false,
+    };
+    let m = fonts.sans.metrics(style.size);
+    let baseline = libm::roundf((grid.strip as f32 + m.ascent - m.descent) / 2.0) as i32;
+    let pad = s.px(t.space[4]);
+    let stats_line = shape(
+        &fonts.sans,
+        stats,
+        Style {
+            tabular: true,
+            ..style
+        },
+    );
+    let stats_x = w as f32 - pad as f32 - stats_line.width;
+    c.set_clip(Rect::new(0, 0, (stats_x as i32 - pad).max(0), h));
+    let title_line = shape(&fonts.sans, title, style);
     c.text(
         raster,
         SANS,
         &fonts.sans,
         style,
-        &placeholder,
-        x,
+        &title_line,
+        pad as f32,
         baseline,
-        Paint::from(&t.text.muted),
+        Paint::from(&t.text.primary),
     );
+    c.set_clip(all);
+    c.text(
+        raster,
+        SANS,
+        &fonts.sans,
+        Style {
+            tabular: true,
+            ..style
+        },
+        &stats_line,
+        stats_x,
+        baseline,
+        Paint::from(&t.text.secondary),
+    );
+    if let Some(hue) = focus {
+        let mark = s.px(t.stroke_focus).max(1);
+        c.fill(
+            Rect::new(0, grid.radius, mark, (h - 2 * grid.radius).max(0)),
+            Paint::from(&t.task.color(hue)),
+        );
+    }
+}
+
+/// The pointer: a wedge pointing up-left, light with a dark edge, its tip
+/// at (0, 0).
+pub fn draw_pointer(c: &mut Canvas<'_>, t: &Tokens) {
+    let (w, h) = (c.width(), c.height());
+    c.clear(Rect::new(0, 0, w, h));
+    let edge = Paint::from(&t.text.inverse);
+    let body = Paint::from(&t.text.primary);
+    let width = |r: i32| ((r as f32 * 0.62) as i32 + 1).min(w);
+    for r in 0..h {
+        c.fill(Rect::new(0, r, width(r), 1), edge);
+        if r > 1 && r < h - 1 {
+            c.fill(Rect::new(1, r, (width(r) - 2).max(0), 1), body);
+        }
+    }
 }
 
 fn caret_color(t: &Tokens, task: usize) -> Color {
     t.task.color(task)
+}
+
+/// Where an app window's content goes (output pixels).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Arrange {
+    pub content: Rect,
+    /// False while the window's task is not the current one.
+    pub shown: bool,
+    pub z: i32,
+    /// Move there by the clock: (duration in ms, curve).
+    pub animate: Option<(u32, [f32; 4])>,
+    /// The window's task colour.
+    pub hue: usize,
+}
+
+/// What the shell needs from the system for app windows.
+pub trait Host {
+    /// Starts `app` as window `win` in task `task`, with the intent of the
+    /// key press that asked for it; false if it could not.
+    fn launch(&mut self, app: &App, task: usize, win: WinId) -> bool;
+    /// A key for window `win`'s app.
+    fn key(&mut self, win: WinId, key: &Key);
+    /// Window `win` was closed (`Super+W`): its app should end.
+    fn close(&mut self, win: WinId);
+    /// Where window `win`'s content goes now.
+    fn arrange(&mut self, win: WinId, a: Arrange);
+}
+
+/// A host without apps (the development window, tests).
+pub struct NoApps;
+
+impl Host for NoApps {
+    fn launch(&mut self, _: &App, _: usize, _: WinId) -> bool {
+        false
+    }
+    fn key(&mut self, _: WinId, _: &Key) {}
+    fn close(&mut self, _: WinId) {}
+    fn arrange(&mut self, _: WinId, _: Arrange) {}
+}
+
+/// A window's frame surface and what it shows.
+struct Frame {
+    surface: SurfaceId,
+    rect: Rect,
+    shown: bool,
+    /// Title, stats and focus mark as last drawn.
+    drawn: Option<(String, String, Option<usize>)>,
+}
+
+/// What the panel surface is showing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Panel {
+    Closed,
+    Command,
+    /// The switcher: the window list is the MRU order when it opened.
+    Switcher(Vec<WinId>),
+}
+
+/// An opacity fade of the panel.
+struct Fade {
+    start_ns: u64,
+    from: u8,
+    to: u8,
+    ms: f32,
+    curve: [f32; 4],
 }
 
 /// The running shell: its surfaces on one platform.
@@ -161,68 +553,708 @@ pub struct Shell<'a> {
     fonts: Fonts<'a>,
     raster: Rasterizer,
     output: Output,
+    grid: Grid,
     rail: SurfaceId,
-    command: SurfaceId,
-    tasks: usize,
-    current: usize,
+    panel_surface: SurfaceId,
+    panel_rect: Rect,
+    apps: Vec<App>,
+    model: Model,
+    frames: BTreeMap<WinId, Frame>,
+    stats: BTreeMap<WinId, String>,
+    panel: Panel,
+    query: String,
+    selected: usize,
+    /// Panel opacity as last placed.
+    opacity: u8,
+    fade: Option<Fade>,
+    /// Key presses the shell kept, so their releases are kept too.
+    kept: Vec<u16>,
+    /// The pointer's surface, once it has moved, and where it is.
+    pointer: Option<SurfaceId>,
+    pointer_at: (i32, i32),
+    /// Something changed since the shell last said it was settled.
+    unsettled: bool,
+    /// When the last move ends.
+    busy_until: u64,
 }
 
 impl<'a> Shell<'a> {
-    /// Makes, draws and places the shell's surfaces.
-    pub fn start(p: &mut dyn Platform, tokens: Tokens, fonts: Fonts<'a>) -> Result<Self, Error> {
+    /// Makes, draws and places the shell's surfaces: the rail, and the
+    /// Command surface (shown if `command_open`, as in the M5 goldens).
+    pub fn start(
+        p: &mut dyn Platform,
+        tokens: Tokens,
+        fonts: Fonts<'a>,
+        apps: Vec<App>,
+        command_open: bool,
+    ) -> Result<Self, Error> {
         let output = p.output();
         let layout = Layout::new(&tokens, &output);
         let rail = p.create_surface(layout.rail.w as u32, layout.rail.h as u32, true)?;
-        let command = p.create_surface(layout.command.w as u32, layout.command.h as u32, false)?;
+        let max_h = panel_max_height(&tokens, output.scale).max(layout.command.h);
+        let panel_surface = p.create_surface(layout.command.w as u32, max_h as u32, false)?;
+        let grid = Grid::new(&tokens, &output);
         let mut shell = Shell {
+            model: Model::new(grid.columns),
             tokens,
             fonts,
             raster: Rasterizer::new(),
             output,
+            grid,
             rail,
-            command,
-            tasks: 1,
-            current: 0,
+            panel_surface,
+            panel_rect: Rect::new(layout.command.x, layout.command.y, layout.command.w, max_h),
+            apps,
+            frames: BTreeMap::new(),
+            stats: BTreeMap::new(),
+            panel: if command_open {
+                Panel::Command
+            } else {
+                Panel::Closed
+            },
+            query: String::new(),
+            selected: 0,
+            opacity: if command_open { 255 } else { 0 },
+            fade: None,
+            kept: Vec::new(),
+            pointer: None,
+            pointer_at: (0, 0),
+            unsettled: true,
+            busy_until: 0,
         };
-        shell.draw(p)?;
+        shell.draw_rail(p)?;
+        shell.draw_panel(p)?;
         p.place(
             rail,
             Placement {
                 x: layout.rail.x,
                 y: layout.rail.y,
                 opacity: 255,
-                z: 1000,
+                z: Z_RAIL,
             },
         )?;
-        p.place(
-            command,
-            Placement {
-                x: layout.command.x,
-                y: layout.command.y,
-                opacity: 255,
-                z: 2000,
-            },
-        )?;
+        shell.place_panel(p, shell.opacity)?;
         Ok(shell)
     }
 
-    fn draw(&mut self, p: &mut dyn Platform) -> Result<(), Error> {
-        let layout = Layout::new(&self.tokens, &self.output);
+    /// Tasks and windows.
+    pub fn model(&self) -> &Model {
+        &self.model
+    }
+
+    /// What was typed into the open Command surface or switcher.
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    /// Whether the Command surface is open.
+    pub fn command_open(&self) -> bool {
+        self.panel == Panel::Command
+    }
+
+    fn draw_rail(&mut self, p: &mut dyn Platform) -> Result<(), Error> {
         let scale = self.output.scale;
-        let (t, tasks, current) = (&self.tokens, self.tasks, self.current);
-        let full = |r: Rect| Rect::new(0, 0, r.w, r.h);
-        p.draw(self.rail, &[full(layout.rail)], &mut |c| {
-            draw_rail(c, t, scale, tasks, current);
-        })?;
-        let (fonts, raster) = (&self.fonts, &mut self.raster);
-        p.draw(self.command, &[full(layout.command)], &mut |c| {
-            draw_command(c, t, scale, fonts, raster, current);
+        let t = &self.tokens;
+        let (tasks, hue) = (self.model.tasks.len(), self.model.current);
+        let layout = Layout::new(t, &self.output);
+        p.draw(
+            self.rail,
+            &[Rect::new(0, 0, layout.rail.w, layout.rail.h)],
+            &mut |c| draw_rail(c, t, scale, tasks, hue),
+        )
+    }
+
+    /// The rows the panel lists now.
+    fn rows(&self) -> Vec<Row> {
+        match &self.panel {
+            Panel::Closed => Vec::new(),
+            Panel::Command => self
+                .results()
+                .into_iter()
+                .take(MAX_ROWS)
+                .map(|item| match item {
+                    Item::App(i) => Row {
+                        group: Some(Group::App),
+                        name: self.apps[i].name.clone(),
+                        detail: self.apps[i].description.clone(),
+                        hue: None,
+                    },
+                    Item::Task(n) => {
+                        let task = &self.model.tasks[n];
+                        let count = task.windows.len();
+                        Row {
+                            group: Some(Group::Task),
+                            name: task.name.clone(),
+                            detail: alloc::format!(
+                                "{count} window{}",
+                                if count == 1 { "" } else { "s" }
+                            ),
+                            hue: Some(task.hue),
+                        }
+                    }
+                })
+                .collect(),
+            Panel::Switcher(_) => self
+                .switcher_list()
+                .into_iter()
+                .take(MAX_ROWS)
+                .filter_map(|id| {
+                    let w = self.model.window(id)?;
+                    let (t, _) = self.model.find(id)?;
+                    Some(Row {
+                        group: None,
+                        name: w.title.clone(),
+                        detail: self.model.tasks[t].name.clone(),
+                        hue: Some(self.model.tasks[t].hue),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    /// The Command surface's results for what was typed.
+    pub fn results(&self) -> Vec<Item> {
+        let names: Vec<&str> = self.model.tasks.iter().map(|t| t.name.as_str()).collect();
+        command::results(&self.query, &self.apps, &names)
+    }
+
+    /// The switcher's windows, filtered by what was typed.
+    fn switcher_list(&self) -> Vec<WinId> {
+        let Panel::Switcher(list) = &self.panel else {
+            return Vec::new();
+        };
+        list.iter()
+            .copied()
+            .filter(|&id| {
+                self.model
+                    .window(id)
+                    .is_some_and(|w| command::matches(&w.title, &self.query))
+            })
+            .collect()
+    }
+
+    fn draw_panel(&mut self, p: &mut dyn Platform) -> Result<(), Error> {
+        let rows = self.rows();
+        let placeholder = match self.panel {
+            Panel::Switcher(_) => SWITCHER_PLACEHOLDER,
+            _ => PLACEHOLDER,
+        };
+        let scale = self.output.scale;
+        let (t, fonts, raster) = (&self.tokens, &self.fonts, &mut self.raster);
+        let (query, selected, task) = (&self.query, self.selected, self.model.task().hue);
+        let r = self.panel_rect;
+        p.draw(self.panel_surface, &[Rect::new(0, 0, r.w, r.h)], &mut |c| {
+            draw_panel(
+                c,
+                t,
+                scale,
+                fonts,
+                raster,
+                task,
+                query,
+                placeholder,
+                &rows,
+                selected,
+            )
         })
     }
 
+    fn place_panel(&mut self, p: &mut dyn Platform, opacity: u8) -> Result<(), Error> {
+        self.opacity = opacity;
+        p.place(
+            self.panel_surface,
+            Placement {
+                x: self.panel_rect.x,
+                y: self.panel_rect.y,
+                opacity,
+                z: Z_COMMAND,
+            },
+        )
+    }
+
+    /// Opens the panel as `panel` with a fade in, or closes it with a fade
+    /// out (`Panel::Closed`).
+    fn set_panel(&mut self, p: &mut dyn Platform, panel: Panel) {
+        let opening = panel != Panel::Closed;
+        let was_open = self.panel != Panel::Closed;
+        self.panel = panel;
+        if opening {
+            self.query.clear();
+            self.selected = usize::from(matches!(&self.panel, Panel::Switcher(l) if l.len() > 1));
+            let _ = self.draw_panel(p);
+        }
+        if opening != was_open {
+            let m = &self.tokens.motion;
+            let (to, curve) = if opening {
+                (255, m.ease_enter)
+            } else {
+                (0, m.ease_exit)
+            };
+            self.fade = Some(Fade {
+                start_ns: p.now_ns(),
+                from: self.opacity,
+                to,
+                ms: m.duration(m.quick),
+                curve,
+            });
+            self.unsettled = true;
+        }
+    }
+
+    /// When the shell next wants [`Shell::tick`] called, if at all.
+    pub fn deadline(&self, now: u64) -> Option<u64> {
+        if self.fade.is_some() {
+            Some(now + 8_000_000)
+        } else if self.unsettled {
+            Some(self.busy_until.max(now))
+        } else {
+            None
+        }
+    }
+
+    /// Advances fades; true once everything has come to rest after a
+    /// change (the program may then say so, for screenshots).
+    pub fn tick(&mut self, p: &mut dyn Platform, now: u64) -> bool {
+        if let Some(f) = &self.fade {
+            let k = if f.ms <= 0.0 {
+                1.0
+            } else {
+                ((now.saturating_sub(f.start_ns)) as f32 / (f.ms * 1e6)).min(1.0)
+            };
+            let e = vros_ui::motion::ease(f.curve, k);
+            let o = f32::from(f.from) + (f32::from(f.to) - f32::from(f.from)) * e;
+            let done = k >= 1.0;
+            let o = if done { f.to } else { libm::roundf(o) as u8 };
+            let _ = self.place_panel(p, o);
+            if done {
+                self.fade = None;
+            }
+        }
+        if self.unsettled && self.fade.is_none() && now >= self.busy_until {
+            self.unsettled = false;
+            return true;
+        }
+        false
+    }
+
+    /// The parts of the screen that change by themselves (the shown
+    /// windows' live statistics), output pixels.
+    pub fn live_regions(&self) -> Vec<Rect> {
+        self.frames
+            .values()
+            .filter(|f| f.shown)
+            .map(|f| {
+                Rect::new(
+                    f.rect.x + f.rect.w / 2,
+                    f.rect.y,
+                    f.rect.w / 2,
+                    self.grid.strip,
+                )
+            })
+            .collect()
+    }
+
+    /// The window's app says its title is `title`.
+    pub fn set_title(&mut self, p: &mut dyn Platform, win: WinId, title: &str) {
+        self.model.set_title(win, title);
+        self.redraw_frame(p, win);
+    }
+
+    /// The window's app's live statistics, as the title strip shows them.
+    pub fn set_stats(&mut self, p: &mut dyn Platform, win: WinId, stats: String) {
+        if self.stats.get(&win) != Some(&stats) {
+            self.stats.insert(win, stats);
+            self.redraw_frame(p, win);
+        }
+    }
+
+    /// The window's app ended: the window goes.
+    pub fn app_gone(&mut self, p: &mut dyn Platform, host: &mut dyn Host, win: WinId) {
+        if self.model.close(win) {
+            self.arrange(p, host, true);
+            let _ = self.draw_rail(p);
+        }
+    }
+
+    fn redraw_frame(&mut self, p: &mut dyn Platform, win: WinId) {
+        let Some(w) = self.model.window(win) else {
+            return;
+        };
+        let Some((t, _)) = self.model.find(win) else {
+            return;
+        };
+        let task = &self.model.tasks[t];
+        let focus = (task.focus == Some(win)).then_some(task.hue);
+        let want = (
+            w.title.clone(),
+            self.stats.get(&win).cloned().unwrap_or_default(),
+            focus,
+        );
+        let Some(f) = self.frames.get_mut(&win) else {
+            return;
+        };
+        if f.drawn.as_ref() == Some(&want) {
+            return;
+        }
+        let scale = self.output.scale;
+        let (tk, grid, fonts, raster) = (&self.tokens, &self.grid, &self.fonts, &mut self.raster);
+        let r = Rect::new(0, 0, f.rect.w, f.rect.h);
+        let _ = p.draw(f.surface, &[r], &mut |c| {
+            draw_frame(c, tk, scale, grid, fonts, raster, &want.0, &want.1, want.2)
+        });
+        f.drawn = Some(want);
+    }
+
+    /// Puts every window where the model says: frames and (through the
+    /// host) content; moves within the current task are animated when
+    /// `animate`.
+    fn arrange(&mut self, p: &mut dyn Platform, host: &mut dyn Host, animate: bool) {
+        let m = &self.tokens.motion;
+        let motion = (m.duration(m.standard), m.ease_move);
+        let mut moved = false;
+        let mut seen = Vec::new();
+        for (ti, task) in self.model.tasks.iter().enumerate() {
+            let shown = ti == self.model.current;
+            for w in &task.windows {
+                seen.push(w.id);
+                let rect = self.grid.window(w.col, w.span);
+                let opacity = if shown { 255 } else { 0 };
+                let at = |x: i32, y: i32| Placement {
+                    x,
+                    y,
+                    opacity,
+                    z: Z_WINDOWS,
+                };
+                let mut glide = None;
+                match self.frames.get_mut(&w.id) {
+                    Some(f) if f.rect.w == rect.w && f.rect.h == rect.h => {
+                        if f.rect != rect && animate && shown && f.shown && motion.0 > 0.0 {
+                            if p.move_to(f.surface, rect.x, rect.y, motion.0 as u32, motion.1)
+                                .is_err()
+                            {
+                                let _ = p.place(f.surface, at(rect.x, rect.y));
+                            }
+                            glide = Some((motion.0 as u32, motion.1));
+                            moved = true;
+                        } else if f.rect != rect || f.shown != shown {
+                            let _ = p.place(f.surface, at(rect.x, rect.y));
+                        }
+                        f.rect = rect;
+                        f.shown = shown;
+                    }
+                    old => {
+                        if let Some(f) = old {
+                            let _ = p.destroy_surface(f.surface);
+                        }
+                        let Ok(surface) = p.create_surface(rect.w as u32, rect.h as u32, false)
+                        else {
+                            continue;
+                        };
+                        let _ = p.place(surface, at(rect.x, rect.y));
+                        self.frames.insert(
+                            w.id,
+                            Frame {
+                                surface,
+                                rect,
+                                shown,
+                                drawn: None,
+                            },
+                        );
+                    }
+                }
+                host.arrange(
+                    w.id,
+                    Arrange {
+                        content: self.grid.content(rect),
+                        shown,
+                        z: Z_WINDOWS + 1,
+                        animate: glide,
+                        hue: task.hue,
+                    },
+                );
+            }
+        }
+        let gone: Vec<WinId> = self
+            .frames
+            .keys()
+            .copied()
+            .filter(|id| !seen.contains(id))
+            .collect();
+        for id in gone {
+            if let Some(f) = self.frames.remove(&id) {
+                let _ = p.destroy_surface(f.surface);
+            }
+            self.stats.remove(&id);
+        }
+        for id in seen {
+            self.redraw_frame(p, id);
+        }
+        if moved {
+            self.busy_until = p.now_ns() + (motion.0 * 1e6) as u64;
+        }
+        self.unsettled = true;
+    }
+
     /// Handles one event; false once the shell should end. (Output
-    /// changes come with multi-output support; M5 has one fixed output.)
-    pub fn handle(&mut self, _p: &mut dyn Platform, event: Event) -> bool {
-        !matches!(event, Event::Close)
+    /// changes come with multi-output support; there is one fixed output.)
+    pub fn handle(&mut self, p: &mut dyn Platform, host: &mut dyn Host, event: Event) -> bool {
+        match event {
+            Event::Close => return false,
+            Event::Key(k) => self.key(p, host, k),
+            Event::Pointer { x, y } => self.pointer(p, x, y),
+            Event::Button {
+                button: 1,
+                pressed: true,
+            } => self.click(p, host),
+            _ => {}
+        }
+        true
+    }
+
+    /// Shows the pointer at (`x`, `y`) (made on its first move).
+    fn pointer(&mut self, p: &mut dyn Platform, x: i32, y: i32) {
+        self.pointer_at = (x, y);
+        if self.pointer.is_none() {
+            let s = Scale(self.output.scale);
+            let (w, h) = (s.px(12.0), s.px(18.0));
+            let Ok(id) = p.create_surface(w as u32, h as u32, false) else {
+                return;
+            };
+            let t = &self.tokens;
+            let _ = p.draw(id, &[Rect::new(0, 0, w, h)], &mut |c| draw_pointer(c, t));
+            self.pointer = Some(id);
+        }
+        if let Some(id) = self.pointer {
+            let _ = p.place(
+                id,
+                Placement {
+                    x,
+                    y,
+                    opacity: 255,
+                    z: Z_POINTER,
+                },
+            );
+        }
+    }
+
+    /// A left click: focus the window under the pointer.
+    fn click(&mut self, p: &mut dyn Platform, host: &mut dyn Host) {
+        if self.panel != Panel::Closed {
+            return;
+        }
+        let (x, y) = self.pointer_at;
+        let hit = self
+            .model
+            .task()
+            .windows
+            .iter()
+            .find(|w| self.grid.window(w.col, w.span).contains(x, y))
+            .map(|w| w.id);
+        if let Some(id) = hit
+            && self.model.focused() != Some(id)
+        {
+            self.model.focus(id);
+            self.arrange(p, host, false);
+        }
+    }
+
+    fn key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, k: Key) {
+        let sup = k.modifiers & modifier::SUPER != 0;
+        let shift = k.modifiers & modifier::SHIFT != 0;
+        if !k.pressed {
+            let is_super = matches!(k.usage, usage::LEFT_SUPER | usage::RIGHT_SUPER);
+            if matches!(self.panel, Panel::Switcher(_)) && (is_super || !sup) {
+                self.switch_to_selected(p, host);
+            }
+            if let Some(i) = self.kept.iter().position(|&u| u == k.usage) {
+                self.kept.swap_remove(i);
+            } else if self.panel == Panel::Closed
+                && let Some(win) = self.model.focused()
+            {
+                host.key(win, &k);
+            }
+            return;
+        }
+        if matches!(self.panel, Panel::Switcher(_)) {
+            self.keep(k.usage);
+            self.switcher_key(p, k.usage, shift);
+            return;
+        }
+        if sup {
+            self.keep(k.usage);
+            if !k.repeat || matches!(k.usage, usage::LEFT_BRACKET | usage::RIGHT_BRACKET) {
+                self.command_key(p, host, k.usage, shift);
+            }
+            return;
+        }
+        if self.panel == Panel::Command {
+            self.keep(k.usage);
+            self.typing(p, host, k);
+            return;
+        }
+        if let Some(win) = self.model.focused() {
+            host.key(win, &k);
+        }
+    }
+
+    fn keep(&mut self, usage: u16) {
+        if !self.kept.contains(&usage) {
+            self.kept.push(usage);
+        }
+    }
+
+    /// A `Super` combination.
+    fn command_key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, u: u16, shift: bool) {
+        let mut changed = false;
+        let mut animate = true;
+        match u {
+            usage::SPACE => {
+                let next = if self.panel == Panel::Command {
+                    Panel::Closed
+                } else {
+                    Panel::Command
+                };
+                self.set_panel(p, next);
+            }
+            usage::TAB => {
+                let list = self.model.mru.clone();
+                if !list.is_empty() {
+                    self.set_panel(p, Panel::Switcher(list));
+                }
+            }
+            usage::N => {
+                self.model.new_task();
+                changed = true;
+                animate = false;
+            }
+            usage::ONE..=usage::NINE => {
+                let n = usize::from(u - usage::ONE);
+                if shift {
+                    changed = self.model.move_to_task(n).is_some();
+                } else {
+                    changed = self.model.switch(n);
+                    animate = false;
+                }
+            }
+            usage::H | usage::LEFT if shift => changed = self.model.move_window(Dir::Left),
+            usage::L | usage::RIGHT if shift => changed = self.model.move_window(Dir::Right),
+            usage::H | usage::LEFT => changed = self.model.move_focus(Dir::Left),
+            usage::L | usage::RIGHT => changed = self.model.move_focus(Dir::Right),
+            usage::LEFT_BRACKET => changed = self.model.resize(-1),
+            usage::RIGHT_BRACKET => changed = self.model.resize(1),
+            usage::W => {
+                if let Some(win) = self.model.focused() {
+                    host.close(win);
+                    changed = self.model.close(win);
+                }
+            }
+            _ => {}
+        }
+        if changed {
+            self.arrange(p, host, animate);
+            let _ = self.draw_rail(p);
+            if self.panel == Panel::Command {
+                let _ = self.draw_panel(p);
+            }
+        }
+    }
+
+    /// Typing into the open Command surface.
+    fn typing(&mut self, p: &mut dyn Platform, host: &mut dyn Host, k: Key) {
+        let count = self.results().len().min(MAX_ROWS);
+        match k.usage {
+            usage::ESCAPE => {
+                self.set_panel(p, Panel::Closed);
+                return;
+            }
+            usage::ENTER => {
+                self.run_selected(p, host);
+                return;
+            }
+            usage::DOWN if count > 0 => self.selected = (self.selected + 1) % count,
+            usage::UP if count > 0 => self.selected = (self.selected + count - 1) % count,
+            usage::BACKSPACE => {
+                self.query.pop();
+                self.selected = 0;
+            }
+            _ => match k.ch {
+                Some(ch) if !ch.is_control() => {
+                    self.query.push(ch);
+                    self.selected = 0;
+                }
+                _ => return,
+            },
+        }
+        let _ = self.draw_panel(p);
+        self.unsettled = true;
+    }
+
+    /// `Enter` in the Command surface: starts the selected app in the
+    /// current task, or switches to the selected task.
+    fn run_selected(&mut self, p: &mut dyn Platform, host: &mut dyn Host) {
+        let results = self.results();
+        let Some(&item) = results.get(self.selected) else {
+            return;
+        };
+        self.set_panel(p, Panel::Closed);
+        match item {
+            Item::App(i) => {
+                let app = self.apps[i].clone();
+                let task = self.model.current;
+                let win = self.model.open(task, &app.name);
+                if !host.launch(&app, task, win) {
+                    self.model.close(win);
+                }
+                self.arrange(p, host, false);
+            }
+            Item::Task(n) => {
+                if self.model.switch(n) {
+                    self.arrange(p, host, false);
+                    let _ = self.draw_rail(p);
+                }
+            }
+        }
+    }
+
+    /// A key while the switcher is open (`Super` held).
+    fn switcher_key(&mut self, p: &mut dyn Platform, u: u16, shift: bool) {
+        let count = self.switcher_list().len().min(MAX_ROWS);
+        match u {
+            usage::ESCAPE => {
+                self.set_panel(p, Panel::Closed);
+                return;
+            }
+            usage::TAB if count > 0 => {
+                self.selected = if shift {
+                    (self.selected + count - 1) % count
+                } else {
+                    (self.selected + 1) % count
+                };
+            }
+            usage::BACKSPACE => {
+                self.query.pop();
+                self.selected = 0;
+            }
+            // Super is held, so the keymap gives no characters: letters by
+            // usage.
+            usage::A..=usage::Z => {
+                self.query.push(char::from(b'a' + (u - usage::A) as u8));
+                self.selected = 0;
+            }
+            _ => return,
+        }
+        let _ = self.draw_panel(p);
+    }
+
+    /// `Super` released with the switcher open: focus the selected window
+    /// (switching to its task).
+    fn switch_to_selected(&mut self, p: &mut dyn Platform, host: &mut dyn Host) {
+        let target = self.switcher_list().get(self.selected).copied();
+        self.set_panel(p, Panel::Closed);
+        if let Some(id) = target {
+            self.model.focus(id);
+            self.arrange(p, host, false);
+            let _ = self.draw_rail(p);
+        }
     }
 }

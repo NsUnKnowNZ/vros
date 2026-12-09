@@ -293,6 +293,7 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
         Kind::M5 => root().join("tools").join("m5").join("manifest.toml"),
         Kind::M5Shell(_) => root().join("tools").join("m5").join("shell.toml"),
         Kind::M6 => root().join("tools").join("m6").join("manifest.toml"),
+        Kind::M6Shell => root().join("tools").join("m6").join("shell.toml"),
         _ => root().join("system").join("manifest.toml"),
     };
     let mut manifest = read(&manifest)?;
@@ -332,6 +333,11 @@ fn system_archive(target_dir: &Path, kind: Kind) -> Result<Vec<u8>> {
             "etc/keymaps/us.toml".into(),
             0,
             read(&root().join("system").join("keymaps").join("us.toml"))?,
+        ),
+        (
+            "etc/apps.toml".into(),
+            0,
+            read(&root().join("system").join("apps.toml"))?,
         ),
         (
             "bin/display".into(),
@@ -450,6 +456,9 @@ pub enum Kind {
     /// `build/vros-m6.img`: `init` starts `supervisor` with the M6 test
     /// manifest (`tools/m6/manifest.toml`).
     M6,
+    /// `build/vros-m6-shell.img`: the system with the real shell, driven
+    /// by the harness (`tools/m6/shell.toml`, the M6 exit criterion).
+    M6Shell,
 }
 
 /// Builds the bootloader, kernel and init, and assembles the disk image.
@@ -485,7 +494,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()));
     let archive = match kind {
         Kind::Std | Kind::Exit => Some(std_archive(&target_dir, kind)?),
-        Kind::Normal | Kind::M4 | Kind::M5 | Kind::M5Shell(_) | Kind::M6 => {
+        Kind::Normal | Kind::M4 | Kind::M5 | Kind::M5Shell(_) | Kind::M6 | Kind::M6Shell => {
             Some(system_archive(&target_dir, kind)?)
         }
         _ => None,
@@ -542,6 +551,7 @@ pub fn image(kind: Kind, target_dir: Option<&Path>) -> Result<Image> {
         Kind::M4 => "vros-m4.img".into(),
         Kind::M5 => "vros-m5.img".into(),
         Kind::M6 => "vros-m6.img".into(),
+        Kind::M6Shell => "vros-m6-shell.img".into(),
     };
     let path = out_dir.join(&name);
     std::fs::write(&path, &disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;

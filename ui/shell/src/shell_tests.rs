@@ -1,0 +1,304 @@
+//! The shell's keys, tasks and windows on a recording platform.
+
+use super::*;
+use alloc::vec;
+
+const SANS_TTF: &[u8] = include_bytes!("../../../assets/fonts/IBMPlexSans-Variable.ttf");
+const MONO_TTF: &[u8] = include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf");
+
+/// Draws into real buffers and records placements.
+struct Fake {
+    surfaces: Vec<(u32, u32, Vec<u32>)>,
+    placed: BTreeMap<u32, Placement>,
+    moves: Vec<(u32, i32, i32)>,
+    now: u64,
+}
+
+impl Platform for Fake {
+    fn output(&self) -> Output {
+        Output {
+            width: 1280,
+            height: 800,
+            scale: 1.0,
+            refresh_mhz: 60_000,
+        }
+    }
+    fn now_ns(&self) -> u64 {
+        self.now
+    }
+    fn create_surface(&mut self, w: u32, h: u32, _: bool) -> Result<SurfaceId, Error> {
+        self.surfaces.push((w, h, vec![0; (w * h) as usize]));
+        Ok(SurfaceId(self.surfaces.len() as u32))
+    }
+    fn draw(
+        &mut self,
+        s: SurfaceId,
+        _: &[Rect],
+        draw: &mut dyn FnMut(&mut Canvas<'_>),
+    ) -> Result<(), Error> {
+        let (w, h, px) = self
+            .surfaces
+            .get_mut(s.0 as usize - 1)
+            .ok_or(Error::Invalid)?;
+        let mut c = Canvas::new(px, *w, *h, *w as usize).ok_or(Error::Invalid)?;
+        draw(&mut c);
+        Ok(())
+    }
+    fn destroy_surface(&mut self, s: SurfaceId) -> Result<(), Error> {
+        self.placed.remove(&s.0);
+        Ok(())
+    }
+    fn place(&mut self, s: SurfaceId, p: Placement) -> Result<(), Error> {
+        self.placed.insert(s.0, p);
+        Ok(())
+    }
+    fn move_to(&mut self, s: SurfaceId, x: i32, y: i32, _: u32, _: [f32; 4]) -> Result<(), Error> {
+        self.moves.push((s.0, x, y));
+        let p = self.placed.get_mut(&s.0).ok_or(Error::Invalid)?;
+        p.x = x;
+        p.y = y;
+        Ok(())
+    }
+    fn request_frame(&mut self) {}
+    fn next_event(&mut self, _: Option<u64>) -> Option<Event> {
+        None
+    }
+}
+
+#[derive(Default)]
+struct Apps {
+    launched: Vec<(String, usize, WinId)>,
+    keys: Vec<(WinId, u16)>,
+    closed: Vec<WinId>,
+    arranged: BTreeMap<WinId, Arrange>,
+}
+
+impl Host for Apps {
+    fn launch(&mut self, app: &App, task: usize, win: WinId) -> bool {
+        self.launched.push((app.name.clone(), task, win));
+        true
+    }
+    fn key(&mut self, win: WinId, key: &Key) {
+        if key.pressed {
+            self.keys.push((win, key.usage));
+        }
+    }
+    fn close(&mut self, win: WinId) {
+        self.closed.push(win);
+    }
+    fn arrange(&mut self, win: WinId, a: Arrange) {
+        self.arranged.insert(win, a);
+    }
+}
+
+fn key(usage: u16, modifiers: u8, ch: Option<char>, pressed: bool) -> Event {
+    Event::Key(Key {
+        usage,
+        pressed,
+        repeat: false,
+        modifiers,
+        ch,
+        time_ns: 0,
+    })
+}
+
+/// Presses and releases a key (with `Super` held around it if asked).
+fn tap(s: &mut Shell<'_>, p: &mut Fake, h: &mut Apps, usage: u16, mods: u8, ch: Option<char>) {
+    if mods & modifier::SUPER != 0 {
+        s.handle(p, h, key(usage::LEFT_SUPER, modifier::SUPER, None, true));
+    }
+    s.handle(p, h, key(usage, mods, ch, true));
+    s.handle(p, h, key(usage, mods, ch, false));
+    if mods & modifier::SUPER != 0 {
+        s.handle(
+            p,
+            h,
+            key(usage::LEFT_SUPER, mods & !modifier::SUPER, None, false),
+        );
+    }
+}
+
+fn type_text(s: &mut Shell<'_>, p: &mut Fake, h: &mut Apps, text: &str) {
+    for c in text.chars() {
+        tap(s, p, h, usage::A + (c as u8 - b'a') as u16, 0, Some(c));
+    }
+}
+
+fn start(p: &mut Fake) -> Shell<'static> {
+    let apps = command::parse_apps(
+        "[[app]]\nname = \"term\"\ndescription = \"Terminal\"\nimage = \"bin/term\"\n",
+    )
+    .unwrap();
+    let fonts = Fonts {
+        sans: Font::new(SANS_TTF).unwrap(),
+        mono: Font::new(MONO_TTF).unwrap(),
+    };
+    Shell::start(p, Tokens::base(), fonts, apps, false).unwrap()
+}
+
+fn fake() -> Fake {
+    Fake {
+        surfaces: Vec::new(),
+        placed: BTreeMap::new(),
+        moves: Vec::new(),
+        now: 0,
+    }
+}
+
+#[test]
+fn command_starts_an_app_in_the_current_task_then_it_moves_to_task_2() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    assert!(!s.command_open());
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    assert!(s.command_open());
+    type_text(&mut s, &mut p, &mut h, "term");
+    assert_eq!(s.results(), [Item::App(0)]);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(!s.command_open());
+    let win = WinId(1);
+    assert_eq!(h.launched, [("term".into(), 0, win)]);
+    let a = h.arranged[&win];
+    assert!(a.shown);
+    assert_eq!(a.hue, 0);
+    // The whole work area: rail 4 + gap 8 on the left, gap 8 elsewhere,
+    // title strip 28, hairline 1 and the 6 px corner at the bottom.
+    assert_eq!(a.content, Rect::new(13, 36, 1258, 784 - 28 - 6));
+    // Keys go to the window; Super combinations do not.
+    type_text(&mut s, &mut p, &mut h, "ps");
+    assert_eq!(h.keys, [(win, 0x13), (win, 0x16)]);
+    tap(&mut s, &mut p, &mut h, usage::N, modifier::SUPER, None);
+    assert_eq!(s.model().tasks.len(), 2);
+    assert_eq!(s.model().current, 1);
+    assert!(
+        !h.arranged[&win].shown,
+        "task 1's window is hidden in task 2"
+    );
+    // Back to task 1, then move the window to task 2 (Super+Shift+2).
+    tap(&mut s, &mut p, &mut h, usage::ONE, modifier::SUPER, None);
+    assert!(h.arranged[&win].shown);
+    tap(
+        &mut s,
+        &mut p,
+        &mut h,
+        usage::ONE + 1,
+        modifier::SUPER | modifier::SHIFT,
+        None,
+    );
+    assert_eq!(s.model().find(win), Some((1, 0)));
+    assert_eq!(s.model().current, 0, "moving a window does not switch");
+    assert!(!h.arranged[&win].shown);
+    assert_eq!(h.arranged[&win].hue, 1);
+    assert_eq!(h.keys.len(), 2);
+}
+
+#[test]
+fn swaps_glide_and_the_switcher_goes_back() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    for _ in 0..2 {
+        tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+        type_text(&mut s, &mut p, &mut h, "term");
+        tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    }
+    let (a, b) = (WinId(1), WinId(2));
+    assert_eq!(s.model().focused(), Some(b));
+    let left = h.arranged[&a].content;
+    // Super+Shift+H: b and a change places, by the clock.
+    tap(
+        &mut s,
+        &mut p,
+        &mut h,
+        usage::H,
+        modifier::SUPER | modifier::SHIFT,
+        None,
+    );
+    assert_eq!(p.moves.len(), 2, "both frames glide");
+    assert_eq!(h.arranged[&b].content, left);
+    assert!(h.arranged[&b].animate.is_some());
+    assert!(!s.tick(&mut p, 1), "not settled while moving");
+    assert!(s.tick(&mut p, 200_000_000));
+    // Super+H then Super+Tab back to b.
+    tap(&mut s, &mut p, &mut h, usage::L, modifier::SUPER, None);
+    assert_eq!(s.model().focused(), Some(a));
+    s.handle(
+        &mut p,
+        &mut h,
+        key(usage::LEFT_SUPER, modifier::SUPER, None, true),
+    );
+    s.handle(&mut p, &mut h, key(usage::TAB, modifier::SUPER, None, true));
+    s.handle(
+        &mut p,
+        &mut h,
+        key(usage::TAB, modifier::SUPER, None, false),
+    );
+    s.handle(&mut p, &mut h, key(usage::LEFT_SUPER, 0, None, false));
+    assert_eq!(s.model().focused(), Some(b));
+    // A click focuses the window under the pointer (a's, on the right).
+    let right = h.arranged[&a].content;
+    s.handle(
+        &mut p,
+        &mut h,
+        Event::Pointer {
+            x: right.x + 5,
+            y: right.y + 5,
+        },
+    );
+    s.handle(
+        &mut p,
+        &mut h,
+        Event::Button {
+            button: 1,
+            pressed: true,
+        },
+    );
+    assert_eq!(s.model().focused(), Some(a));
+    tap(&mut s, &mut p, &mut h, usage::H, modifier::SUPER, None);
+    assert_eq!(s.model().focused(), Some(b));
+    // Super+W closes it.
+    tap(&mut s, &mut p, &mut h, usage::W, modifier::SUPER, None);
+    assert_eq!(h.closed, [b]);
+    assert_eq!(s.model().task().windows.len(), 1);
+    assert!(h.keys.is_empty());
+}
+
+#[test]
+fn grid_columns_meet_with_gaps() {
+    let t = Tokens::base();
+    let out = Output {
+        width: 1280,
+        height: 800,
+        scale: 1.0,
+        refresh_mhz: 60_000,
+    };
+    let g = Grid::new(&t, &out);
+    let whole = g.window(0, 12);
+    assert_eq!(whole, Rect::new(12, 8, 1260, 784));
+    let (l, r) = (g.window(0, 6), g.window(6, 6));
+    assert_eq!(l.x, whole.x);
+    assert_eq!(r.right(), whole.right());
+    assert_eq!(r.x - l.right(), 8);
+}
+
+#[test]
+fn results_group_apps_then_tasks() {
+    let apps = command::parse_apps(
+        "[[app]]\nname = \"term\"\ndescription = \"Terminal\"\nimage = \"bin/term\"\n\
+         capabilities = [\"display\"]\n",
+    )
+    .unwrap();
+    assert_eq!(apps[0].capabilities, ["display"]);
+    assert_eq!(command::results("", &apps, &["task 1"]), []);
+    assert_eq!(command::results("TER", &apps, &["task 1"]), [Item::App(0)]);
+    assert_eq!(
+        command::results("t", &apps, &["task 1", "task 2"]),
+        [Item::App(0), Item::Task(0), Item::Task(1)]
+    );
+    assert_eq!(
+        command::results("task 2", &apps, &["task 1", "task 2"]),
+        [Item::Task(1)]
+    );
+    assert!(command::parse_apps("[[app]]\nname = \"x\"\n").is_err());
+}

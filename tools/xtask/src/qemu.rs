@@ -1,7 +1,8 @@
 //! Finding and launching QEMU with OVMF.
 //!
 //! Overrides: `VROS_QEMU` (binary), `VROS_OVMF_CODE` / `VROS_OVMF_VARS`
-//! (firmware), `VROS_ACCEL` (e.g. `tcg`), `VROS_QEMU_CPU` (default `max`).
+//! (firmware), `VROS_ACCEL` (e.g. `tcg`), `VROS_QEMU_CPU` (default `max`),
+//! `VROS_QEMU_EXTRA` (more arguments for test runs, such as `-trace`).
 
 use crate::{Result, root};
 use std::path::{Path, PathBuf};
@@ -226,6 +227,11 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
             ]);
             cmd.arg("-qmp")
                 .arg(format!("tcp:127.0.0.1:{qmp},server=on,wait=off"));
+            // Debugging: more QEMU arguments, such as `-trace` patterns
+            // (their output lands in the report's QEMU stderr).
+            if let Ok(extra) = std::env::var("VROS_QEMU_EXTRA") {
+                cmd.args(extra.split_whitespace());
+            }
             cmd.stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
