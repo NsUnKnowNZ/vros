@@ -2476,6 +2476,9 @@ name = "vros-ui"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "vros-archive",
+ "vros-qoi",
+ "vros-svg",
  "vros-text",
  "vros-tokens",
 ]

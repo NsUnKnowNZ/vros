@@ -10,6 +10,9 @@ publish.workspace = true
 libm = "0.2"
 vros-text = { path = "../text" }
 vros-tokens = { path = "../tokens" }
+vros-archive = { path = "../../shared/archive" }
+vros-qoi = { path = "../../shared/qoi" }
+vros-svg = { path = "../svg" }
 
 [lints]
 workspace = true

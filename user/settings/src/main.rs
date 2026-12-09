@@ -23,9 +23,10 @@ use alloc::vec::Vec;
 use platform_vros::{VrosPlatform, key_of};
 use vros_archive::{Archive, Node};
 use vros_rt::inputproto::Record;
-use vros_rt::sys::{self, Handle};
+use vros_rt::sys::{self, Handle, Mapping};
 use vros_rt::{MESSAGE_BYTES_MAX, appproto, clock_ns, env, perm, println, signal};
 use vros_shell::settings::{Setting, parse_table};
+use vros_ui::icons::Icons;
 use vros_ui::platform::{Event, Platform, SurfaceId};
 use vros_ui::text::{Font, Rasterizer, Style, shape};
 use vros_ui::tokens::Tokens;
@@ -77,6 +78,8 @@ struct App {
     app: Handle,
     control: Option<Handle>,
     tokens: Tokens,
+    /// The theme's icons (mapped from the shell's theme package).
+    icons: Option<Icons<Mapping>>,
     sans: Font<'static>,
     mono: Font<'static>,
     raster: Rasterizer,
@@ -105,6 +108,7 @@ fn run() -> Result<(), &'static str> {
         app,
         control: env::capability("control"),
         tokens: Tokens::base(),
+        icons: None,
         sans,
         mono,
         raster: Rasterizer::new(),
@@ -172,9 +176,21 @@ impl App {
                 }
                 appproto::THEME if body.len() >= 4 && got.handles == 1 => {
                     let len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-                    if let Some(t) = platform_vros::theme_tokens(handles[0], len) {
-                        println!("settings: theme {} {}", t.name, t.version);
-                        self.tokens = t;
+                    if let Some(t) = platform_vros::theme(handles[0], len) {
+                        println!(
+                            "settings: theme {} {}, icons {}",
+                            t.tokens.name,
+                            t.tokens.version,
+                            if t.icons.has("setting") {
+                                "yes"
+                            } else {
+                                "none"
+                            }
+                        );
+                        self.tokens = t.tokens;
+                        if let Some(old) = self.icons.replace(t.icons) {
+                            let _ = old.into_package().unmap();
+                        }
                         self.reload();
                         self.redraw()?;
                     }
@@ -311,9 +327,10 @@ impl App {
             said: &self.said,
         };
         let (t, sans, mono, raster) = (&self.tokens, &self.sans, &self.mono, &mut self.raster);
+        let icons = &mut self.icons;
         self.p
             .draw(id, &[Rect::new(0, 0, w as i32, h as i32)], &mut |c| {
-                draw(c, t, scale, sans, mono, raster, &view)
+                draw(c, t, scale, sans, mono, raster, icons.as_mut(), &view)
             })
             .map_err(|_| "the display is gone")?;
         self.p.request_frame();
@@ -329,6 +346,18 @@ struct View<'a> {
     said: &'a str,
 }
 
+/// The theme icon for a setting row.
+fn icon_of(name: &str) -> &'static str {
+    match name.split(' ').next().unwrap_or("") {
+        "theme" => "setting",
+        "scale" | "display" => "display",
+        "volume" => "audio",
+        "service" => "service",
+        _ => "setting",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw(
     c: &mut Canvas<'_>,
     t: &Tokens,
@@ -336,6 +365,7 @@ fn draw(
     sans: &Font<'_>,
     mono: &Font<'_>,
     raster: &mut Rasterizer,
+    mut icons: Option<&mut Icons<Mapping>>,
     v: &View<'_>,
 ) {
     let s = Scale(scale);
@@ -363,7 +393,9 @@ fn draw(
         let m = font.metrics(st.size);
         let shaped = shape(font, s, st);
         let b = top + libm::roundf((line as f32 + m.ascent - m.descent) / 2.0) as i32;
-        c.text(raster, 0, font, st, &shaped, x as f32, b, paint);
+        // The glyph cache keys on the font id: sans 0, mono 1.
+        let id = usize::from(core::ptr::eq(font, mono));
+        c.text(raster, id, font, st, &shaped, x as f32, b, paint);
     };
     let primary = Paint::from(&t.text.primary);
     let secondary = Paint::from(&t.text.secondary);
@@ -411,7 +443,23 @@ fn draw(
                 Paint::from(&t.focus.selection),
             );
         }
-        text(c, sans, body, pad, y, &r.name, secondary);
+        let side = line * 3 / 5;
+        let drawn = icons.as_mut().is_some_and(|i| {
+            i.draw(
+                c,
+                icon_of(&r.name),
+                pad,
+                y + (line - side) / 2,
+                side as u32,
+                secondary,
+            )
+        });
+        let x = if drawn {
+            pad + side + s.px(t.space[2])
+        } else {
+            pad
+        };
+        text(c, sans, body, x, y, &r.name, secondary);
         text(c, sans, body, c1, y, &r.value, primary);
         text(c, mono, small, c2, y, &r.command, secondary);
         text(c, mono, small, c3, y, r.file, muted);

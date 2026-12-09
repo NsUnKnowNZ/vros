@@ -278,10 +278,17 @@ fn scenario(image: &build::Image, bad: &vros_theme::Checked) -> Result<bool> {
     // boot); after `use light` the screenshot once its wallpaper is shown;
     // `:scale`, Enter puts `vros display 0 scale 1` in the input, edited
     // to 1.25; `vros settings`; quit.
+    let desk = root().join("build").join("m13-desktop.ppm");
+    let _ = std::fs::remove_file(&desk);
+    let desk_file = desk.to_string_lossy().replace('\\', "\\\\");
     let mut steps: Vec<Step> = vec![(
         settled("command open"),
         vec![
             "sleep:1000".into(),
+            // A look at the desktop as it boots (build/m13-desktop.png).
+            format!(
+                "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{desk_file}\"}}}}"
+            ),
             "{\"execute\":\"device_add\",\"arguments\":{\"driver\":\"usb-storage\",\"bus\":\"xhci.0\",\"port\":\"2\",\"drive\":\"stick\",\"id\":\"stick\"}}".into(),
         ],
     )];
@@ -334,8 +341,32 @@ fn scenario(image: &build::Image, bad: &vros_theme::Checked) -> Result<bool> {
         k.extend(command("graphite"));
         k
     }));
-    steps.push((has("settings: vros theme use graphite".into()), quit()));
+    // Then `:` over the settings app, both in graphite with its icons, for
+    // a look (build/m13-graphite.png).
+    let look = root().join("build").join("m13-graphite.ppm");
+    let _ = std::fs::remove_file(&look);
+    let look_file = look.to_string_lossy().replace('\\', "\\\\");
+    steps.push((has("settings: vros theme use graphite".into()), {
+        let mut k = vec!["sleep:1500".into()];
+        k.extend(open_command());
+        k.push("sleep:500".into());
+        k.extend(typed(":"));
+        k.push("sleep:1000".into());
+        k.push(format!(
+            "{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{look_file}\"}}}}"
+        ));
+        k.extend(quit());
+        k
+    }));
     let (second, second_steps) = drive(image, steps)?;
+    for (ppm, png) in [(&look, "m13-graphite.png"), (&desk, "m13-desktop.png")] {
+        if let Some(rgb) = std::fs::read(ppm)
+            .ok()
+            .and_then(|b| Rgb::parse_ppm(&b).ok())
+        {
+            let _ = rgb.save_png(&root().join("build").join(png));
+        }
+    }
     let mut checks = Vec::new();
     let found = |s: &str| lines(&session, s).first().map(|l| l.to_string());
     let answer_in = |s: &Session, l: &str| {
@@ -470,6 +501,12 @@ fn scenario(image: &build::Image, bad: &vros_theme::Checked) -> Result<bool> {
         ok: back.contains("theme graphite: redrawn")
             && app_said.as_deref().is_some_and(|l| l.contains("answered")),
         detail: format!("{back} | {app_said:?}"),
+    });
+    let took = first(&second, "settings: theme graphite");
+    checks.push(Check {
+        name: "the settings app takes graphite back with its icons (theme package)",
+        ok: took.as_deref().is_some_and(|l| l.contains("icons yes")),
+        detail: took.unwrap_or_else(|| lines(&second, "theme").join(" | ")),
     });
     checks.push(Check {
         name: "both boots end (QMP quit) within the timeout, every step reached",

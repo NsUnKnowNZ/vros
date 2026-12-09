@@ -34,8 +34,9 @@ use alloc::vec::Vec;
 use platform_vros::{VrosPlatform, key_of};
 use vros_archive::{Archive, Node};
 use vros_rt::inputproto::Record;
-use vros_rt::sys::{self, Handle};
+use vros_rt::sys::{self, Handle, Mapping};
 use vros_rt::{AccountStats, MESSAGE_BYTES_MAX, appproto, clock_ns, env, perm, println, signal};
+use vros_ui::icons::Icons;
 use vros_ui::platform::{Event, Platform, SurfaceId};
 use vros_ui::text::{Font, Rasterizer, Style, shape};
 use vros_ui::tokens::Tokens;
@@ -102,6 +103,8 @@ struct Monitor {
     view: Handle,
     control: Option<Handle>,
     tokens: Tokens,
+    /// The theme's icons (mapped from the shell's theme package).
+    icons: Option<Icons<Mapping>>,
     font: Font<'static>,
     raster: Rasterizer,
     surface: Option<(SurfaceId, u32, u32, f32)>,
@@ -170,6 +173,7 @@ fn run() -> Result<(), &'static str> {
         view,
         control: env::capability("control"),
         tokens: Tokens::base(),
+        icons: None,
         font,
         raster: Rasterizer::new(),
         surface: None,
@@ -257,9 +261,21 @@ impl Monitor {
                 }
                 appproto::THEME if body.len() >= 4 && got.handles == 1 => {
                     let len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-                    if let Some(t) = platform_vros::theme_tokens(handles[0], len) {
-                        println!("monitor: theme {} {}", t.name, t.version);
-                        self.tokens = t;
+                    if let Some(t) = platform_vros::theme(handles[0], len) {
+                        println!(
+                            "monitor: theme {} {}, icons {}",
+                            t.tokens.name,
+                            t.tokens.version,
+                            if t.icons.has("setting") {
+                                "yes"
+                            } else {
+                                "none"
+                            }
+                        );
+                        self.tokens = t.tokens;
+                        if let Some(old) = self.icons.replace(t.icons) {
+                            let _ = old.into_package().unmap();
+                        }
                         self.redraw()?;
                     }
                 }
@@ -828,9 +844,10 @@ impl Monitor {
             log: matches!(self.bottom, Bottom::Log(_)),
         };
         let (t, font, raster) = (&self.tokens, &self.font, &mut self.raster);
+        let icons = &mut self.icons;
         self.p
             .draw(id, &[Rect::new(0, 0, w as i32, h as i32)], &mut |c| {
-                draw(c, t, scale, font, raster, &view)
+                draw(c, t, scale, font, raster, icons.as_mut(), &view)
             })
             .map_err(|_| "the display is gone")?;
         self.p.request_frame();
@@ -939,12 +956,25 @@ fn rate(bytes: u64) -> String {
     }
 }
 
+/// The theme icons for a row of the process table, the first the theme
+/// has drawn: an app's own glyph, else its kind.
+fn icons_of(r: &Row) -> [&str; 2] {
+    match r.pid {
+        None if r.name == "system" => ["service"; 2],
+        None => ["task"; 2],
+        Some(_) if r.name.contains("virtio") || r.name.starts_with("usb") => ["driver"; 2],
+        Some(_) => [r.name.as_str(), "process"],
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw(
     c: &mut Canvas<'_>,
     t: &Tokens,
     scale: f32,
     font: &Font<'_>,
     raster: &mut Rasterizer,
+    mut icons: Option<&mut Icons<Mapping>>,
     v: &View<'_>,
 ) {
     let s = Scale(scale);
@@ -966,6 +996,23 @@ fn draw(
     let primary = Paint::from(&t.text.primary);
     let secondary = Paint::from(&t.text.secondary);
     let muted = Paint::from(&t.text.muted);
+    // An icon before text at (x, y): the x the text starts at.
+    let side = line * 3 / 4;
+    let gap = s.px(t.space[1]);
+    let mut icon = |c: &mut Canvas<'_>, names: &[&str], x: i32, y: i32| -> i32 {
+        let Some(i) = icons.as_mut() else {
+            return x;
+        };
+        let at = y + (line - side) / 2;
+        if names
+            .iter()
+            .any(|n| i.draw(c, n, x, at, side as u32, secondary))
+        {
+            x + side + gap
+        } else {
+            x
+        }
+    };
     let select = |c: &mut Canvas<'_>, y: i32| {
         c.fill_rounded(
             Rect::new(pad / 2, y, w - pad, line),
@@ -1008,7 +1055,13 @@ fn draw(
             'o' => "DISPLAY",
             _ => "NETWORK",
         };
-        text(c, pad, y, title, muted);
+        let icon_name = match key {
+            'a' => "audio",
+            'o' => "display",
+            _ => "network",
+        };
+        let x = icon(c, &[icon_name], pad, y);
+        text(c, x, y, title, muted);
         y += line;
         let picked = format!(
             "output {}:",
@@ -1040,7 +1093,13 @@ fn draw(
             }
             let branch = if depth == 0 { "" } else { "› " };
             let indent = s.px(16.0) * depth.saturating_sub(1) as i32;
-            text(c, pad + indent, y, &format!("{branch}{name}"), primary);
+            let x = icon(
+                c,
+                &[if state == "off" { "stop" } else { "ok" }],
+                pad + indent,
+                y,
+            );
+            text(c, x, y, &format!("{branch}{name}"), primary);
             let paint = if state == "off" { muted } else { secondary };
             text(c, col(2), y, state, paint);
             text(c, col(3), y, needs, secondary);
@@ -1069,7 +1128,8 @@ fn draw(
                 None => (secondary, r.name.to_ascii_uppercase()),
                 Some(_) => (primary, r.name.clone()),
             };
-            text(c, pad + indent, y, &name, name_paint);
+            let x = icon(c, &icons_of(r), pad + indent, y);
+            text(c, x, y, &name, name_paint);
             if let Some(pid) = r.pid {
                 text(c, col(0), y, &format!("{pid}"), secondary);
                 text(c, col(1), y, r.cause, secondary);

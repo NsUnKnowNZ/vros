@@ -350,6 +350,12 @@ impl Mapping {
     }
 }
 
+impl AsRef<[u8]> for Mapping {
+    fn as_ref(&self) -> &[u8] {
+        self.bytes()
+    }
+}
+
 /// Changes the permissions of part of a mapping (page-aligned).
 pub fn vm_protect(addr: usize, len: usize, perms: u64) -> Result<(), Error> {
     call(nr::VM_PROTECT, [addr, len, perms as usize, 0, 0]).map(|_| ())

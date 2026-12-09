@@ -222,3 +222,41 @@ fn easing_curves() {
         last = v;
     }
 }
+
+#[test]
+fn icons_come_from_a_theme_package_colour_or_one_colour() {
+    // A 4 x 4 colour icon: left half opaque coral, right half clear.
+    let mut px = Vec::new();
+    for _ in 0..4 {
+        for x in 0..4 {
+            px.extend_from_slice(&if x < 2 {
+                [224, 122, 95, 255]
+            } else {
+                [0, 0, 0, 0]
+            });
+        }
+    }
+    let qoi = vros_qoi::encode(4, 4, 4, &px).unwrap();
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect x="0" y="0" width="20" height="20" fill="currentColor"/></svg>"#;
+    let files: [(&str, u16, &[u8]); 3] = [
+        ("apps/term.svg", 0, &svg[..]),
+        ("icons/ok.qoi", 0, &qoi),
+        ("theme.toml", 0, b"[meta]"),
+    ];
+    let mut package = vec![0; vros_archive::built_len(&files)];
+    let n = vros_archive::write(&files, &mut package).unwrap();
+    package.truncate(n);
+    assert_eq!(icons::package_toml(&package), Some(&b"[meta]"[..]));
+    let mut icons = icons::Icons::new(&package);
+    assert!(icons.has("ok") && icons.has("term") && !icons.has("lock"));
+    let ok = icons.get("ok", 2, Paint(0)).unwrap().to_vec();
+    assert_eq!(ok, [0xFFE07A5F, 0, 0xFFE07A5F, 0]);
+    let term = icons.get("term", 2, Paint::rgba(0, 0, 255, 255)).unwrap();
+    assert!(term.iter().all(|&p| p == 0xFF0000FF), "{term:x?}");
+    let mut out = vec![0u32; 4];
+    let mut c = canvas(&mut out, 2, 2);
+    assert!(icons.draw(&mut c, "ok", 0, 0, 2, Paint(0)));
+    assert!(!icons.draw(&mut c, "lock", 0, 0, 2, Paint(0)));
+    assert_eq!(out, [0xFFE07A5F, 0, 0xFFE07A5F, 0]);
+    assert!(!icons::Icons::new(b"not an archive").has("ok"));
+}

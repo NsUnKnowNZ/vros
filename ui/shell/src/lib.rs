@@ -19,6 +19,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use vros_ui::icons::Icons;
 use vros_ui::platform::{
     Error, Event, Key, Mode, Output, OutputAt, Placement, Platform, SurfaceId, modifier,
 };
@@ -165,6 +166,8 @@ pub struct Row {
     pub detail: String,
     /// A task colour swatch before the name.
     pub hue: Option<usize>,
+    /// The theme icon before the name (none drawn if the theme has none).
+    pub icon: Option<String>,
 }
 
 /// Heights of the parts of a panel, physical px.
@@ -221,7 +224,20 @@ pub fn draw_command(
     raster: &mut Rasterizer,
     task: usize,
 ) {
-    draw_panel(c, t, scale, fonts, raster, task, "", PLACEHOLDER, &[], 0);
+    let mut none = Icons::new(&[][..]);
+    draw_panel(
+        c,
+        t,
+        scale,
+        fonts,
+        raster,
+        task,
+        "",
+        PLACEHOLDER,
+        &[],
+        0,
+        &mut none,
+    );
 }
 
 fn body_style(t: &Tokens, scale: f32) -> Style {
@@ -248,6 +264,7 @@ pub fn draw_panel(
     placeholder: &str,
     rows: &[Row],
     selected: usize,
+    icons: &mut Icons<&[u8]>,
 ) {
     let s = Scale(scale);
     let m = PanelMetrics::new(t, scale);
@@ -378,6 +395,19 @@ pub fn draw_panel(
                 Paint::from(&t.task.color(hue)),
             );
             x += (side + s.px(t.space[3])) as f32;
+        }
+        if let Some(icon) = &row.icon {
+            let side = (m.row * 3 / 5).max(1);
+            if icons.draw(
+                c,
+                icon,
+                x as i32,
+                y + (m.row - side) / 2,
+                side as u32,
+                Paint::from(&t.text.secondary),
+            ) {
+                x += (side + s.px(t.space[3])) as f32;
+            }
         }
         let name = shape(&fonts.sans, &row.name, style);
         c.text(
@@ -567,7 +597,8 @@ pub enum Fail {
 pub type Answer = Result<String, (Fail, String)>;
 
 /// A theme as the host reads it: tokens and the wallpaper (QOI), if any.
-pub type Theme = (Tokens, Option<&'static [u8]>);
+/// The third part is the theme package (`vros_ui::icons`) with its icons.
+pub type Theme = (Tokens, Option<&'static [u8]>, &'static [u8]);
 
 /// What the shell needs from the system for app windows.
 pub trait Host {
@@ -762,6 +793,8 @@ pub struct Shell<'a> {
     wall_job: Option<WallJob<'a>>,
     /// Outputs whose wallpaper was shown since the host last asked.
     walls_shown: Vec<u32>,
+    /// The theme's icons (from its package).
+    icons: Icons<&'a [u8]>,
 }
 
 impl<'a> Shell<'a> {
@@ -834,6 +867,7 @@ impl<'a> Shell<'a> {
             wall_gen: 0,
             wall_job: None,
             walls_shown: Vec::new(),
+            icons: Icons::new(&[]),
         };
         for at in outputs {
             shell.add_screen(p, at)?;
@@ -871,6 +905,12 @@ impl<'a> Shell<'a> {
         });
         self.unsettled = true;
         Ok(())
+    }
+
+    /// Takes the theme's icons from its package (`vros_ui::icons`); drawn
+    /// from the next frame of the Command surface on.
+    pub fn set_icons(&mut self, package: &'a [u8]) {
+        self.icons = Icons::new(package);
     }
 
     /// Shows `qoi` (the theme's wallpaper, a QOI image) behind everything
@@ -1277,6 +1317,7 @@ impl<'a> Shell<'a> {
                     name: line.clone(),
                     detail: String::new(),
                     hue: None,
+                    icon: None,
                 })
                 .collect(),
             Panel::Command => self
@@ -1294,6 +1335,7 @@ impl<'a> Shell<'a> {
                                 Err(e) => alloc::format!("{e}"),
                             },
                             hue: None,
+                            icon: Some("terminal".into()),
                         }
                     }
                     Item::Panel(i) => {
@@ -1303,6 +1345,13 @@ impl<'a> Shell<'a> {
                             name: String::from(name),
                             detail: alloc::format!("{what}  Enter shows it"),
                             hue: None,
+                            icon: Some(
+                                match name {
+                                    "services" => "service",
+                                    n => n,
+                                }
+                                .into(),
+                            ),
                         }
                     }
                     Item::Setting(i) => {
@@ -1312,6 +1361,7 @@ impl<'a> Shell<'a> {
                             name: alloc::format!("{}  {}", s.name, s.value),
                             detail: alloc::format!("{}  Enter edits it", s.command),
                             hue: None,
+                            icon: Some("setting".into()),
                         }
                     }
                     Item::Why(id) => {
@@ -1322,6 +1372,7 @@ impl<'a> Shell<'a> {
                                 .map_or(String::new(), |t| alloc::format!("{t}")),
                             detail: "Enter: how it came to run".into(),
                             hue: Some(self.model.tasks[t].hue),
+                            icon: Some("why".into()),
                         }
                     }
                     Item::Service(i) => {
@@ -1336,6 +1387,14 @@ impl<'a> Shell<'a> {
                                 if svc.state == "off" { "on" } else { "off" }
                             ),
                             hue: None,
+                            icon: Some(
+                                match svc.state.as_str() {
+                                    "off" => "stop",
+                                    "running" | "on" => "ok",
+                                    _ => "warn",
+                                }
+                                .into(),
+                            ),
                         }
                     }
                     Item::File(i) => {
@@ -1354,6 +1413,7 @@ impl<'a> Shell<'a> {
                                 }
                             }),
                             hue: None,
+                            icon: e.map(|e| if e.dir { "folder" } else { "file" }.into()),
                         }
                     }
                     Item::App(i) => Row {
@@ -1361,6 +1421,11 @@ impl<'a> Shell<'a> {
                         name: self.apps[i].name.clone(),
                         detail: self.apps[i].description.clone(),
                         hue: None,
+                        icon: Some(if self.icons.has(&self.apps[i].name) {
+                            self.apps[i].name.clone()
+                        } else {
+                            "app".into()
+                        }),
                     },
                     Item::Task(n) => {
                         let task = &self.model.tasks[n];
@@ -1373,6 +1438,7 @@ impl<'a> Shell<'a> {
                                 if count == 1 { "" } else { "s" }
                             ),
                             hue: Some(task.hue),
+                            icon: None,
                         }
                     }
                 })
@@ -1389,6 +1455,7 @@ impl<'a> Shell<'a> {
                         name: w.title.clone(),
                         detail: self.model.tasks[t].name.clone(),
                         hue: Some(self.model.tasks[t].hue),
+                        icon: None,
                     })
                 })
                 .collect(),
@@ -1455,7 +1522,8 @@ impl<'a> Shell<'a> {
             _ => PLACEHOLDER,
         };
         let scale = self.output.scale;
-        let (t, fonts, raster) = (&self.tokens, &self.fonts, &mut self.raster);
+        let (t, fonts, raster, icons) =
+            (&self.tokens, &self.fonts, &mut self.raster, &mut self.icons);
         // An answer has no selection.
         let selected = if self.answer.is_some() && self.panel == Panel::Command {
             usize::MAX
@@ -1476,6 +1544,7 @@ impl<'a> Shell<'a> {
                 placeholder,
                 &rows,
                 selected,
+                icons,
             )
         })
     }
@@ -1977,8 +2046,9 @@ impl<'a> Shell<'a> {
             Command::Settings => Ok(settings::table(&self.setting_list(host))),
             Command::ThemeUse(name) => {
                 let start = p.now_ns();
-                let (tokens, wallpaper) = host.theme(name)?;
+                let (tokens, wallpaper, package) = host.theme(name)?;
                 let has_wallpaper = wallpaper.is_some();
+                self.set_icons(package);
                 self.set_theme(p, host, tokens, wallpaper);
                 let us = p.now_ns().saturating_sub(start) / 1000;
                 Ok(alloc::format!(

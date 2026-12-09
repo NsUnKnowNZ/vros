@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod canvas;
 pub mod compose;
+pub mod icons;
 pub mod motion;
 pub mod platform;
 

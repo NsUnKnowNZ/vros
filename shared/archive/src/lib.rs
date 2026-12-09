@@ -223,49 +223,94 @@ impl<'a> Archive<'a> {
     }
 }
 
+/// Why [`write`] could not write an archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteError {
+    /// File `.0` is not after the one before it in path order (or
+    /// repeats it).
+    Unsorted(usize),
+    /// File `.0`'s path is not a valid archive path (or is too long).
+    InvalidPath(usize),
+    /// The archive would be 4 GiB or more.
+    TooLarge,
+    /// `out` is shorter than [`built_len`].
+    ShortBuffer,
+}
+
+/// The length of the archive of `files` (see [`write`]).
+pub fn built_len(files: &[(&str, u16, &[u8])]) -> usize {
+    let mut n = 16 + files.len() * ENTRY + files.iter().map(|f| f.0.len()).sum::<usize>();
+    for f in files {
+        n = n.next_multiple_of(16) + f.2.len();
+    }
+    n
+}
+
+/// Writes the archive of `(path, flags, data)` triples, sorted by path,
+/// into `out` (at least [`built_len`] bytes, zeroed); returns its length.
+/// Needs no allocator (the shell builds theme packages with it).
+pub fn write(files: &[(&str, u16, &[u8])], out: &mut [u8]) -> Result<usize, WriteError> {
+    for (i, f) in files.iter().enumerate() {
+        if !valid_path(f.0.as_bytes()) || f.0.len() > usize::from(u16::MAX) {
+            return Err(WriteError::InvalidPath(i));
+        }
+        if i > 0 && files[i - 1].0.as_bytes() >= f.0.as_bytes() {
+            return Err(WriteError::Unsorted(i));
+        }
+    }
+    let total = built_len(files);
+    let total32 = u32::try_from(total).map_err(|_| WriteError::TooLarge)?;
+    if out.len() < total {
+        return Err(WriteError::ShortBuffer);
+    }
+    out[0..4].copy_from_slice(&MAGIC);
+    out[4..8].copy_from_slice(&VERSION.to_le_bytes());
+    out[8..12].copy_from_slice(&(files.len() as u32).to_le_bytes());
+    out[12..16].copy_from_slice(&total32.to_le_bytes());
+    let table = 16;
+    let mut at = table + files.len() * ENTRY;
+    for (i, f) in files.iter().enumerate() {
+        let e = table + i * ENTRY;
+        out[e..e + 4].copy_from_slice(&(at as u32).to_le_bytes());
+        out[e + 4..e + 6].copy_from_slice(&(f.0.len() as u16).to_le_bytes());
+        out[e + 6..e + 8].copy_from_slice(&f.1.to_le_bytes());
+        out[at..at + f.0.len()].copy_from_slice(f.0.as_bytes());
+        at += f.0.len();
+    }
+    for (i, f) in files.iter().enumerate() {
+        at = at.next_multiple_of(16);
+        let e = table + i * ENTRY;
+        out[e + 8..e + 16].copy_from_slice(&(at as u64).to_le_bytes());
+        out[e + 16..e + 24].copy_from_slice(&(f.2.len() as u64).to_le_bytes());
+        out[at..at + f.2.len()].copy_from_slice(f.2);
+        at += f.2.len();
+    }
+    Ok(at)
+}
+
 /// Builds an archive from `(path, flags, data)` triples (sorted here).
 /// Fails on an invalid or repeated path.
 #[cfg(feature = "alloc")]
 pub fn build(files: &[(&str, u16, &[u8])]) -> Result<alloc::vec::Vec<u8>, alloc::string::String> {
     use alloc::format;
     use alloc::vec::Vec;
-    let mut files: Vec<&(&str, u16, &[u8])> = files.iter().collect();
+    let mut files: Vec<(&str, u16, &[u8])> = files.to_vec();
     files.sort_by_key(|f| f.0.as_bytes());
-    for w in files.windows(2) {
-        if w[0].0 == w[1].0 {
-            return Err(format!("archive: {} appears twice", w[0].0));
+    let mut out = alloc::vec![0; built_len(&files)];
+    match write(&files, &mut out) {
+        Ok(n) => {
+            out.truncate(n);
+            Ok(out)
         }
+        Err(WriteError::Unsorted(i)) => Err(format!("archive: {} appears twice", files[i].0)),
+        Err(WriteError::InvalidPath(i)) => {
+            if files[i].0.len() > usize::from(u16::MAX) {
+                Err(format!("archive: path too long: {}", files[i].0))
+            } else {
+                Err(format!("archive: invalid path {:?}", files[i].0))
+            }
+        }
+        Err(WriteError::TooLarge) => Err("archive: larger than 4 GiB".into()),
+        Err(WriteError::ShortBuffer) => Err("archive: short buffer".into()),
     }
-    if let Some(f) = files.iter().find(|f| !valid_path(f.0.as_bytes())) {
-        return Err(format!("archive: invalid path {:?}", f.0));
-    }
-    let mut out = Vec::new();
-    out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    out.extend_from_slice(&(files.len() as u32).to_le_bytes());
-    out.extend_from_slice(&[0; 4]); // total length, below
-    let table = out.len();
-    out.resize(table + files.len() * ENTRY, 0);
-    let mut path_at = Vec::new();
-    for f in &files {
-        path_at.push(out.len());
-        out.extend_from_slice(f.0.as_bytes());
-    }
-    for (i, f) in files.iter().enumerate() {
-        out.resize(out.len().next_multiple_of(16), 0);
-        let e = table + i * ENTRY;
-        let path_len =
-            u16::try_from(f.0.len()).map_err(|_| format!("archive: path too long: {}", f.0))?;
-        out[e..e + 4].copy_from_slice(&(path_at[i] as u32).to_le_bytes());
-        out[e + 4..e + 6].copy_from_slice(&path_len.to_le_bytes());
-        out[e + 6..e + 8].copy_from_slice(&f.1.to_le_bytes());
-        let data_at = out.len() as u64;
-        out[e + 8..e + 16].copy_from_slice(&data_at.to_le_bytes());
-        out[e + 16..e + 24].copy_from_slice(&(f.2.len() as u64).to_le_bytes());
-        out.extend_from_slice(f.2);
-    }
-    let total = u32::try_from(out.len())
-        .map_err(|_| alloc::string::String::from("archive: larger than 4 GiB"))?;
-    out[12..16].copy_from_slice(&total.to_le_bytes());
-    Ok(out)
 }

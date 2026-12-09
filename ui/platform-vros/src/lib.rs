@@ -318,17 +318,57 @@ impl VrosPlatform {
     }
 }
 
-/// The tokens an `appproto::THEME` message carries: its memory object
-/// holds `len` bytes of `theme.toml`. Closes the handle. `None` if it
-/// cannot be read or does not resolve (the app keeps its tokens).
-pub fn theme_tokens(mo: Handle, len: u32) -> Option<vros_ui::tokens::Tokens> {
-    let mut text = alloc::vec![0u8; len.min(1 << 20) as usize];
-    let read = sys::mo_read(mo, 0, &mut text).is_ok();
-    let _ = sys::handle_close(mo);
-    if !read {
-        return None;
+/// A theme as an app gets it (`appproto::THEME`): its tokens and icons.
+pub struct Theme {
+    pub tokens: vros_ui::tokens::Tokens,
+    /// Icons from the theme package, mapped read-only (shared with the
+    /// shell, not copied); unmap with [`Theme::close`].
+    pub icons: vros_ui::icons::Icons<Mapping>,
+}
+
+impl Theme {
+    /// Unmaps the theme package.
+    pub fn close(self) {
+        let _ = self.icons.into_package().unmap();
     }
-    vros_ui::tokens::Tokens::from_toml(core::str::from_utf8(&text).ok()?).ok()
+}
+
+/// The theme in memory object `mo` of `len` bytes (from
+/// `appproto::THEME`): a theme package, or plain `theme.toml` text.
+/// Closes `mo`.
+pub fn theme(mo: Handle, len: u32) -> Option<Theme> {
+    let mapped = sys::vm_map(mo, 0, len.min(64 << 20) as usize, perm::READ);
+    let _ = sys::handle_close(mo);
+    let mapped = match mapped {
+        Ok(m) => m,
+        Err(e) => {
+            vros_rt::println!("theme: cannot map the package ({len} bytes): {e:?}");
+            return None;
+        }
+    };
+    let bytes = mapped.bytes();
+    let text = vros_ui::icons::package_toml(bytes).unwrap_or(bytes);
+    match core::str::from_utf8(text)
+        .ok()
+        .and_then(|t| vros_ui::tokens::Tokens::from_toml(t).ok())
+    {
+        Some(tokens) => Some(Theme {
+            tokens,
+            icons: vros_ui::icons::Icons::new(mapped),
+        }),
+        None => {
+            let _ = mapped.unmap();
+            None
+        }
+    }
+}
+
+/// The tokens of the theme in `mo` (see [`theme`]), for apps that draw
+/// no icons. Closes `mo`.
+pub fn theme_tokens(mo: Handle, len: u32) -> Option<vros_ui::tokens::Tokens> {
+    let Theme { tokens, icons } = theme(mo, len)?;
+    let _ = icons.into_package().unmap();
+    Some(tokens)
 }
 
 /// The platform event for an input record.
