@@ -6,3 +6,10 @@ version     = "1.0.0"
 schema      = 1
 inherits    = "base"
 appearance  = "dark"
+
+# The wallpaper: a dark contour map (DESIGN.md §10.1), shown behind every
+# output, cropped around the focus.
+[wallpaper]
+file        = "wallpapers/graphite.jpg"
+focus       = [0.5, 0.5]
+dim         = 0.0

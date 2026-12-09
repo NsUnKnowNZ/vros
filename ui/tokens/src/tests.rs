@@ -14,13 +14,18 @@ fn base_resolves_and_passes_its_checks() {
 }
 
 #[test]
-fn graphite_inherits_everything_but_its_name() {
+fn graphite_inherits_everything_but_its_name_and_wallpaper() {
     let g = Tokens::from_toml(GRAPHITE).unwrap();
     let base = Tokens::base();
     assert_eq!(g.name, "graphite");
     assert_eq!(
+        g.wallpaper.as_ref().map(|w| w.file.as_str()),
+        Some("wallpapers/graphite.jpg")
+    );
+    assert_eq!(
         Tokens {
             name: "base".into(),
+            wallpaper: None,
             ..g.clone()
         },
         base

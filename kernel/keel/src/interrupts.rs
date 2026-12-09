@@ -464,10 +464,12 @@ pub struct TimerInfo {
     pub tsc_deadline: bool,
 }
 
-/// Measures the TSC and LAPIC timer against a 50 ms PIT interval.
+/// Measures the TSC and LAPIC timer against a 10 ms PIT interval (one
+/// PIT tick, 0.84 µs, is under 0.01% of it; M13 step 6 cut it from 50 ms).
 fn calibrate() -> (u64, u64) {
     const PIT_HZ: u64 = 1_193_182;
-    const COUNT: u64 = PIT_HZ / 20; // 50 ms
+    const PER_S: u64 = 100;
+    const COUNT: u64 = PIT_HZ / PER_S; // 10 ms
     lapic_write(0x3E0, 0x3); // divide by 16
     lapic_write(0x320, 1 << 16); // timer masked, one-shot
     // SAFETY: PIT channel 2 and the speaker gate (port 0x61) are legacy timer
@@ -492,7 +494,9 @@ fn calibrate() -> (u64, u64) {
     let tsc1 = rdtsc();
     let lapic_elapsed = u64::from(u32::MAX - lapic_read(0x390));
     lapic_write(0x380, 0);
-    ((tsc1 - tsc0) * 20, lapic_elapsed * 20)
+    // The interval is COUNT ticks exactly, slightly over 1 / PER_S s.
+    let scale = |v: u64| v * PIT_HZ / COUNT;
+    (scale(tsc1 - tsc0), scale(lapic_elapsed))
 }
 
 /// Enables the boot CPU's local APIC, calibrates the TSC and LAPIC timer,

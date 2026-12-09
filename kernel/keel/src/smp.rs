@@ -234,7 +234,10 @@ impl Trampoline {
         let _ = self.pml4;
 
         interrupts::send_init(apic_id);
-        wait_us(10_000);
+        // The 10 ms INIT wait is for old CPUs; modern ones (Intel family 6
+        // and later, AMD family 10h and later) and virtual CPUs need none,
+        // as Linux does it (`smp_quirk_init_udelay`).
+        wait_us(if modern_cpu() { 10 } else { 10_000 });
         let vector = (self.code >> 12) as u8;
         for _ in 0..2 {
             interrupts::send_startup(apic_id, vector);
@@ -292,4 +295,18 @@ pub fn firmware_bytes(info: &BootInfo, phys: u64, len: usize) -> Option<&'static
     // direct map covers (invariant 2) and the frame allocator never hands
     // out, so it stays valid and is never written by the kernel.
     Some(unsafe { core::slice::from_raw_parts((PHYS_OFFSET + phys) as *const u8, len) })
+}
+
+/// Whether the CPU needs no wait after INIT: a hypervisor's, or Intel
+/// family 6+ or AMD family 10h+.
+fn modern_cpu() -> bool {
+    let v = crate::arch::cpuid(0, 0);
+    let intel = (v.ebx, v.edx, v.ecx) == (0x756E_6547, 0x4965_6E69, 0x6C65_746E);
+    let amd = (v.ebx, v.edx, v.ecx) == (0x6874_7541, 0x6974_6E65, 0x444D_4163);
+    let f = crate::arch::cpuid(1, 0);
+    let family = match (f.eax >> 8) & 0xF {
+        0xF => 0xF + ((f.eax >> 20) & 0xFF),
+        x => x,
+    };
+    f.ecx & (1 << 31) != 0 || (intel && family >= 6) || (amd && family >= 0x10)
 }
