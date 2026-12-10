@@ -361,3 +361,102 @@ fn refuses_what_is_not_fat32() {
         Some(Error::NotFat)
     );
 }
+
+/// Counts the requests a disk gets.
+struct Counting(MemDisk, usize, usize);
+
+impl Disk for Counting {
+    fn sectors(&self) -> u64 {
+        self.0.sectors()
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<()> {
+        self.1 += 1;
+        self.0.read(lba, buf)
+    }
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<()> {
+        self.2 += 1;
+        self.0.write(lba, buf)
+    }
+    fn flush(&mut self) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn clusters_in_a_row_are_moved_in_one_request() {
+    // 512-byte clusters, as on a small stick: a 100 000-byte file is 196
+    // clusters.
+    let data = bytes(9, 100_000);
+    let mut fat = Fat::mount(Counting(MemDisk(volume(40, 512)), 0, 0)).expect("mount");
+    fat.create(&["big.bin"], false).unwrap();
+    let before = fat.disk.2;
+    fat.write(&["big.bin"], 0, &data).unwrap();
+    let writes = fat.disk.2 - before;
+    assert!(writes < 20, "{writes} write requests for 196 clusters");
+    // Read back whole, then from odd offsets in odd sizes.
+    let mut back = vec![0u8; data.len()];
+    let before = fat.disk.1;
+    assert_eq!(fat.read(&["big.bin"], 0, &mut back).unwrap(), data.len());
+    let reads = fat.disk.1 - before;
+    assert!(back == data, "read back differs");
+    assert!(
+        reads <= 3,
+        "{reads} read requests for 196 clusters in a row"
+    );
+    for (offset, len) in [
+        (1usize, 1000usize),
+        (511, 2),
+        (512, 512),
+        (700, 60_000),
+        (99_000, 5000),
+    ] {
+        let mut part = vec![0u8; len];
+        let n = fat.read(&["big.bin"], offset as u64, &mut part).unwrap();
+        assert_eq!(n, len.min(data.len() - offset));
+        assert_eq!(part[..n], data[offset..offset + n], "{offset}+{len}");
+    }
+    // A file whose clusters do not follow each other reads the same: two
+    // files grown in turns.
+    fat.create(&["a.bin"], false).unwrap();
+    fat.create(&["b.bin"], false).unwrap();
+    let (a, b) = (bytes(3, 8 * 512), bytes(4, 8 * 512));
+    for i in 0..8 {
+        fat.write(&["a.bin"], i * 512, &a[i as usize * 512..][..512])
+            .unwrap();
+        fat.write(&["b.bin"], i * 512, &b[i as usize * 512..][..512])
+            .unwrap();
+    }
+    let mut back = vec![0u8; a.len()];
+    fat.read(&["a.bin"], 0, &mut back).unwrap();
+    assert_eq!(back, a);
+    fat.read(&["b.bin"], 0, &mut back).unwrap();
+    assert_eq!(back, b);
+    // An independent reader agrees, once the table is written out.
+    fat.flush().unwrap();
+    let img = fat.disk.0.0.clone();
+    let fs = fatfs::FileSystem::new(Cursor::new(img), fatfs::FsOptions::new()).unwrap();
+    let mut got = Vec::new();
+    fs.root_dir()
+        .open_file("big.bin")
+        .unwrap()
+        .read_to_end(&mut got)
+        .unwrap();
+    assert!(
+        got == data,
+        "big.bin: {} of {} bytes or other bytes",
+        got.len(),
+        data.len()
+    );
+    let mut got = Vec::new();
+    fs.root_dir()
+        .open_file("b.bin")
+        .unwrap()
+        .read_to_end(&mut got)
+        .unwrap();
+    assert!(
+        got == b,
+        "b.bin: {} of {} bytes or other bytes",
+        got.len(),
+        b.len()
+    );
+}

@@ -449,6 +449,16 @@ impl<D: Disk> Fat<D> {
         Ok(chain.first().copied().unwrap_or(0))
     }
 
+    /// How many of the first `most` clusters of `chain` follow each
+    /// other on the disk (at least 1; `most` is at least 1).
+    fn run(chain: &[u32], most: usize) -> usize {
+        let mut n = 1;
+        while n < most && chain.get(n) == chain[0].checked_add(n as u32).as_ref() {
+            n += 1;
+        }
+        n
+    }
+
     fn lba(&self, c: u32) -> u64 {
         self.data_start + u64::from(c - 2) * u64::from(self.sectors_per_cluster)
     }
@@ -901,6 +911,16 @@ impl<D: Disk> Fat<D> {
             let within = (at % cb as u64) as usize;
             let take = (cb - within).min(n - done);
             let c = *chain.get(i).ok_or(Error::Corrupt)?;
+            if within == 0 && take == cb {
+                // Whole clusters that follow each other on the disk are
+                // read in one request (a stick with 512-byte clusters
+                // would otherwise take one request per sector).
+                let run = Self::run(&chain[i..], (n - done) / cb);
+                let take = run * cb;
+                self.disk.read(self.lba(c), &mut buf[done..done + take])?;
+                done += take;
+                continue;
+            }
             self.read_cluster(c, within, &mut buf[done..done + take])?;
             done += take;
         }
@@ -937,6 +957,15 @@ impl<D: Disk> Fat<D> {
             let i = (at / cb) as usize;
             let within = (at % cb) as usize;
             let take = (cb as usize - within).min(data.len() - done);
+            if within == 0 && take == cb as usize {
+                // As in `read`: one request for clusters in a row.
+                let run = Self::run(&chain[i..], (data.len() - done) / cb as usize);
+                let take = run * cb as usize;
+                self.disk
+                    .write(self.lba(chain[i]), &data[done..done + take])?;
+                done += take;
+                continue;
+            }
             self.write_cluster(chain[i], within, &data[done..done + take])?;
             done += take;
         }

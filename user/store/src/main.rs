@@ -16,12 +16,13 @@ mod source;
 mod state;
 
 use source::Source;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::os::vros::rt::storeproto as proto;
 use std::os::vros::rt::sys::{self, Handle};
 use std::os::vros::rt::{
     BootRecord, Error, MESSAGE_BYTES_MAX, WaitResult, object_type, signal, startup, topic,
 };
+use std::time::Instant;
 use vros_pkg::{Index, IndexEntry, Lock, Package, Plan, SystemConfig};
 
 /// Where trusted repository keys are (boot archive): lines of 64 hex
@@ -317,11 +318,16 @@ impl Store {
             None if needs_source => state::source(),
             None => None,
         };
+        // Files of an unsigned source, read to make its index: fetching
+        // takes them from here, so each is read from the source once.
+        let mut read: HashMap<String, Vec<u8>> = HashMap::new();
         let (index, source, mut unsigned_hashes, label) = match &from {
             Some(f) if needs_source || unsigned => {
                 let source = Source::parse(f).map_err(|e| fail(Error::InvalidArgument, e))?;
                 let (index, hashes) = if unsigned {
-                    unsigned_index(&source)?
+                    let (index, hashes, files) = unsigned_index(&source)?;
+                    read = files;
+                    (index, hashes)
                 } else {
                     (self.signed_index(&source)?, HashSet::new())
                 };
@@ -343,11 +349,29 @@ impl Store {
             .map_err(|p| fail(Error::NotFound, state::problems(p)))?;
         // Fetch and check what is missing.
         let mut fetched = 0usize;
-        for e in &plan.fetch {
+        let started = Instant::now();
+        for (i, e) in plan.fetch.iter().enumerate() {
             let s = source
                 .as_ref()
                 .ok_or_else(|| failed("nothing to fetch from"))?;
-            fetched += fetch(s, e)?;
+            println!(
+                "store: fetching {} {} ({} of {}, {} KiB)",
+                e.name,
+                e.version,
+                i + 1,
+                plan.fetch.len(),
+                e.size.div_ceil(1024)
+            );
+            fetched += fetch(s, e, read.remove(&e.file))?;
+        }
+        drop(read);
+        if !plan.fetch.is_empty() {
+            println!(
+                "store: fetched {} package(s), {} KiB, in {} ms",
+                plan.fetch.len(),
+                fetched.div_ceil(1024),
+                started.elapsed().as_millis()
+            );
         }
         // Packages taken unsigned stay marked unsigned, also when kept.
         for p in &current.package {
@@ -534,28 +558,58 @@ impl Store {
 }
 
 /// Every `*.vpkg` in a folder, as an index (D5), and their hashes.
-fn unsigned_index(source: &Source) -> Result<(Index, HashSet<String>), (Error, String)> {
+/// The index of an unsigned folder source: every `*.vpkg` in it, read
+/// and parsed. Also the packages' hashes and the files read (by name).
+#[allow(clippy::type_complexity)]
+fn unsigned_index(
+    source: &Source,
+) -> Result<(Index, HashSet<String>, HashMap<String, Vec<u8>>), (Error, String)> {
     let mut index = Index::default();
     let mut hashes = HashSet::new();
-    for name in source
+    let mut files = HashMap::new();
+    let names = source
         .packages()
-        .map_err(|e| fail(Error::InvalidArgument, e))?
-    {
-        let file = source.read(&name).map_err(failed)?;
+        .map_err(|e| fail(Error::InvalidArgument, e))?;
+    let mut kept = 0usize;
+    for (i, name) in names.iter().enumerate() {
+        let started = Instant::now();
+        let file = source.read(name).map_err(failed)?;
+        println!(
+            "store: read {name} ({} of {}, {} KiB) in {} ms",
+            i + 1,
+            names.len(),
+            file.len().div_ceil(1024),
+            started.elapsed().as_millis()
+        );
         let p =
             Package::parse(&file).map_err(|e| failed(format!("{name}: {}", state::problems(e))))?;
         hashes.insert(p.hash.clone());
         index
             .package
-            .push(IndexEntry::of(&p, &name, file.len() as u64));
+            .push(IndexEntry::of(&p, name, file.len() as u64));
+        // Kept for the fetch while they fit (the store's memory is
+        // limited); the rest is read again.
+        if kept + file.len() <= UNSIGNED_KEEP {
+            kept += file.len();
+            files.insert(name.clone(), file);
+        }
     }
-    Ok((index, hashes))
+    Ok((index, hashes, files))
 }
+
+/// Most bytes of an unsigned source's files kept between making its
+/// index and fetching from it.
+const UNSIGNED_KEEP: usize = 24 << 20;
 
 /// Fetches one package, checks it is what the index says, and adds it to
 /// the store. Its size.
-fn fetch(source: &Source, e: &IndexEntry) -> Result<usize, (Error, String)> {
-    let file = source.read(&e.file).map_err(failed)?;
+fn fetch(source: &Source, e: &IndexEntry, read: Option<Vec<u8>>) -> Result<usize, (Error, String)> {
+    let started = Instant::now();
+    let file = match read {
+        Some(file) => file,
+        None => source.read(&e.file).map_err(failed)?,
+    };
+    let read_ms = started.elapsed().as_millis();
     let hash = vros_pkg::package_hash(&file);
     if hash != e.blake3 || file.len() as u64 != e.size {
         println!(
@@ -583,12 +637,21 @@ fn fetch(source: &Source, e: &IndexEntry) -> Result<usize, (Error, String)> {
             ),
         ));
     }
+    let checked_ms = started.elapsed().as_millis();
     state::add_entry(
         &vros_pkg::entry_name(&hash, &e.name, e.version()),
         &file,
         &p.meta,
     )
     .map_err(failed)?;
+    // Where the time went, for a slow source or volume.
+    println!(
+        "store: {} {}: read in {read_ms} ms, checked in {} ms, stored in {} ms",
+        e.name,
+        e.version,
+        checked_ms - read_ms,
+        started.elapsed().as_millis() - checked_ms
+    );
     Ok(file.len())
 }
 
