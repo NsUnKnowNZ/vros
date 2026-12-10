@@ -8,6 +8,7 @@ pub mod ast;
 pub mod lex;
 pub mod num;
 pub mod parse;
+pub mod scope;
 pub mod stack;
 
 #[cfg(test)]
