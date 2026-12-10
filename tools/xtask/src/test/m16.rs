@@ -36,7 +36,7 @@ type Step = super::m13::Step;
 const PACKAGES: [&str; 5] = ["edit", "files", "tools", "view", "web"];
 
 /// The repository on the stick: (path, bytes).
-fn repository() -> Result<Vec<(String, Vec<u8>)>> {
+pub(super) fn repository() -> Result<Vec<(String, Vec<u8>)>> {
     let out = root().join("build").join("m16-packages");
     let _ = std::fs::remove_dir_all(&out);
     let dir = out.join("repo");
@@ -87,7 +87,7 @@ fn repository() -> Result<Vec<(String, Vec<u8>)>> {
 }
 
 /// A screendump step to `build/<name>.ppm`; the path.
-fn dump(name: &str) -> (std::path::PathBuf, String) {
+pub(super) fn dump(name: &str) -> (std::path::PathBuf, String) {
     let ppm = root().join("build").join(format!("{name}.ppm"));
     let _ = std::fs::remove_file(&ppm);
     let file = ppm.to_string_lossy().replace('\\', "\\\\");
@@ -118,7 +118,7 @@ const PAGE2: &str = "<html><head><title>Second page</title></head><body><h2>Seco
 <p>Sent in chunks. <a href=\"/\">Back to the start</a>.</p></body></html>";
 
 /// Serves [`INDEX`] and [`PAGE2`] on a free port of 127.0.0.1; the port.
-fn web_server() -> Result<u16> {
+pub(super) fn web_server() -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("cannot listen: {e}"))?;
     let port = listener.local_addr().map_err(|e| format!("{e}"))?.port();
     std::thread::spawn(move || {
@@ -211,7 +211,7 @@ fn tls_server() -> Option<(std::process::Child, u16)> {
     Some((child, port))
 }
 
-fn keep_png(ppm: &Path, name: &str) {
+pub(super) fn keep_png(ppm: &Path, name: &str) {
     if let Some(rgb) = std::fs::read(ppm)
         .ok()
         .and_then(|b| Rgb::parse_ppm(&b).ok())

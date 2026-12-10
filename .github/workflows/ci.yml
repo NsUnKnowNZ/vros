@@ -139,6 +139,7 @@ jobs:
           - { name: "M14", tests: "m14" }
           - { name: "M15", tests: "m15" }
           - { name: "M16", tests: "m16" }
+          - { name: "M17", tests: "m17" }
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -186,6 +187,7 @@ jobs:
           - { name: "M14", tests: "m14" }
           - { name: "M15", tests: "m15" }
           - { name: "M16", tests: "m16" }
+          - { name: "M17", tests: "m17" }
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2

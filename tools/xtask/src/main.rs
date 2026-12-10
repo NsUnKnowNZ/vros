@@ -193,6 +193,7 @@ fn main() -> ExitCode {
         Some("test") if flag("--m14") => test::run_m14(),
         Some("test") if flag("--m15") => test::run_m15(),
         Some("test") if flag("--m16") => test::run_m16(),
+        Some("test") if flag("--m17") => test::run_m17(flag("--bless")),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
