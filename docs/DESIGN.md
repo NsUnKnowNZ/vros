@@ -330,7 +330,7 @@ ones (battery critical, disk full), interrupt with a banner.
   and Markdown), `files` (list and preview; Enter opens folders, text in
   `edit`, pictures in `view`), `tools` (ls, cat, head, tail, wc, grep,
   find, cp, mv, rm, mkdir, touch, du, run from `term` by name), `view`
-  (PNG, JPEG, QOI) and `web` (plain HTTP pages as text, headings, lists,
+  (PNG, JPEG, QOI) and `web` (HTTP and HTTPS pages as text, headings, lists,
   quotes and links; `f` labels the links on screen with letters, as the
   Lens labels windows). Each is installed from the store, runs only while
   open and waits on its channel when idle.

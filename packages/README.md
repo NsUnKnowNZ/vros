@@ -23,10 +23,12 @@ These two are the M14 exit test's packages. The M16 everyday apps
   `Enter` open (folders here, text in `edit`, pictures in `view`),
   `Backspace` up, `/` filter, `n` folder, `f` file, `r` rename, `c` copy,
   `d` delete.
-- `tools` (home): `ls cat head tail wc grep find cp mv rm mkdir touch du`,
+- `tools` (home): `ls cat head tail wc grep find cp mv rm mkdir touch du date`,
   one program with an `[[app]]` per command; `term` runs them by name.
 - `view` (display, home): PNG, JPEG and QOI. `n p` next and previous,
   `+ -` zoom, `0` fit, `h j k l` move.
-- `web` (display, network, home): plain HTTP pages and HTML files. `o`
+- `web` (display, network, home): HTTP and HTTPS pages and HTML files
+  (TLS 1.3 with `vros-tls`; trusts Mozilla's roots in `roots.bin`, made
+  with `cargo xtask roots`, and any certificate in `certs/`). `o`
   or `Ctrl+L` address, `f` then a link's letters, `H` back, `L` forward,
-  `r` reload, `j k Space b g G` scroll. HTTPS waits for TLS.
+  `r` reload, `j k Space b g G` scroll.

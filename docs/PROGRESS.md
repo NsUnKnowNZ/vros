@@ -687,7 +687,23 @@ and starts them with `display`, `app` and the boot archive; `vros run APP
 `vros-html` (tokenizer, reader, URLs, HTTP answers; 6 host tests);
 packages `edit`, `files`, `tools`, `view`, `web`; `term` runs installed
 commands by name. No new crates. Screens in `build/m16-*.png`. Not done:
-HTTPS (Andre's decision), pictures in `web`.
+pictures in `web`. Merged 2026-12-10 (main `e6b3ac0`).
+
+#### M16 continued: HTTPS and a wall clock (branch `web-tls`)
+
+| Check (`cargo xtask test --m16`) | Result (local TCG) |
+|---|---|
+| `web` reads a page over HTTPS from `openssl s_server` on the host: TLS 1.3, test chain (RSA root, P-384 intermediate, P-256 leaf for 10.0.2.2) trusted through `certs/` in the home directory, dates checked | PASS: `web: loaded https://10.0.2.2:P/index.html (title Secure page, 0 links, 125 bytes)` |
+| `date` tells the time from the firmware clock, within 10 minutes of the host's | PASS: `2026-12-10 06:56:57 UTC` (host 06:57:52) |
+| A real site over the internet with Mozilla's roots (Linux CI only, `VROS_M16_INTERNET=1`) | CI |
+
+Host checks (`cargo test -p vros-tls`): RFC 8439 Poly1305 and
+ChaCha20-Poly1305 vectors, RFC 5869 HKDF, RSA PKCS #1 and PSS (2048,
+3072) and ECDSA P-256/P-384 signatures made with Python `cryptography`,
+a certificate chain with names, wildcards, IP names, expiry and a changed
+byte, and every root in `roots.bin` (116 of 117 usable; all with SHA-2
+self-signatures verify). By hand: the client against `openssl s_server`
+with ECDSA P-256, P-384 and RSA-3072 (PSS) servers.
 
 ### CI history
 
@@ -811,7 +827,7 @@ Deliberate simplifications still in place, each scheduled in the roadmap:
   a client only when that client alone made it.
 - **Storage** (M8): no per-account disk I/O counts and no data cache
   charged to clients (`fs` does not know the caller's account); VRFS
-  times count from boot (no wall clock); programs cannot run from the
+  times count from boot (the wall clock of M16 is not used by `fs` yet); programs cannot run from the
   volume; FAT media are looked for only when `fs` starts; one shared home
   directory.
 - **Networking** (M9): IPv4 only (no IPv6), one network card, no TCP
