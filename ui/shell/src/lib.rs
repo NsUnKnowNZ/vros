@@ -33,6 +33,7 @@ pub mod command;
 pub mod drawer;
 mod everyday;
 pub mod geometry;
+pub mod keys;
 pub mod lens;
 pub mod lock;
 pub mod model;
@@ -42,7 +43,7 @@ pub mod settings;
 pub use command::{App, Group, Item, Service};
 pub use drawer::LogOf;
 use geometry::Grid;
-use model::{Dir, Model, WinId};
+use model::{Model, WinId};
 pub use vros_command::{Command, Target};
 
 /// A QOI image's size (for wallpapers), or `None` if it is not one.
@@ -2898,11 +2899,15 @@ impl<'a> Shell<'a> {
         }
     }
 
-    /// A `Super` combination.
+    /// A `Super` combination: what the key table ([`keys`]) says it does.
     fn command_key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, u: u16, shift: bool) {
+        use keys::Action;
+        let Some(action) = keys::action(u, shift) else {
+            return;
+        };
         let mut changed = false;
-        match u {
-            usage::SPACE => {
+        match action {
+            Action::Command => {
                 let next = if self.panel == Panel::Command {
                     Panel::Closed
                 } else {
@@ -2910,58 +2915,63 @@ impl<'a> Shell<'a> {
                 };
                 self.set_panel(p, next);
             }
-            usage::TAB => {
+            Action::Terminal => {
+                let run = Command::Run {
+                    app: String::from("term"),
+                    task: Some(self.model.current as u32 + 1),
+                    args: Vec::new(),
+                };
+                if let Err((_, why)) = self.execute(p, host, &run) {
+                    self.notify(p, "term", &why);
+                }
+            }
+            Action::Switcher => {
                 let list = self.model.mru.clone();
                 if !list.is_empty() {
                     self.set_panel(p, Panel::Switcher(list));
                 }
             }
-            usage::N => {
+            Action::NewTask => {
                 let _ = self.execute(p, host, &Command::TaskNew);
             }
-            usage::O => {
+            Action::NextOutput => {
                 // The next output (docs/plans/M12.md).
                 if self.screens.len() > 1 {
                     let next = (self.focus + 1) % self.screens.len();
                     self.focus_screen(p, host, next);
                 }
             }
-            usage::ONE..=usage::NINE => {
-                let n = usize::from(u - usage::ONE);
-                if shift {
-                    changed = self.model.move_to_task(n).is_some();
-                } else if n < self.model.tasks.len() && n != self.model.current {
+            Action::ToTask(n) => changed = self.model.move_to_task(n).is_some(),
+            Action::Task(n) => {
+                if n < self.model.tasks.len() && n != self.model.current {
                     let _ = self.execute(p, host, &Command::TaskSwitch(n as u32 + 1));
                 }
             }
-            usage::H | usage::LEFT if shift => changed = self.model.move_window(Dir::Left),
-            usage::L | usage::RIGHT if shift => changed = self.model.move_window(Dir::Right),
-            usage::H | usage::LEFT => changed = self.model.move_focus(Dir::Left),
-            usage::L | usage::RIGHT => changed = self.model.move_focus(Dir::Right),
-            usage::LEFT_BRACKET => changed = self.model.resize(-1),
-            usage::RIGHT_BRACKET => changed = self.model.resize(1),
-            usage::W => {
+            Action::Move(dir) => changed = self.model.move_window(dir),
+            Action::Focus(dir) => changed = self.model.move_focus(dir),
+            Action::Narrow => changed = self.model.resize(-1),
+            Action::Widen => changed = self.model.resize(1),
+            Action::Close => {
                 if let Some(win) = self.model.focused() {
                     host.close(win);
                     changed = self.model.close(win);
                 }
             }
-            usage::I => {
+            Action::Inspect => {
                 self.set_panel(p, Panel::Closed);
                 self.open_lens(p, true);
             }
             // Lock (DESIGN.md §6); without a password it says why not.
-            usage::ESCAPE => {
+            Action::Lock => {
                 if let Err((_, why)) = self.execute(p, host, &Command::Lock) {
                     self.notify(p, "lock", &why);
                 }
             }
-            usage::GRAVE => match (&self.drawer, self.model.focused()) {
+            Action::Log => match (&self.drawer, self.model.focused()) {
                 (Some(_), _) => self.close_drawer(p),
                 (None, Some(win)) => self.open_drawer(p, host, LogOf::Window(win)),
                 (None, None) => {}
             },
-            _ => {}
         }
         if changed {
             self.changed(p, host, true);

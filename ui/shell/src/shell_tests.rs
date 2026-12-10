@@ -1027,3 +1027,30 @@ fn a_locked_screen_shows_no_window_and_passes_no_key_until_the_password() {
     s2.start_locked(&mut p2, &mut h);
     assert!(s2.locked());
 }
+
+/// M18: `Super+Enter` opens a terminal in the current task, through the
+/// same table holding `Super` shows.
+#[test]
+fn super_enter_opens_a_terminal_and_every_listed_key_is_taken() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, modifier::SUPER, None);
+    assert_eq!(h.launched, [("term".into(), 0, WinId(1))]);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, modifier::SUPER, None);
+    assert_eq!(h.launched.len(), 2);
+    // No app sees a key the table lists (Super belongs to the system).
+    assert!(h.keys.is_empty(), "{:?}", h.keys);
+    // The table has the keys DESIGN.md §6.2 gives the user.
+    let shown: Vec<&str> = keys::lines().map(|l| l.1).collect();
+    for k in [
+        "Super+Space",
+        "Super+Enter",
+        "Super+Tab",
+        "Super+W",
+        "Super+I",
+        "Super+Escape",
+    ] {
+        assert!(shown.contains(&k), "{k} is not shown");
+    }
+}

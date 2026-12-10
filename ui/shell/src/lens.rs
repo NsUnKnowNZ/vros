@@ -23,6 +23,10 @@ use crate::{Fonts, SANS};
 
 /// How long `Super` is held alone before the peek shows.
 pub const PEEK_NS: u64 = 300_000_000;
+/// Width of the keys card shown while peeking, and where its second
+/// column (what a key does) starts, in logical pixels.
+const KEYS_W: f32 = 480.0;
+const KEYS_COLUMN: f32 = 190.0;
 
 /// Hint letters, in order. None of them is a verb key, so a letter always
 /// selects and a verb always acts.
@@ -476,6 +480,29 @@ pub fn draw(
     if let Some(clock) = clock {
         let top = spine.y + pad + (model.tasks.len() as i32 + 1) * line;
         text(c, spine.x + pad, top, clock, secondary);
+    }
+
+    // While peeking (Super held), every key the system takes, at the
+    // bottom right: the table the shell matches key presses against.
+    if !lens.latched {
+        let rows = crate::keys::lines().count() as i32
+            + crate::keys::lines().filter(|l| l.0.is_some()).count() as i32;
+        let card_w = s.px(KEYS_W).min(w - rail_w - 2 * pad);
+        let card_h = rows * line + 2 * pad;
+        let r = Rect::new(w - pad - card_w, strip.y - pad - card_h, card_w, card_h);
+        card(c, r, false);
+        c.set_clip(Rect::new(r.x, r.y.max(0), r.w - pad, r.h));
+        let mut top = r.y + pad;
+        for (heading, keys, what) in crate::keys::lines() {
+            if let Some(h) = heading {
+                text(c, r.x + pad, top, h, secondary);
+                top += line;
+            }
+            text(c, r.x + pad, top, keys, primary);
+            text(c, r.x + pad + s.px(KEYS_COLUMN), top, what, secondary);
+            top += line;
+        }
+        c.set_clip(Rect::new(0, 0, w, h));
     }
 
     // Notifications that came since the Lens was last open, above the
