@@ -3,6 +3,9 @@
 //! composition of placed surfaces that `display` and `platform-host` share.
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+// The portable vector types the row loops use (`rows`); the toolchain is
+// pinned, so the feature cannot change underneath us.
+#![feature(portable_simd)]
 
 extern crate alloc;
 
@@ -11,6 +14,7 @@ pub mod compose;
 pub mod icons;
 pub mod motion;
 pub mod platform;
+pub mod rows;
 
 pub use canvas::{Canvas, Paint};
 pub use vros_text as text;

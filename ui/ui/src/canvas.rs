@@ -6,7 +6,7 @@
 //! arithmetic, as compositors usually do. Every drawing call is clipped to
 //! the canvas and to its clip rectangle.
 
-use crate::Rect;
+use crate::{Rect, rows};
 use vros_text::{Font, Line, Rasterizer, Style, split_x};
 
 /// A colour ready to draw: premultiplied `0xAARRGGBB`.
@@ -60,13 +60,15 @@ pub fn scale(p: u32, k: u8) -> u32 {
     rb | ag
 }
 
-/// Premultiplied source-over: `src + dst × (1 - src.alpha)`.
+/// Premultiplied source-over: `src + dst × (1 - src.alpha)`. (A pixel that
+/// is not premultiplied, which only a faulty client hands over, wraps
+/// around rather than stopping the program.)
 pub fn over(src: u32, dst: u32) -> u32 {
     let a = (src >> 24) as u8;
     match a {
         255 => src,
         0 => dst,
-        _ => src + scale(dst, 255 - a),
+        _ => src.wrapping_add(scale(dst, 255 - a)),
     }
 }
 
@@ -161,9 +163,7 @@ impl<'a> Canvas<'a> {
             if paint.alpha() == 255 {
                 row.fill(paint.0);
             } else {
-                for p in row {
-                    *p = over(paint.0, *p);
-                }
+                rows::tint(row, paint.0);
             }
         }
     }
@@ -247,6 +247,9 @@ impl<'a> Canvas<'a> {
             if area.is_empty() {
                 continue;
             }
+            // One pixel at a time: a glyph's rows are a few pixels wide, and
+            // measured (docs/plans/graphics.md §2) the vector step gains
+            // nothing on them on a real CPU and loses under emulation.
             for y in area.y..area.bottom() {
                 let my = (y - top) as usize * mask.width as usize;
                 for xx in area.x..area.right() {
@@ -286,10 +289,10 @@ impl<'a> Canvas<'a> {
             let d = self.row(row, area.x, area.right());
             if opaque && opacity == 255 {
                 d.copy_from_slice(s);
+            } else if opacity == 255 {
+                rows::blend(d, s);
             } else {
-                for (d, &s) in d.iter_mut().zip(s) {
-                    *d = over(scale(s, opacity), *d);
-                }
+                rows::blend_faded(d, s, opacity);
             }
         }
     }

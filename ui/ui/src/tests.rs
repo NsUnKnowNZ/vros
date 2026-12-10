@@ -260,3 +260,178 @@ fn icons_come_from_a_theme_package_colour_or_one_colour() {
     assert_eq!(out, [0xFFE07A5F, 0, 0xFFE07A5F, 0]);
     assert!(!icons::Icons::new(b"not an archive").has("ok"));
 }
+
+/// A small generator, so the row tests see the same pixels every run.
+fn noise(state: &mut u64) -> u32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 16) as u32
+}
+
+/// Pixels of every kind a row can hold: opaque, clear, premultiplied, and
+/// (from a faulty client) not premultiplied.
+fn noisy_pixel(state: &mut u64) -> u32 {
+    let p = noise(state);
+    match noise(state) % 6 {
+        0 => p | 0xFF00_0000,
+        1 => 0,
+        2 => p,
+        3 => p & 0x00FF_FFFF,
+        _ => {
+            let a = (p >> 24) as u8;
+            let c = |shift: u32| u32::from(mul((p >> shift) as u8, a)) << shift;
+            p & 0xFF00_0000 | c(16) | c(8) | c(0)
+        }
+    }
+}
+
+#[test]
+fn rows_give_the_pixels_of_one_at_a_time() {
+    use crate::rows;
+    let mut state = 0x5eed_1234_abcd_ef01u64;
+    for round in 0..2000 {
+        // Every length around the step of eight, and some long ones.
+        let len = if round < 40 {
+            round
+        } else {
+            (noise(&mut state) % 200) as usize
+        };
+        let src: Vec<u32> = (0..len).map(|_| noisy_pixel(&mut state)).collect();
+        let dst: Vec<u32> = (0..len).map(|_| noisy_pixel(&mut state)).collect();
+        let opacity = match round % 5 {
+            0 => 255,
+            1 => 0,
+            _ => noise(&mut state) as u8,
+        };
+        let paint = noisy_pixel(&mut state);
+
+        let mut got = dst.clone();
+        rows::blend(&mut got, &src);
+        let want: Vec<u32> = src.iter().zip(&dst).map(|(&s, &d)| over(s, d)).collect();
+        assert_eq!(got, want, "blend, {len} pixels");
+
+        let mut got = dst.clone();
+        rows::blend_faded(&mut got, &src, opacity);
+        let want: Vec<u32> = src
+            .iter()
+            .zip(&dst)
+            .map(|(&s, &d)| over(scale(s, opacity), d))
+            .collect();
+        assert_eq!(got, want, "blend at opacity {opacity}, {len} pixels");
+
+        let mut got = dst.clone();
+        rows::tint(&mut got, paint);
+        let want: Vec<u32> = dst.iter().map(|&d| over(paint, d)).collect();
+        assert_eq!(got, want, "tint {paint:#010x}, {len} pixels");
+    }
+}
+
+#[test]
+fn rows_stop_at_the_shorter_row() {
+    use crate::rows;
+    let mut dst = [0xFF00_0000u32; 20];
+    rows::blend(&mut dst, &[0xFFFF_FFFF; 11]);
+    assert!(dst[..11].iter().all(|&p| p == 0xFFFF_FFFF));
+    assert!(dst[11..].iter().all(|&p| p == 0xFF00_0000));
+}
+
+/// The drawing benchmark (docs/plans/graphics.md §2): nanoseconds per pixel
+/// for a 1920×1080 layer, the row loops beside the same work one pixel at a
+/// time. Not a test of correctness; run it optimized with
+/// `cargo test --release -p vros-ui -- --ignored --nocapture drawing_speed`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn drawing_speed() {
+    use crate::rows;
+    use std::time::Instant;
+    const N: usize = 1920 * 1080;
+    let mut state = 7u64;
+    let src: Vec<u32> = (0..N)
+        .map(|i| {
+            let a = (i * 7 % 256) as u32;
+            let c = u32::from(mul(noise(&mut state) as u8, a as u8));
+            a << 24 | c << 16 | c << 8 | c
+        })
+        .collect();
+    let mut frame = vec![0xFF10_2030u32; N];
+    let mut time = |name: &str, f: &mut dyn FnMut(&mut [u32])| {
+        let mut best = f64::MAX;
+        for _ in 0..8 {
+            let start = Instant::now();
+            f(&mut frame);
+            best = best.min(start.elapsed().as_secs_f64());
+        }
+        std::println!(
+            "{name:<46} {:6.2} ns a pixel  {:7.2} ms a 1080p layer",
+            best * 1e9 / N as f64,
+            best * 1e3
+        );
+    };
+    time("copy (opaque layer)", &mut |f| f.copy_from_slice(&src));
+    time("alpha blend, one pixel at a time", &mut |f| {
+        for (d, &s) in f.iter_mut().zip(&src) {
+            *d = over(s, *d);
+        }
+    });
+    time("alpha blend, rows", &mut |f| rows::blend(f, &src));
+    time("blend at 60% opacity, one pixel at a time", &mut |f| {
+        for (d, &s) in f.iter_mut().zip(&src) {
+            *d = over(scale(s, 153), *d);
+        }
+    });
+    time("blend at 60% opacity, rows", &mut |f| {
+        rows::blend_faded(f, &src, 153)
+    });
+    time("one colour at 50%, one pixel at a time", &mut |f| {
+        for d in f.iter_mut() {
+            *d = over(0x8010_2030, *d);
+        }
+    });
+    time("one colour at 50%, rows", &mut |f| {
+        rows::tint(f, 0x8010_2030)
+    });
+    // Real text, 40 lines of a sentence. `Canvas::text` still blends one
+    // pixel at a time: a glyph's rows are a few pixels wide, and the row
+    // loops gained nothing on them (docs/plans/graphics.md §2).
+    let font = text::Font::new(SANS).unwrap();
+    let mut raster = text::Rasterizer::new();
+    for size in [14.0f32, 21.0] {
+        let style = text::Style {
+            size,
+            weight: 400.0,
+            tabular: false,
+        };
+        let line = text::shape(
+            &font,
+            "The quick brown fox jumps over the lazy dog, 0123456789 times; (and back) again & again.",
+            style,
+        );
+        let step = (size * 1.4) as i32;
+        let mut best = f64::MAX;
+        for _ in 0..8 {
+            let start = Instant::now();
+            let mut c = canvas(&mut frame, 1920, 1080);
+            for row in 0..40 {
+                let baseline = 30 + row % 25 * step;
+                c.text(
+                    &mut raster,
+                    0,
+                    &font,
+                    style,
+                    &line,
+                    4.0,
+                    baseline,
+                    Paint(0xFFEE_DDCC),
+                );
+            }
+            best = best.min(start.elapsed().as_secs_f64());
+        }
+        let glyphs = 40 * line.glyphs.len();
+        std::println!(
+            "text at {size} px, drawing only                    {:6.0} ns a glyph   {:7.2} ms for {glyphs} glyphs",
+            best * 1e9 / glyphs as f64,
+            best * 1e3
+        );
+    }
+}
