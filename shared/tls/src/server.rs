@@ -6,16 +6,12 @@
 //! signature's secret number is taken from the caller, and nothing here
 //! is constant-time. Never built for VROS (feature `server`).
 
-use crate::aead;
-use crate::client::Keys;
+use crate::client::{Keys, Suite};
 use crate::ec::Curve;
-use crate::hash::Alg;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use curve25519_dalek::montgomery::MontgomeryPoint;
 
-const H: Alg = Alg::Sha256;
 const HANDSHAKE: u8 = 22;
 const APPLICATION: u8 = 23;
 
@@ -60,6 +56,7 @@ pub struct Server {
     chain: Vec<Vec<u8>>,
     key: [u8; 32],
     random: [u8; 64],
+    suite: Suite,
     transcript: Vec<u8>,
     handshake_secret: Vec<u8>,
     read: Option<Keys>,
@@ -77,12 +74,20 @@ impl Server {
             chain: chain.iter().map(|c| c.to_vec()).collect(),
             key,
             random,
+            suite: Suite::ChaCha20Poly1305Sha256,
             transcript: Vec::new(),
             handshake_secret: Vec::new(),
             read: None,
             write: None,
             next_read: None,
         }
+    }
+
+    /// The cipher suite this server insists on (ChaCha20-Poly1305 if
+    /// never told).
+    pub fn with_suite(mut self, suite: Suite) -> Server {
+        self.suite = suite;
+        self
     }
 
     /// Reads the client's hello (its first bytes) and answers with the
@@ -98,7 +103,22 @@ impl Server {
         let sid_len = usize::from(*body.get(34).ok_or("a short hello")?);
         let sid = body.get(35..35 + sid_len).ok_or("a short hello")?;
         let mut at = 35 + sid_len;
-        at += 2 + u16_at(body, at).ok_or("no cipher suites")?;
+        let suites_len = u16_at(body, at).ok_or("no cipher suites")?;
+        let suites = body
+            .get(at + 2..at + 2 + suites_len)
+            .ok_or("short cipher suites")?;
+        if !suites
+            .as_chunks::<2>()
+            .0
+            .contains(&self.suite.id().to_be_bytes())
+        {
+            return Err(alloc::format!(
+                "the client does not offer {}",
+                self.suite.name()
+            ));
+        }
+        let h = self.suite.hash();
+        at += 2 + suites_len;
         at += 1 + usize::from(*body.get(at).ok_or("no compression")?);
         let ext_len = u16_at(body, at).ok_or("no extensions")?;
         let mut ext = body
@@ -118,32 +138,40 @@ impl Server {
         let share = share.ok_or("no X25519 key share")?;
         let mut secret = [0u8; 32];
         secret.copy_from_slice(&self.random[..32]);
-        let public = MontgomeryPoint::mul_base_clamped(secret).to_bytes();
-        let shared = MontgomeryPoint(share).mul_clamped(secret).to_bytes();
+        let public = crate::x25519::public(&secret);
+        let shared = crate::x25519::x25519(&secret, &share);
         self.transcript.extend_from_slice(msg);
 
         let mut b = vec![3, 3];
         b.extend_from_slice(&self.random[32..]);
         b.push(sid.len() as u8);
         b.extend_from_slice(sid);
-        b.extend_from_slice(&[0x13, 0x03, 0]);
+        b.extend_from_slice(&self.suite.id().to_be_bytes());
+        b.push(0);
         let mut e = vec![0, 43, 0, 2, 3, 4, 0, 51, 0, 36, 0, 0x1d, 0, 32];
         e.extend_from_slice(&public);
         b.extend_from_slice(&(e.len() as u16).to_be_bytes());
         b.extend(e);
-        let early = H.extract(&[], &[0u8; 32]);
-        let derived = H.derive_secret(&early, "derived", &H.hash(&[]));
-        self.handshake_secret = H.extract(&derived, &shared);
+        let early = h.extract(&[], &vec![0u8; h.size()]);
+        let derived = h.derive_secret(&early, "derived", &h.hash(&[]));
+        self.handshake_secret = h.extract(&derived, &shared);
         Ok(message(2, &b))
     }
 
     /// The bytes that carry the ServerHello; the keys follow from it.
     pub fn send_hello(&mut self, hello: &[u8]) -> Vec<u8> {
+        let h = self.suite.hash();
         self.transcript.extend_from_slice(hello);
-        let th = H.hash(&[&self.transcript]);
+        let th = h.hash(&[&self.transcript]);
         let hs = &self.handshake_secret;
-        self.write = Some(Keys::new(H.derive_secret(hs, "s hs traffic", &th)));
-        self.read = Some(Keys::new(H.derive_secret(hs, "c hs traffic", &th)));
+        self.write = Some(Keys::new(
+            self.suite,
+            h.derive_secret(hs, "s hs traffic", &th),
+        ));
+        self.read = Some(Keys::new(
+            self.suite,
+            h.derive_secret(hs, "c hs traffic", &th),
+        ));
         plain_record(HANDSHAKE, hello)
     }
 
@@ -172,16 +200,19 @@ impl Server {
 
     /// CertificateVerify over everything sent so far.
     pub fn certificate_verify(&self) -> Vec<u8> {
+        let h = self.suite.hash();
         let mut signed = vec![0x20u8; 64];
         signed.extend_from_slice(b"TLS 1.3, server CertificateVerify\0");
-        signed.extend(H.hash(&[&self.transcript]));
+        signed.extend(h.hash(&[&self.transcript]));
         let mut k = [0u8; 32];
         k.copy_from_slice(&self.random[32..]);
+        // The signature's own hash is SHA-256 (ecdsa_secp256r1_sha256)
+        // whatever the suite's is.
         // Below the group order whatever the bytes are, and not zero.
         k[0] &= 0x7f;
         k[31] |= 1;
         let sig = Curve::p256()
-            .and_then(|c| c.sign(&self.key, &H.hash(&[&signed]), &k))
+            .and_then(|c| c.sign(&self.key, &crate::hash::Alg::Sha256.hash(&[&signed]), &k))
             .map(|(r, s)| {
                 let mut body = der_integer(&r);
                 body.extend(der_integer(&s));
@@ -197,13 +228,14 @@ impl Server {
 
     /// Finished over everything sent so far.
     pub fn finished(&self) -> Vec<u8> {
+        let h = self.suite.hash();
         let secret = self
             .write
             .as_ref()
             .map(|k| k.secret.clone())
             .unwrap_or_default();
-        let fk = H.expand_label(&secret, "finished", &[], H.size());
-        message(20, &H.hmac(&fk, &[&H.hash(&[&self.transcript])]))
+        let fk = h.expand_label(&secret, "finished", &[], h.size());
+        message(20, &h.hmac(&fk, &[&h.hash(&[&self.transcript])]))
     }
 
     /// The record that carries a handshake message (changed or not); the
@@ -216,11 +248,15 @@ impl Server {
     /// After the Finished was sent: application keys for what the server
     /// sends next, and for what the client sends after its own Finished.
     pub fn established(&mut self) {
-        let th = H.hash(&[&self.transcript]);
-        let derived = H.derive_secret(&self.handshake_secret, "derived", &H.hash(&[]));
-        let master = H.extract(&derived, &[0u8; 32]);
-        self.write = Some(Keys::new(H.derive_secret(&master, "s ap traffic", &th)));
-        self.next_read = Some(H.derive_secret(&master, "c ap traffic", &th));
+        let h = self.suite.hash();
+        let th = h.hash(&[&self.transcript]);
+        let derived = h.derive_secret(&self.handshake_secret, "derived", &h.hash(&[]));
+        let master = h.extract(&derived, &vec![0u8; h.size()]);
+        self.write = Some(Keys::new(
+            self.suite,
+            h.derive_secret(&master, "s ap traffic", &th),
+        ));
+        self.next_read = Some(h.derive_secret(&master, "c ap traffic", &th));
     }
 
     /// An encrypted record of `kind` under the current keys.
@@ -232,8 +268,8 @@ impl Server {
         data.push(kind);
         let n = data.len() + 16;
         let mut out = vec![APPLICATION, 3, 3, (n >> 8) as u8, n as u8];
-        let nonce = k.nonce();
-        aead::seal(&k.key, &nonce, &out, &mut data);
+        let aad = out.clone();
+        k.seal(&aad, &mut data);
         out.extend(data);
         out
     }
@@ -268,15 +304,14 @@ impl Server {
             let mut data = record[5..].to_vec();
             {
                 let k = self.read.as_mut().ok_or("no keys yet")?;
-                let nonce = k.nonce();
-                if !aead::open(&k.key, &nonce, &record[..5], &mut data) {
+                if !k.open(&record[..5], &mut data) {
                     return Err("a record from the client failed its check".into());
                 }
             }
             let kind = data.pop().ok_or("an empty record")?;
             if kind == HANDSHAKE && data.first() == Some(&20) {
                 if let Some(next) = self.next_read.take() {
-                    self.read = Some(Keys::new(next));
+                    self.read = Some(Keys::new(self.suite, next));
                 }
             } else if kind == HANDSHAKE
                 && data.first() == Some(&24)

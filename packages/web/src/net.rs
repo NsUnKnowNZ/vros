@@ -106,6 +106,7 @@ impl Conn {
             };
             client.received(&buf[..n])?;
         }
+        println!("web: {} speaks {}", url.host, client.suite().name());
         c.plain.extend(client.take_plain());
         c.tls = Some(client);
         Ok(c)

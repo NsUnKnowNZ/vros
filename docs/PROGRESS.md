@@ -904,6 +904,38 @@ properly):
   animations.
 - No scripts yet (stages J1 to J3).
 
+### Browser from scratch, stage B2: our own decoders and crypto (in progress)
+
+Plan docs/plans/browser.md. Done so far, the crypto under HTTPS:
+`vros-tls` builds no outside crate any more.
+
+| Part (`shared/tls`) | Checked by (host tests, 14 in all) |
+|---|---|
+| SHA-256, SHA-384, SHA-512 (`sha2.rs`) in place of the `sha2` crate | FIPS 180-4's examples; every length from 0 to 300 bytes in three parts, against Python's `hashlib` |
+| X25519 (`x25519.rs`) in place of `curve25519-dalek` | RFC 7748 §5.2 (both vectors, one round and a thousand of the loop) and §6.1; small-order points give zero, which the client refuses |
+| AES-128, AES-256 and AES-GCM (`aes.rs`), new | each step against a plain byte-by-byte version; FIPS 197 C.1 and C.3; the GCM specification's cases 1, 2, 4 and 16; 400 messages of every length to 199 against the Python `cryptography` package; a changed bit anywhere is refused |
+| Cipher suites `TLS_AES_128_GCM_SHA256` and `TLS_AES_256_GCM_SHA384` beside ChaCha20-Poly1305 (offered after it) | a whole connection under each against the test server |
+
+No secret decides a branch or a table index in any of the three: the
+X25519 ladder swaps with a mask, and AES is done on bit planes (four
+blocks at a time, the S-box as an inverse in GF(2^8) worked out with
+AND and XOR) instead of a table. That AES is several times slower than
+the processor's own instructions would be; using those needs `unsafe`
+and is left for a later stage, so ChaCha20 stays the client's first
+choice.
+
+Against real OpenSSL (`cargo xtask test --m16`, 21 checks, local TCG):
+from the host `vros-tls` reads a page under each of the three suites
+(`TLS_CHACHA20_POLY1305_SHA256: 169 bytes; TLS_AES_128_GCM_SHA256: 169
+bytes; TLS_AES_256_GCM_SHA384: 169 bytes`); inside VROS `web` loads a
+page from a server that speaks only AES-256-GCM (`web: 10.0.2.2 speaks
+TLS_AES_256_GCM_SHA384`), which was refused before. `cargo xtask lint`
+is clean, and it now also runs clippy and the host tests of `vros-css`
+and `vros-layout`, which its lists lacked. Not run for this part:
+`--apps`, `--m17` (neither uses TLS). CI not run.
+
+Still to come in B2: inflate, PNG and JPEG decoders of our own.
+
 ### Milestone 18: friendly and tested (in progress)
 
 Plan docs/plans/M18.md, branch `m18-friendly`. Steps 1 to 5 are built and

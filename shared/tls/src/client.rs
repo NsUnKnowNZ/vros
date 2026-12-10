@@ -1,53 +1,122 @@
 //! The TLS 1.3 client (RFC 8446), without its own I/O: the app passes in
 //! what the server sent ([`Client::received`]) and sends what the client
-//! returns. One cipher suite (TLS_CHACHA20_POLY1305_SHA256), one key
-//! exchange (X25519), server certificates checked against trusted roots;
+//! returns. Three cipher suites (ChaCha20-Poly1305, AES-128-GCM and
+//! AES-256-GCM; see [`Suite`]), one key exchange (X25519), server certificates checked against trusted roots;
 //! no resumption, no client certificates, no early data.
 
 use crate::aead;
+use crate::aes::Gcm;
 use crate::hash::Alg;
 use crate::x509::{self, Key, SigAlg};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use curve25519_dalek::montgomery::MontgomeryPoint;
 
 const HANDSHAKE: u8 = 22;
 const APPLICATION: u8 = 23;
 const ALERT: u8 = 21;
 const CHANGE_CIPHER_SPEC: u8 = 20;
-const CHACHA20_POLY1305_SHA256: u16 = 0x1303;
 const X25519: u16 = 0x001d;
-const H: Alg = Alg::Sha256;
 /// ServerHello.random of a HelloRetryRequest.
 const RETRY: [u8; 32] = [
     0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
     0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
 ];
 
+/// A cipher suite: how records are enciphered and which hash the key
+/// schedule uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Suite {
+    ChaCha20Poly1305Sha256,
+    Aes128GcmSha256,
+    Aes256GcmSha384,
+}
+
+impl Suite {
+    /// In the order the client offers them: ChaCha20 first, which this
+    /// code does several times faster than AES (the AES here does
+    /// without the processor's own instructions).
+    pub const ALL: [Suite; 3] = [
+        Suite::ChaCha20Poly1305Sha256,
+        Suite::Aes128GcmSha256,
+        Suite::Aes256GcmSha384,
+    ];
+
+    /// Its number in the protocol.
+    pub fn id(self) -> u16 {
+        match self {
+            Suite::Aes128GcmSha256 => 0x1301,
+            Suite::Aes256GcmSha384 => 0x1302,
+            Suite::ChaCha20Poly1305Sha256 => 0x1303,
+        }
+    }
+
+    pub fn from_id(id: u16) -> Option<Suite> {
+        Suite::ALL.into_iter().find(|s| s.id() == id)
+    }
+
+    pub fn hash(self) -> Alg {
+        match self {
+            Suite::Aes256GcmSha384 => Alg::Sha384,
+            _ => Alg::Sha256,
+        }
+    }
+
+    fn key_len(self) -> usize {
+        match self {
+            Suite::Aes128GcmSha256 => 16,
+            _ => 32,
+        }
+    }
+
+    /// As the standard writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Suite::Aes128GcmSha256 => "TLS_AES_128_GCM_SHA256",
+            Suite::Aes256GcmSha384 => "TLS_AES_256_GCM_SHA384",
+            Suite::ChaCha20Poly1305Sha256 => "TLS_CHACHA20_POLY1305_SHA256",
+        }
+    }
+}
+
+enum Cipher {
+    ChaCha([u8; 32]),
+    Gcm(Gcm),
+}
+
 /// Keys of one direction.
 pub(crate) struct Keys {
+    suite: Suite,
     pub(crate) secret: Vec<u8>,
-    pub(crate) key: [u8; 32],
+    cipher: Cipher,
     iv: [u8; 12],
     seq: u64,
 }
 
 impl Keys {
-    pub(crate) fn new(secret: Vec<u8>) -> Keys {
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&H.expand_label(&secret, "key", &[], 32));
+    pub(crate) fn new(suite: Suite, secret: Vec<u8>) -> Keys {
+        let h = suite.hash();
+        let key = h.expand_label(&secret, "key", &[], suite.key_len());
+        let cipher = match (suite, Gcm::new(&key)) {
+            (Suite::ChaCha20Poly1305Sha256, _) | (_, None) => {
+                let mut k = [0u8; 32];
+                k.copy_from_slice(&key[..32.min(key.len())]);
+                Cipher::ChaCha(k)
+            }
+            (_, Some(g)) => Cipher::Gcm(g),
+        };
         let mut iv = [0u8; 12];
-        iv.copy_from_slice(&H.expand_label(&secret, "iv", &[], 12));
+        iv.copy_from_slice(&h.expand_label(&secret, "iv", &[], 12));
         Keys {
+            suite,
             secret,
-            key,
+            cipher,
             iv,
             seq: 0,
         }
     }
 
-    pub(crate) fn nonce(&mut self) -> [u8; 12] {
+    fn nonce(&mut self) -> [u8; 12] {
         let mut n = self.iv;
         for (b, s) in n[4..].iter_mut().zip(self.seq.to_be_bytes()) {
             *b ^= s;
@@ -56,8 +125,37 @@ impl Keys {
         n
     }
 
+    /// Enciphers `data` in place as the next record and puts its tag
+    /// after it.
+    pub(crate) fn seal(&mut self, aad: &[u8], data: &mut Vec<u8>) {
+        let nonce = self.nonce();
+        match &self.cipher {
+            Cipher::ChaCha(key) => aead::seal(key, &nonce, aad, data),
+            Cipher::Gcm(g) => *data = g.seal(&nonce, aad, data),
+        }
+    }
+
+    /// Checks the next record's tag and deciphers it in place.
+    pub(crate) fn open(&mut self, aad: &[u8], data: &mut Vec<u8>) -> bool {
+        let nonce = self.nonce();
+        match &self.cipher {
+            Cipher::ChaCha(key) => aead::open(key, &nonce, aad, data),
+            Cipher::Gcm(g) => match g.open(&nonce, aad, data) {
+                Some(plain) => {
+                    *data = plain;
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
     pub(crate) fn update(&mut self) {
-        *self = Keys::new(H.expand_label(&self.secret, "traffic upd", &[], 32));
+        let h = self.suite.hash();
+        *self = Keys::new(
+            self.suite,
+            h.expand_label(&self.secret, "traffic upd", &[], h.size()),
+        );
     }
 }
 
@@ -77,6 +175,8 @@ pub struct Client<'r> {
     host: String,
     roots: &'r [&'r [u8]],
     secret: [u8; 32],
+    /// What the server chose (the first one until it has).
+    suite: Suite,
     state: State,
     transcript: Vec<u8>,
     /// Bytes received, not yet a whole record.
@@ -161,7 +261,7 @@ impl<'r> Client<'r> {
     ) -> Client<'r> {
         let mut secret = [0u8; 32];
         secret.copy_from_slice(&random[32..]);
-        let public = MontgomeryPoint::mul_base_clamped(secret).to_bytes();
+        let public = crate::x25519::public(&secret);
         let mut ext = Vec::new();
         // server_name
         let mut sni = alloc::vec![0u8];
@@ -182,7 +282,11 @@ impl<'r> Client<'r> {
         let mut body = alloc::vec![3, 3];
         body.extend_from_slice(&random[..32]);
         body.push(0); // legacy_session_id
-        body.extend(vec16(&CHACHA20_POLY1305_SHA256.to_be_bytes()));
+        let suites: Vec<u8> = Suite::ALL
+            .iter()
+            .flat_map(|s| s.id().to_be_bytes())
+            .collect();
+        body.extend(vec16(&suites));
         body.extend_from_slice(&[1, 0]);
         body.extend(vec16(&ext));
         let mut msg = alloc::vec![1];
@@ -192,6 +296,7 @@ impl<'r> Client<'r> {
             host: host.to_string(),
             roots,
             secret,
+            suite: Suite::ALL[0],
             state: State::ServerHello,
             transcript: msg.clone(),
             input: Vec::new(),
@@ -206,6 +311,11 @@ impl<'r> Client<'r> {
         };
         c.record(HANDSHAKE, &msg, 0x0301);
         c
+    }
+
+    /// The cipher suite in use (once the server has chosen).
+    pub fn suite(&self) -> Suite {
+        self.suite
     }
 
     /// The handshake is done: application data can flow.
@@ -260,8 +370,7 @@ impl<'r> Client<'r> {
             ((data.len() + 16) >> 8) as u8,
             (data.len() + 16) as u8,
         ];
-        let nonce = k.nonce();
-        aead::seal(&k.key, &nonce, &header, &mut data);
+        k.seal(&header, &mut data);
         self.out.extend_from_slice(&header);
         self.out.extend(data);
     }
@@ -289,8 +398,7 @@ impl<'r> Client<'r> {
                         return Err("encrypted data before the keys".into());
                     };
                     let mut data = body.to_vec();
-                    let nonce = k.nonce();
-                    if !aead::open(&k.key, &nonce, &record[..5], &mut data) {
+                    if !k.open(&record[..5], &mut data) {
                         return Err("a record from the server failed its check".into());
                     }
                     while data.last() == Some(&0) {
@@ -342,6 +450,7 @@ impl<'r> Client<'r> {
     fn handshake(&mut self, msg: &[u8]) -> Result<(), String> {
         let (kind, body) = (msg[0], &msg[4..]);
         let bad = || String::from("the server sent a malformed handshake");
+        let h = self.suite.hash();
         match (self.state, kind) {
             (State::ServerHello, 2) => {
                 if body.get(2..34) == Some(&RETRY[..]) {
@@ -349,9 +458,10 @@ impl<'r> Client<'r> {
                 }
                 let sid = usize::from(*body.get(34).ok_or_else(bad)?);
                 let at = 35 + sid;
-                if u16_at(body, at) != Some(usize::from(CHACHA20_POLY1305_SHA256)) {
-                    return Err("the server does not offer ChaCha20-Poly1305".into());
-                }
+                self.suite = u16_at(body, at)
+                    .and_then(|id| Suite::from_id(id as u16))
+                    .ok_or("the server chose a cipher suite that was not offered")?;
+                let h = self.suite.hash();
                 let ext_len = u16_at(body, at + 3).ok_or_else(bad)?;
                 let mut ext = body.get(at + 5..at + 5 + ext_len).ok_or_else(bad)?;
                 let (mut version, mut share) = (false, None);
@@ -378,17 +488,23 @@ impl<'r> Client<'r> {
                     return Err("the server does not speak TLS 1.3".into());
                 }
                 let share = share.ok_or("the server sent no X25519 key")?;
-                let shared = MontgomeryPoint(share).mul_clamped(self.secret).to_bytes();
+                let shared = crate::x25519::x25519(&self.secret, &share);
                 if shared == [0u8; 32] {
                     return Err("the server's key is not usable".into());
                 }
                 self.transcript.extend_from_slice(msg);
-                let th = H.hash(&[&self.transcript]);
-                let early = H.extract(&[], &[0u8; 32]);
-                let derived = H.derive_secret(&early, "derived", &H.hash(&[]));
-                let hs = H.extract(&derived, &shared);
-                self.read = Some(Keys::new(H.derive_secret(&hs, "s hs traffic", &th)));
-                self.write = Some(Keys::new(H.derive_secret(&hs, "c hs traffic", &th)));
+                let th = h.hash(&[&self.transcript]);
+                let early = h.extract(&[], &alloc::vec![0u8; h.size()]);
+                let derived = h.derive_secret(&early, "derived", &h.hash(&[]));
+                let hs = h.extract(&derived, &shared);
+                self.read = Some(Keys::new(
+                    self.suite,
+                    h.derive_secret(&hs, "s hs traffic", &th),
+                ));
+                self.write = Some(Keys::new(
+                    self.suite,
+                    h.derive_secret(&hs, "c hs traffic", &th),
+                ));
                 self.handshake_secret = hs;
                 self.state = State::EncryptedExtensions;
                 return Ok(());
@@ -428,7 +544,7 @@ impl<'r> Client<'r> {
                 };
                 let mut signed = alloc::vec![0x20u8; 64];
                 signed.extend_from_slice(b"TLS 1.3, server CertificateVerify\0");
-                signed.extend(H.hash(&[&self.transcript]));
+                signed.extend(h.hash(&[&self.transcript]));
                 if !x509::verify(&cert.key, alg, &signed, sig) {
                     return Err("the server's signature does not match its certificate".into());
                 }
@@ -436,23 +552,29 @@ impl<'r> Client<'r> {
             }
             (State::Finished, 20) => {
                 let server = &self.read.as_ref().ok_or_else(bad)?.secret;
-                let fk = H.expand_label(server, "finished", &[], H.size());
-                if H.hmac(&fk, &[&H.hash(&[&self.transcript])]) != body {
+                let fk = h.expand_label(server, "finished", &[], h.size());
+                if h.hmac(&fk, &[&h.hash(&[&self.transcript])]) != body {
                     return Err("the server's Finished does not match".into());
                 }
                 self.transcript.extend_from_slice(msg);
-                let th = H.hash(&[&self.transcript]);
+                let th = h.hash(&[&self.transcript]);
                 // Our Finished, under the handshake keys.
                 let client = &self.write.as_ref().ok_or_else(bad)?.secret;
-                let fk = H.expand_label(client, "finished", &[], H.size());
-                let verify = H.hmac(&fk, &[&th]);
+                let fk = h.expand_label(client, "finished", &[], h.size());
+                let verify = h.hmac(&fk, &[&th]);
                 let mut fin = alloc::vec![20, 0, 0, verify.len() as u8];
                 fin.extend(verify);
                 self.encrypted(HANDSHAKE, &fin);
-                let derived = H.derive_secret(&self.handshake_secret, "derived", &H.hash(&[]));
-                let master = H.extract(&derived, &[0u8; 32]);
-                self.read = Some(Keys::new(H.derive_secret(&master, "s ap traffic", &th)));
-                self.write = Some(Keys::new(H.derive_secret(&master, "c ap traffic", &th)));
+                let derived = h.derive_secret(&self.handshake_secret, "derived", &h.hash(&[]));
+                let master = h.extract(&derived, &alloc::vec![0u8; h.size()]);
+                self.read = Some(Keys::new(
+                    self.suite,
+                    h.derive_secret(&master, "s ap traffic", &th),
+                ));
+                self.write = Some(Keys::new(
+                    self.suite,
+                    h.derive_secret(&master, "c ap traffic", &th),
+                ));
                 self.state = State::Connected;
                 return Ok(());
             }

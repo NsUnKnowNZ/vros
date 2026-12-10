@@ -1,8 +1,8 @@
-//! SHA-2 (from `sha2`), HMAC and HKDF (RFC 2104, RFC 5869), and TLS 1.3's
+//! HMAC and HKDF over SHA-2 ([`crate::sha2`]) (RFC 2104, RFC 5869), and TLS 1.3's
 //! `HKDF-Expand-Label` (RFC 8446 §7.1).
 
+use crate::sha2;
 use alloc::vec::Vec;
-use sha2::Digest;
 
 /// A hash function TLS and certificates use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,17 +31,10 @@ impl Alg {
 
     /// The hash of the parts, one after the other.
     pub fn hash(self, parts: &[&[u8]]) -> Vec<u8> {
-        fn run<D: Digest>(parts: &[&[u8]]) -> Vec<u8> {
-            let mut d = D::new();
-            for p in parts {
-                d.update(p);
-            }
-            d.finalize().to_vec()
-        }
         match self {
-            Alg::Sha256 => run::<sha2::Sha256>(parts),
-            Alg::Sha384 => run::<sha2::Sha384>(parts),
-            Alg::Sha512 => run::<sha2::Sha512>(parts),
+            Alg::Sha256 => sha2::sha256(parts).to_vec(),
+            Alg::Sha384 => sha2::sha384(parts).to_vec(),
+            Alg::Sha512 => sha2::sha512(parts).to_vec(),
         }
     }
 
