@@ -110,7 +110,7 @@ fn first_boot(image: &build::Image, bless: bool) -> Result<(String, bool)> {
     steps.extend(line_steps(MEMORY));
     steps.extend(line_steps("vros notifications"));
     steps.push((settled("command open \"\""), quit()));
-    let (s, reached, n) = drive(image, steps, 600)?;
+    let (s, reached, n) = drive(image, steps, 240)?;
     keep_png(&welcome_ppm, "m18-welcome");
     let text = lines(&s, "");
     let find = |what: &str| text.iter().find(|l| l.contains(what)).copied();

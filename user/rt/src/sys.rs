@@ -427,12 +427,12 @@ pub fn account_processes(account: Handle, out: &mut [ProcessRecord]) -> Result<u
     Ok(total)
 }
 
-/// The last things an account's limit refused, oldest first (the root
-/// account's view only; at most 16 are kept).
-pub fn account_refusals(root: Handle, out: &mut [Refusal]) -> Result<usize, Error> {
+/// The last things a limit of `account` or of an account below it
+/// refused, oldest first (the system keeps 16 in all).
+pub fn account_refusals(account: Handle, out: &mut [Refusal]) -> Result<usize, Error> {
     const MAX: usize = 16;
     let mut buf = [0u8; MAX * Refusal::SIZE];
-    let len = object_inspect(root, topic::REFUSALS, &mut buf)?;
+    let len = object_inspect(account, topic::REFUSALS, &mut buf)?;
     let total = (len / Refusal::SIZE).min(MAX);
     for (record, bytes) in out
         .iter_mut()

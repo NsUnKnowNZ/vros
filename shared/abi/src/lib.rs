@@ -511,8 +511,8 @@ pub mod topic {
     /// What the bootloader started, on any process handle (M15): one
     /// [`BootRecord`](super::BootRecord).
     pub const BOOT: u32 = 14;
-    /// The last times an account's limit refused something (M18), on the
-    /// root account only: [`Refusal`](super::Refusal)s, oldest first.
+    /// The last times a limit of an account or of one below it refused
+    /// something (M18): [`Refusal`](super::Refusal)s, oldest first.
     pub const REFUSALS: u32 = 15;
 }
 

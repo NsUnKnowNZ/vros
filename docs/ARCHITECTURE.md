@@ -358,7 +358,7 @@ capability" instead of a silent failure.
 What an account's limit refuses (memory, handles, threads, processes) is
 also kept system-wide: the last 16 refusals, each with the account whose
 limit it was, the limit and what the use would have become, readable through
-the root account's view (`topic::REFUSALS`, M18). The shell turns each into a
+a view of that account or one above it (`topic::REFUSALS`, M18). The shell turns each into a
 notification that names the limit and the command that raises it.
 
 ### 6.3 IPC

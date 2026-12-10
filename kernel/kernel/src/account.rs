@@ -99,9 +99,16 @@ const REFUSALS_KEPT: usize = 16;
 /// noting one allocates nothing (memory may be what ran out).
 struct Refusals {
     ring: [vros_abi::Refusal; REFUSALS_KEPT],
+    /// For each entry: its account's id and its ancestors' (0 where there
+    /// are fewer), so a view of part of the tree is shown only its own.
+    chains: [[u64; CHAIN_KEPT]; REFUSALS_KEPT],
     /// Entries ever added; the newest is at `(added - 1) % REFUSALS_KEPT`.
     added: usize,
 }
+
+/// How deep an account may be for a view above it to see its refusals
+/// (root, system, a service, a task, an app: five today).
+const CHAIN_KEPT: usize = 8;
 
 const NO_REFUSAL: vros_abi::Refusal = vros_abi::Refusal {
     time_ns: 0,
@@ -115,15 +122,19 @@ const NO_REFUSAL: vros_abi::Refusal = vros_abi::Refusal {
 
 static REFUSALS: SpinLock<Refusals> = SpinLock::new(Refusals {
     ring: [NO_REFUSAL; REFUSALS_KEPT],
+    chains: [[0; CHAIN_KEPT]; REFUSALS_KEPT],
     added: 0,
 });
 
-/// The remembered refusals, oldest first.
-pub fn refusals() -> alloc::vec::Vec<vros_abi::Refusal> {
+/// The remembered refusals by limits of `within` and the accounts below
+/// it, oldest first.
+pub fn refusals(within: &Account) -> alloc::vec::Vec<vros_abi::Refusal> {
     let r = REFUSALS.lock();
     let n = r.added.min(REFUSALS_KEPT);
     (r.added - n..r.added)
-        .map(|i| r.ring[i % REFUSALS_KEPT])
+        .map(|i| i % REFUSALS_KEPT)
+        .filter(|&i| r.chains[i].contains(&within.id))
+        .map(|i| r.ring[i])
         .collect()
 }
 
@@ -376,6 +387,11 @@ impl Account {
             }
         }
         let at = r.added % REFUSALS_KEPT;
+        let mut chain = [0; CHAIN_KEPT];
+        for (slot, a) in chain.iter_mut().zip(self.chain()) {
+            *slot = a.id;
+        }
+        r.chains[at] = chain;
         r.ring[at] = vros_abi::Refusal {
             time_ns: now,
             account: self.id,

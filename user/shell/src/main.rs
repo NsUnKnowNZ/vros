@@ -1296,8 +1296,16 @@ impl Apps {
             return Vec::new();
         };
         let mut records = [vros_rt::Refusal::default(); 16];
-        let Ok(n) = sys::account_refusals(view, &mut records) else {
-            return Vec::new();
+        let n = match sys::account_refusals(view, &mut records) {
+            Ok(n) => n,
+            Err(e) => {
+                // Said once: without this, limits refuse in silence.
+                if self.refusals_seen != u64::MAX {
+                    self.refusals_seen = u64::MAX;
+                    println!("shell: refusals by limits cannot be read: {e:?}");
+                }
+                return Vec::new();
+            }
         };
         let mut out = Vec::new();
         let seen = self.refusals_seen;
