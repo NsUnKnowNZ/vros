@@ -876,7 +876,15 @@ deeper each time) and both are fixed, the second with the standard's
 rule of three alike plus a limit of 24 of our own. After that 63,841
 inputs in 120 s found nothing.
 
-RESULTS_PLACEHOLDER
+Local runs on the merged code (TCG, 2026-12-10, main 5be3705 merged
+in): `--browser` 14 of 14, `--apps` 20 of 20 (its wheel step went from
+two notches to six: a heading is now its real size, so the first link is
+taller), `--m16` 20 of 20 (52 of 52 steps), `--m17` 22 of 22, `cargo
+xtask lint` clean (clippy, the dependency and `unsafe` gates, host
+tests). CI was not run (Andre, 2026-12-10: he tests by hand), so nothing
+here was checked on KVM or on Windows, and the golden screens were made
+under TCG on Linux only. Real sites were not tried: the test machine's
+guest has no internet.
 
 What B1 does not do, and what a page gets instead (B3 does these
 properly):

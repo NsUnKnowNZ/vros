@@ -14,6 +14,7 @@
 //! All measures are device pixels: CSS pixels times the window's scale.
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 
