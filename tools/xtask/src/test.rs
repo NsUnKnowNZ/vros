@@ -30,6 +30,7 @@ mod m7;
 mod m8;
 mod m9;
 mod metrics;
+mod random;
 mod soak;
 
 /// `cargo xtask test --all` (M13 step 7): every exit test, M1 to M13, and
@@ -197,6 +198,73 @@ fn boot_with(
     extra: Duration,
     hook: &mut dyn FnMut(&str) -> Vec<String>,
 ) -> Result<Session> {
+    boot_driven(image, smp, screenshot, extra, hook, &mut Vec::new)
+}
+
+/// Runs harness commands: QMP commands in batches split by the
+/// pseudo-commands `sleep:<ms>`, `vnc:WxH` (head 1's host window; 0x0
+/// unplugs) and `kill` (ends QEMU's process).
+fn run_commands(
+    commands: Vec<String>,
+    port: u16,
+    child: &mut std::process::Child,
+    failure: &mut Option<String>,
+) {
+    let mut batch: Vec<String> = Vec::new();
+    for c in commands.into_iter().chain([String::from("sleep:0")]) {
+        if let Some(size) = c.strip_prefix("vnc:") {
+            // After the QMP commands before it (a screendump of that
+            // head must see it first).
+            if !batch.is_empty()
+                && let Err(e) = crate::screen::qmp(port, &batch)
+            {
+                failure.get_or_insert(format!("QMP failed: {e}"));
+            }
+            batch.clear();
+            let (w, h) = size.split_once('x').unwrap_or(("0", "0"));
+            let result = crate::qemu::vnc_port()
+                .ok_or_else(|| "no second output".to_string())
+                .and_then(|p| {
+                    crate::vnc::resize(p, w.parse().unwrap_or(0), h.parse().unwrap_or(0))
+                });
+            if let Err(e) = result {
+                failure.get_or_insert(e);
+            }
+            continue;
+        }
+        if c == "kill" {
+            // Ends QEMU at once (SIGKILL / TerminateProcess): requests in
+            // flight never complete.
+            let _ = child.kill();
+            continue;
+        }
+        let Some(ms) = c.strip_prefix("sleep:") else {
+            batch.push(c);
+            continue;
+        };
+        let quits = batch.iter().any(|c| c.contains("\"quit\""));
+        if !batch.is_empty()
+            && let Err(e) = crate::screen::qmp(port, &batch)
+            && !quits
+        {
+            failure.get_or_insert(format!("QMP failed: {e}"));
+        }
+        batch.clear();
+        std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
+    }
+}
+
+/// [`boot_with`], and whenever the machine has printed nothing for half
+/// a second, runs the commands `idle` returns (for a test that sends
+/// input on its own time, not in answer to a line).
+fn boot_driven(
+    image: &std::path::Path,
+    smp: u32,
+    screenshot: bool,
+    extra: Duration,
+    hook: &mut dyn FnMut(&str) -> Vec<String>,
+    idle: &mut dyn FnMut() -> Vec<String>,
+) -> Result<Session> {
     let timeout = timeout() + extra;
     let port = free_port();
     let serial_port = free_port();
@@ -278,54 +346,7 @@ fn boot_with(
             Ok(entry) => {
                 let waiting = entry.1.contains(WAITING);
                 let fatal = entry.1.contains("FATAL") || entry.1.contains("PANIC");
-                // QMP commands, in batches split by "sleep:<ms>" pauses.
-                let mut batch: Vec<String> = Vec::new();
-                for c in hook(&entry.1).into_iter().chain([String::from("sleep:0")]) {
-                    if let Some(size) = c.strip_prefix("vnc:") {
-                        // Head 1's host window: "WxH" (0x0 unplugs), after
-                        // the QMP commands before it (a screendump of that
-                        // head must see it first).
-                        if !batch.is_empty()
-                            && let Err(e) = crate::screen::qmp(port, &batch)
-                        {
-                            failure.get_or_insert(format!("QMP failed: {e}"));
-                        }
-                        batch.clear();
-                        let (w, h) = size.split_once('x').unwrap_or(("0", "0"));
-                        let result = crate::qemu::vnc_port()
-                            .ok_or_else(|| "no second output".to_string())
-                            .and_then(|p| {
-                                crate::vnc::resize(
-                                    p,
-                                    w.parse().unwrap_or(0),
-                                    h.parse().unwrap_or(0),
-                                )
-                            });
-                        if let Err(e) = result {
-                            failure.get_or_insert(e);
-                        }
-                        continue;
-                    }
-                    if c == "kill" {
-                        // Ends QEMU at once (SIGKILL / TerminateProcess):
-                        // requests in flight never complete.
-                        let _ = child.kill();
-                        continue;
-                    }
-                    let Some(ms) = c.strip_prefix("sleep:") else {
-                        batch.push(c);
-                        continue;
-                    };
-                    let quits = batch.iter().any(|c| c.contains("\"quit\""));
-                    if !batch.is_empty()
-                        && let Err(e) = crate::screen::qmp(port, &batch)
-                        && !quits
-                    {
-                        failure.get_or_insert(format!("QMP failed: {e}"));
-                    }
-                    batch.clear();
-                    std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
-                }
+                run_commands(hook(&entry.1), port, &mut child, &mut failure);
                 lines.push(entry);
                 if fatal {
                     failure = Some("the kernel reported a fatal error".to_string());
@@ -343,7 +364,9 @@ fn boot_with(
                     break;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                run_commands(idle(), port, &mut child, &mut failure);
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         if start.elapsed() >= timeout {
@@ -1866,6 +1889,12 @@ pub fn run_m17(bless: bool) -> Result<()> {
 /// the golden image.
 pub fn run_m18(bless: bool) -> Result<()> {
     m18::run(bless)
+}
+
+/// `cargo xtask test --random [--seed S] [--minutes N]` (docs/plans/
+/// M18.md §8): the desktop used at random, then checked.
+pub fn run_random(args: &[String]) -> Result<()> {
+    random::run(args)
 }
 
 /// `cargo xtask test --m16` (docs/plans/M16.md step 7).

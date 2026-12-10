@@ -81,7 +81,7 @@ fn cycle() -> Vec<Step> {
 }
 
 /// The `soak: mem N ...` entries of minute `n`: name and pid to KiB.
-fn memory(session: &Session, n: u64) -> BTreeMap<(String, u64), u64> {
+pub(super) fn memory(session: &Session, n: u64) -> BTreeMap<(String, u64), u64> {
     let mut out = BTreeMap::new();
     for l in lines(session, &format!("soak: mem {n} ")) {
         for entry in l.split_whitespace().skip(3) {
@@ -100,7 +100,7 @@ fn memory(session: &Session, n: u64) -> BTreeMap<(String, u64), u64> {
 }
 
 /// `used_kib` of minute `n`.
-fn used(session: &Session, n: u64) -> Option<u64> {
+pub(super) fn used(session: &Session, n: u64) -> Option<u64> {
     let l = lines(session, &format!("soak: minute {n} used_kib "))
         .into_iter()
         .next()?;

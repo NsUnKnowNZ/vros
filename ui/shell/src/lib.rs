@@ -881,6 +881,8 @@ pub struct Shell<'a> {
     home: Option<Vec<command::Entry>>,
     /// The welcome lines are showing; the next key records that.
     welcoming: bool,
+    /// Key presses taken since the start (repeats not counted).
+    keys_seen: u64,
     /// What the last command run from the Command surface answered.
     answer: Option<Vec<String>>,
     /// The log drawer: whose log, its surface, and the text shown.
@@ -971,6 +973,7 @@ impl<'a> Shell<'a> {
             files: None,
             home: None,
             welcoming: false,
+            keys_seen: 0,
             answer: None,
             drawer: None,
             drawer_surface: None,
@@ -1446,6 +1449,12 @@ impl<'a> Shell<'a> {
         let _ = self.draw_panel(p);
         self.unsettled = true;
         true
+    }
+
+    /// Key presses taken since the start, repeats not counted (a test
+    /// that sends keys compares its own count: none may be lost).
+    pub fn keys_seen(&self) -> u64 {
+        self.keys_seen
     }
 
     /// Whether the welcome lines are showing.
@@ -2393,6 +2402,18 @@ impl<'a> Shell<'a> {
                 }
                 Ok(String::new())
             }
+            // A program with a window is started as one, whichever word
+            // asked (a terminal runs a bare name as `vros exec`).
+            Command::Exec { app, args } if self.apps.iter().any(|a| &a.name == app) => self
+                .execute(
+                    p,
+                    host,
+                    &Command::Run {
+                        app: app.clone(),
+                        task: None,
+                        args: args.clone(),
+                    },
+                ),
             Command::Run { app, task, args } => {
                 let Some(app) = self.apps.iter().find(|a| &a.name == app).cloned() else {
                     // Not a boot-archive app: maybe an installed package's
@@ -3135,6 +3156,9 @@ impl<'a> Shell<'a> {
     fn key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, k: Key) {
         self.input_at(p.now_ns());
         self.modifiers = k.modifiers;
+        if k.pressed && !k.repeat {
+            self.keys_seen += 1;
+        }
         if self.locked() {
             self.lock_key(p, host, k);
             return;

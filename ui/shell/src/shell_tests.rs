@@ -1303,6 +1303,25 @@ fn the_first_start_shows_the_welcome_lines_once() {
     assert_eq!(h.saved.len(), 1);
 }
 
+/// `vros exec` of an app that has a window opens the window (a terminal
+/// runs a bare name that way); a name that is no app goes to the host.
+#[test]
+fn exec_of_an_app_with_a_window_opens_it() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros exec term"),
+        Ok("task1/term".into())
+    );
+    assert_eq!(h.launched.len(), 1);
+    assert_eq!(h.launched[0].0, "term");
+    assert!(h.system.is_empty());
+    run(&mut s, &mut p, &mut h, "vros exec hello").unwrap();
+    assert_eq!(h.launched.len(), 1);
+    assert_eq!(h.system.last().unwrap(), "vros exec hello");
+}
+
 /// A display's resolution and refresh rate are found by those words,
 /// picked from its modes (sizes, then one size's rates), and kept.
 #[test]

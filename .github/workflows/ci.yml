@@ -143,6 +143,7 @@ jobs:
           - { name: "M16", tests: "m16" }
           - { name: "M17", tests: "m17" }
           - { name: "Apps", tests: "apps" }
+          - { name: "M18", tests: "m18 random" }
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -173,6 +174,7 @@ jobs:
           name: linux-checks-${{ strategy.job-index }}
           path: |
             build/m*-report.txt
+            build/random-*.txt
             build/*-actual.png
 
   windows-checks:

@@ -2700,10 +2700,11 @@ fn run() -> Result<(), &'static str> {
                 format!("{drawer}, outputs [{}]", list.join(", "))
             };
             println!(
-                "shell: settled {settled}: task {} of {}, {} window(s), command {command}{drawer} (live{live})",
+                "shell: settled {settled}: task {} of {}, {} window(s), command {command}{drawer}, keys {} (live{live})",
                 m.current + 1,
                 m.tasks.len(),
                 m.task().windows.len(),
+                shell.keys_seen(),
             );
         }
     }

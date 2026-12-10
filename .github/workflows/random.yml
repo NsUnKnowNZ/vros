@@ -1,0 +1,54 @@
+# The random-use test (docs/plans/M18.md §8) for two hours: `cargo xtask
+# test --random` on Linux with KVM, each week and by hand from the
+# Actions tab (with a seed, to replay a run). Every push runs four
+# minutes of it in ci.yml.
+name: Random use
+
+on:
+  schedule:
+    - cron: '17 3 * * 6'
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Minutes of random use"
+        required: true
+        default: "120"
+      seed:
+        description: "Seed (empty: from the clock)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  random:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          grep -m1 'model name' /proc/cpuinfo
+          sudo udevadm trigger --name-match=kvm
+      - name: Install QEMU and OVMF
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Random use
+        env:
+          MINUTES: ${{ inputs.minutes || '120' }}
+          SEED: ${{ inputs.seed }}
+        run: cargo xtask test --random --minutes "$MINUTES" ${SEED:+--seed "$SEED"}
+      - name: Report
+        if: always()
+        run: grep -v '^serial log' build/random-report.txt | head -n 40 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: random-use-results
+          path: |
+            build/random-report.txt
+            build/random-bursts.txt
