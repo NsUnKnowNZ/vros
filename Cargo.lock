@@ -646,7 +646,7 @@ dependencies = [
 
 [[package]]
 name = "edit"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "vros-app",
  "vros-editor",
@@ -702,7 +702,7 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "files"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "vros-app",
 ]
@@ -2494,7 +2494,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "view"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "vros-app",
 ]
@@ -2959,8 +2959,9 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
+ "miniz_oxide 0.8.9",
  "vros-app",
  "vros-html",
  "vros-tls",

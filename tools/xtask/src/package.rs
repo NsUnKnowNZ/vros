@@ -415,6 +415,35 @@ mod tests {
 /// The everyday app packages (docs/plans/M16.md).
 pub const APPS: [&str; 5] = ["edit", "files", "tools", "view", "web"];
 
+/// Builds the [`APPS`] as the packages that come with the system
+/// (docs/plans/apps-friendly.md): each file and an `index.toml` naming
+/// them, for `system/bundled` of a volume ([`crate::volume::bundle`]).
+pub fn bundled() -> Result<Vec<(String, Vec<u8>)>> {
+    let out = root().join("build").join("apps");
+    let mut files = Vec::new();
+    let mut index = vros_pkg::Index::default();
+    for p in APPS {
+        let built = build_in(&Path::new("packages").join(p), &out, &|t: &str| {
+            t.to_string()
+        })?;
+        let name = built
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let file = read(&built.path)?;
+        let parsed = vros_pkg::Package::parse(&file).map_err(|e| problems(&built.path, &e))?;
+        index
+            .package
+            .push(vros_pkg::IndexEntry::of(&parsed, &name, file.len() as u64));
+        files.push((name, file));
+    }
+    let text = index.to_toml();
+    vros_pkg::Index::parse(&text).map_err(|p| problems(&out, &p))?;
+    files.push(("index.toml".into(), text.into_bytes()));
+    Ok(files)
+}
+
 /// Builds the [`APPS`] and writes `build/apps-stick.img`, a FAT stick with
 /// them in `repo/` (for `cargo xtask run --apps`; installed with
 /// `--unsigned`, as the default image trusts no repository key).

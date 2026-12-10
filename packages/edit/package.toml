@@ -1,12 +1,12 @@
 [package]
 name = "edit"
-version = "1.0.0"
-description = "A modal, Vim-style text editor"
+version = "1.1.0"
+description = "A text editor: mouse, Ctrl+S, and Vim keys"
 license = "MIT OR Apache-2.0"
 source = "https://github.com/NsUnKnowNZ/vros/tree/main/packages/edit"
 
 [[app]]
 name = "edit"
-description = "Edit text files in your home directory (Vim keys: i, Esc, :w, :q)"
+description = "Edit text files in your home directory (click, type i, Ctrl+S saves, F1 keys)"
 image = "bin/edit"
 permissions = ["display", "home"]

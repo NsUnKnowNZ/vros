@@ -197,6 +197,7 @@ fn input_records_round_trip() {
         x: 0,
         y: 32767,
         ch: 'A',
+        delta: 0,
     };
     let mut b = [0u8; Record::SIZE];
     r.encode(&mut b);

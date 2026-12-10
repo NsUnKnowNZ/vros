@@ -1,12 +1,12 @@
 [package]
 name = "files"
-version = "1.0.0"
+version = "1.1.0"
 description = "A file manager for your home directory"
 license = "MIT OR Apache-2.0"
 source = "https://github.com/NsUnKnowNZ/vros/tree/main/packages/files"
 
 [[app]]
 name = "files"
-description = "Browse, copy, move, rename and delete files in your home directory"
+description = "Browse, open, copy, rename and delete files (mouse or keys, F1 keys)"
 image = "bin/files"
 permissions = ["display", "home", "control"]

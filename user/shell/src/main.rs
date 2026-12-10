@@ -1677,6 +1677,7 @@ impl Host for Apps {
             x: 0,
             y: 0,
             ch: k.ch.unwrap_or('\0'),
+            delta: 0,
         };
         let mut b = [0u8; Record::SIZE];
         r.encode(&mut b);

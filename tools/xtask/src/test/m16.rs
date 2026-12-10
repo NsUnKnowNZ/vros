@@ -472,9 +472,9 @@ fn scenario(image: &build::Image, port: u16, tls: Option<u16>) -> Result<(String
     let install = answer(&s, INSTALL);
     checks.push(Check {
         name: "the M16 packages install from the signed USB repository",
-        ok: ["edit", "files", "tools", "view"]
+        ok: ["edit 1.1.0", "files 1.1.0", "tools 1.0.0", "view 1.1.0"]
             .iter()
-            .all(|p| install.contains(&format!("+ {p} 1.0.0"))),
+            .all(|p| install.contains(&format!("+ {p}"))),
         detail: install,
     });
     let approve = answer(&s, "vros approve");
@@ -606,8 +606,8 @@ fn scenario(image: &build::Image, port: u16, tls: Option<u16>) -> Result<(String
         detail: String::new(),
     });
     checks.push(Check {
-        name: "H goes back and loads the first page again",
-        ok: web.contains(&format!("web: back to {site}/")) && loaded("/") == 2,
+        name: "H goes back to the first page, which is still there (not read again)",
+        ok: web.contains(&format!("web: back to {site}/")) && loaded("/") == 1,
         detail: format!("{} loads of /", loaded("/")),
     });
     checks.push(match &secure {

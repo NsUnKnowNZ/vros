@@ -1,35 +1,78 @@
-//! `web`: a web browser (docs/plans/M16.md step 6). Plain HTTP/1.1 over
-//! the network service (permission `network`) and HTML files in the home
-//! directory (permission `home`). Pages are read by `vros-html` into
-//! blocks of text and links and laid out here: no CSS, no scripts, no
-//! pictures. HTTPS through `vros-tls` (TLS 1.3), with the roots in
-//! `roots.bin` and `certs/` in the home directory.
+//! `web`: a web browser (docs/plans/M16.md step 6, made friendlier in
+//! docs/plans/apps-friendly.md). HTTP/1.1 and HTTPS (TLS 1.3 through
+//! `vros-tls`) over the network service (permission `network`), and
+//! files of the home directory (permission `home`). Pages are read by
+//! `vros-html` into text, links, tables, pictures and forms and laid
+//! out here: no scripts, and no CSS beyond what hides things.
 //!
-//! `web [ADDRESS]`. Keys: o (or Ctrl+L) address, f follow a link by its
-//! letters, H or Backspace back, L forward, r reload, j k scroll, Space
-//! and b a page, g G top and end.
+//! `web [ADDRESS]`. Everything is on the toolbar and under the mouse;
+//! F1 lists the keys.
 #![forbid(unsafe_code)]
-// `std::os::vros::rt` (random numbers for TLS) is std's own dependency.
+// `std::os::vros::rt` (random numbers for TLS, the clock) is std's own
+// dependency.
 #![feature(rustc_private)]
 
 mod layout;
+mod load;
+mod net;
+mod start;
 mod tls;
 
-use layout::Line;
-use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use layout::{Laid, Look, Nat, Pictures, Target, What};
+use load::{Msg, Outcome, Page, Pic};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
-use vros_app::{Face, Input, Paint, Painter, Rect, Size, Window, modifier, usage};
-use vros_html::url::Url;
-use vros_html::{Block, Document, Kind, Run, http};
+use vros_app::widgets::{Buttons, Field, Typed, help_card, scroll_to, scrollbar};
+use vros_app::{
+    Face, Input, Key, Paint, Painter, Pointer, PointerKind, Rect, Size, Waker, Window, ctrl_letter,
+    modifier, usage,
+};
+use vros_html::{ControlKind, form};
 
-/// Most bytes one page may have.
-const PAGE_MAX: usize = 16 << 20;
-/// HID usage of the L key (Ctrl+L).
-const KEY_L: u16 = 0x0F;
-const KEY_V: u16 = 0x19;
 /// Letters of link hints.
 const HINT_KEYS: &[u8] = b"asdfghjkl";
+/// A load that takes this long ends with a notification (M17).
+const SLOW: Duration = Duration::from_secs(3);
+/// Pages this far from the one shown stay in memory (Back is instant).
+const KEEP: usize = 3;
+
+mod id {
+    pub const BACK: u32 = 1;
+    pub const FORWARD: u32 = 2;
+    pub const RELOAD: u32 = 3;
+    pub const HOME: u32 = 4;
+    pub const ADDRESS: u32 = 5;
+    pub const BOOKMARK: u32 = 6;
+    pub const KEYS: u32 = 7;
+}
+
+const HELP: &[(&str, &str)] = &[
+    ("", "Going places"),
+    (
+        "o  Ctrl+L  click the address",
+        "type an address, or words to search for",
+    ),
+    ("O", "change the address of this page"),
+    ("click  Enter", "follow the link, press the button"),
+    ("f", "letters appear on links: type them to follow one"),
+    ("Tab  Shift+Tab", "next and previous link or field"),
+    ("Backspace  H  Alt+Left", "back"),
+    ("L  Alt+Right", "forward"),
+    ("r  F5", "load the page again"),
+    ("Escape", "stop loading, leave a field"),
+    ("", "Reading"),
+    ("wheel  Up Down  j k", "scroll"),
+    ("Space  b  Page Down  Page Up", "a screen down, up"),
+    ("Home End  g G", "top, end"),
+    ("/  Ctrl+F", "find on this page (n next, N previous)"),
+    ("", "Keeping"),
+    ("Ctrl+D", "bookmark this page (shown on the start page)"),
+    ("y  Ctrl+C", "copy this page's address"),
+    ("Ctrl+V", "paste into the address or a field"),
+    ("Ctrl+Q", "quit"),
+];
 
 fn main() {
     if let Err(why) = run() {
@@ -38,156 +81,17 @@ fn main() {
     }
 }
 
-/// A page read and parsed.
-struct Page {
-    /// Where it came from, after redirects: a URL or a file path.
-    address: String,
-    base: Option<Url>,
-    doc: Document,
-    /// What the server said when it was not `200 OK`.
-    note: String,
-    bytes: usize,
-}
-
-/// Reads `address`: an `http://` URL (or a bare host), or a file path
-/// starting with `/`.
-fn load(address: &str) -> Result<Page, String> {
-    if address.starts_with('/') {
-        let data = std::fs::read(address).map_err(|e| format!("cannot read {address}: {e}"))?;
-        let ct = if address.ends_with(".html") || address.ends_with(".htm") {
-            "text/html"
-        } else {
-            "text/plain"
+impl Pictures for Vec<Pic> {
+    fn scaled(&mut self, i: usize, w: i32, h: i32) -> Option<(&[u32], bool)> {
+        let Pic::Ready { pic, scaled } = self.get_mut(i)? else {
+            return None;
         };
-        let text = String::from_utf8_lossy(&data).into_owned();
-        return Ok(page(
-            address.to_string(),
-            None,
-            ct,
-            &text,
-            data.len(),
-            String::new(),
-        ));
-    }
-    let mut url = Url::parse(address).ok_or_else(|| format!("{address} is not a web address"))?;
-    for _ in 0..8 {
-        let r = get(&url)?;
-        if let Some(to) = r.redirect() {
-            url = url
-                .join(to)
-                .ok_or_else(|| format!("{url} sends to {to}, which web cannot open"))?;
-            continue;
+        if scaled.as_ref().is_none_or(|s| s.0 != w || s.1 != h) {
+            let (px, vw, vh) = pic.scaled(w, h, w, h, 0, 0);
+            *scaled = Some((vw, vh, px));
         }
-        let note = if r.status == 200 && !r.reason.contains("not checked") {
-            String::new()
-        } else {
-            format!("{} {}", r.status, r.reason)
-        };
-        let text = r.text();
-        return Ok(page(
-            url.to_string(),
-            Some(url),
-            &r.content_type,
-            &text,
-            r.body.len(),
-            note,
-        ));
-    }
-    Err(format!("{address}: too many redirects"))
-}
-
-/// `GET url` on a new connection, read to its end.
-fn get(url: &Url) -> Result<http::Response, String> {
-    let at = format!("{}:{}", url.host, url.port);
-    let addr = at
-        .to_socket_addrs()
-        .map_err(|e| format!("cannot find {}: {e}", url.host))?
-        .next()
-        .ok_or_else(|| format!("cannot find {}", url.host))?;
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
-        .map_err(|e| format!("cannot connect to {at}: {e}"))?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(20)));
-    let _ = s.set_write_timeout(Some(Duration::from_secs(20)));
-    let default = if url.scheme == "https" { 443 } else { 80 };
-    let host = if url.port == default {
-        url.host.as_str()
-    } else {
-        at.as_str()
-    };
-    let request = http::request(host, &url.path);
-    if url.scheme == "https" {
-        let (raw, dated) = tls::exchange(&mut s, &url.host, request.as_bytes(), PAGE_MAX)
-            .map_err(|e| format!("{url}: {e}"))?;
-        let mut r = http::parse(&raw).map_err(|e| format!("{url}: {e}"))?;
-        if !dated {
-            r.reason
-                .push_str(" (certificate dates not checked: VROS has no wall clock yet)");
-        }
-        return Ok(r);
-    }
-    s.write_all(request.as_bytes())
-        .map_err(|e| format!("cannot send to {at}: {e}"))?;
-    let mut raw = Vec::new();
-    let mut chunk = vec![0u8; 32 * 1024];
-    loop {
-        match s.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                raw.extend_from_slice(&chunk[..n]);
-                if raw.len() > PAGE_MAX {
-                    return Err(format!("{url} is larger than {} MiB", PAGE_MAX >> 20));
-                }
-            }
-            Err(e) => return Err(format!("{url}: {e}")),
-        }
-    }
-    http::parse(&raw).map_err(|e| format!("{url}: {e}"))
-}
-
-/// A page from its text and type.
-fn page(
-    address: String,
-    base: Option<Url>,
-    ct: &str,
-    text: &str,
-    bytes: usize,
-    note: String,
-) -> Page {
-    let head = text.get(..512).unwrap_or(text).to_ascii_lowercase();
-    let html = ct.starts_with("text/html")
-        || ct.starts_with("application/xhtml")
-        || (ct.is_empty() && (head.contains("<html") || head.contains("<!doctype")));
-    let plain = |s: &str| Document {
-        title: address.clone(),
-        blocks: vec![Block {
-            kind: Kind::Pre,
-            marker: String::new(),
-            runs: vec![Run {
-                text: s.to_string(),
-                style: Default::default(),
-            }],
-        }],
-        links: Vec::new(),
-    };
-    let doc = if html {
-        let mut d = vros_html::parse(text);
-        if d.title.is_empty() {
-            d.title = address.clone();
-        }
-        d
-    } else if ct.starts_with("text/") || ct.is_empty() {
-        plain(text)
-    } else {
-        plain(&format!(
-            "This is {ct} ({bytes} bytes), which web does not show."
-        ))
-    };
-    Page {
-        address,
-        base,
-        doc,
-        note,
-        bytes,
+        let s = scaled.as_ref()?;
+        (s.0 == w && s.1 == h).then_some((&s.2[..], pic.opaque))
     }
 }
 
@@ -195,60 +99,221 @@ fn page(
 enum Mode {
     Read,
     /// Typing an address.
-    Address(String),
+    Address,
     /// Following a link: the letters typed so far.
     Hint(String),
+    /// Typing what to find on the page.
+    Find,
+    /// Typing in a text field of the page.
+    Edit(usize),
 }
 
-/// A link hint on the screen: letters, link, where.
+/// A hint on the screen: letters, what it goes to, where.
 struct Hint {
     label: String,
-    link: usize,
+    target: Target,
     x: f32,
     top: i32,
     h: i32,
 }
 
-/// A load that takes this long ends with a notification (M17).
-const SLOW: std::time::Duration = std::time::Duration::from_secs(3);
+/// One place in the history.
+struct Entry {
+    address: String,
+    /// The form it was asked for with (sent again on reload).
+    form: Option<String>,
+    title: String,
+    /// Kept while near the page shown.
+    page: Option<Box<Page>>,
+    /// The page laid out for a width and scale.
+    laid: Option<Laid>,
+    scroll: i32,
+}
+
+/// How a load lands in the history.
+#[derive(Debug, Clone, Copy)]
+enum How {
+    New,
+    /// In place of the page shown (reload).
+    Replace,
+    /// At a place it already has (back to a page no longer kept).
+    Move(usize),
+}
+
+struct Loading {
+    id: u64,
+    address: String,
+    form: Option<String>,
+    how: How,
+    /// The `#name` to show once it is there.
+    fragment: Option<String>,
+}
 
 struct Browser {
-    page: Option<Page>,
-    /// Addresses visited, with where they were scrolled to.
-    history: Vec<(String, i32)>,
+    sh: Arc<net::Shared>,
+    tx: Sender<Msg>,
+    rx: Receiver<Msg>,
+    waker: Option<Waker>,
+    history: Vec<Entry>,
     at: usize,
+    loading: Option<Loading>,
     mode: Mode,
+    address: Field,
+    /// The address field's text is all selected: typing replaces it.
+    fresh: bool,
+    find: Field,
+    /// The text field of the page being typed in.
+    edit: Field,
+    focus: Option<Target>,
+    /// The link under the pointer.
+    hover: Option<usize>,
     message: String,
-    scroll: i32,
-    /// The page laid out for a width and scale.
-    layout: Option<(i32, f32, Vec<Line>, i32)>,
+    /// The message is something that went wrong.
+    warned: bool,
     hints: Vec<Hint>,
-    /// From the last frame: one line, the content area's height.
+    /// What was found: line, piece, bytes from and to.
+    found: Vec<(usize, usize, usize, usize)>,
+    found_at: usize,
+    /// A `#name` to go to once the page is laid out.
+    jump: Option<String>,
+    /// The page shown is a bookmark.
+    star: bool,
+    buttons: Buttons,
+    help: bool,
+    quit: bool,
+    /// From the last frame: one line, the page's area, the scroll bar.
     step: i32,
-    view_h: i32,
+    view: Rect,
+    track: Rect,
+    thumb: Option<Rect>,
+    /// The scroll bar is held, this far down its thumb.
+    drag: Option<i32>,
 }
 
 impl Browser {
-    /// Opens `address` (a new history entry unless `back` is set).
-    fn open(&mut self, w: &mut Window, address: &str, history: bool) {
+    fn entry(&self) -> Option<&Entry> {
+        self.history.get(self.at)
+    }
+
+    fn page(&self) -> Option<&Page> {
+        self.entry()?.page.as_deref()
+    }
+
+    fn page_mut(&mut self) -> Option<&mut Page> {
+        self.history.get_mut(self.at)?.page.as_deref_mut()
+    }
+
+    fn say(&mut self, text: String) {
+        self.message = text;
+        self.warned = false;
+    }
+
+    fn warn(&mut self, text: String) {
+        self.message = text;
+        self.warned = true;
+    }
+
+    /// Whether threads may still answer.
+    fn busy(&self) -> bool {
+        self.loading.is_some()
+            || self
+                .page()
+                .is_some_and(|p| p.pics.iter().any(|p| matches!(p, Pic::Waiting)))
+    }
+
+    /// Starts loading `address`.
+    fn open(&mut self, w: &mut Window, address: &str, form: Option<String>, how: How) {
         let address = address.trim();
         if address.is_empty() {
             return;
         }
-        self.message = format!("loading {address}…");
+        let (address, fragment) = match address.split_once('#') {
+            Some((a, f)) => (a, Some(f.to_string())),
+            None => (address, None),
+        };
+        let id = self.sh.page.fetch_add(1, Ordering::Relaxed) + 1;
         self.mode = Mode::Read;
-        w.paint(|p| paint(p, self));
-        let start = std::time::Instant::now();
-        let loaded = load(address);
-        // A slow load: the user may be elsewhere by now, so say it ended.
-        if start.elapsed() >= SLOW {
-            match &loaded {
-                Ok(page) => w.notify(&format!("Loaded: {}", page.doc.title)),
-                Err(e) => w.notify(&format!("Not loaded: {e}")),
+        self.message.clear();
+        match load::start_page(
+            &self.sh,
+            &self.tx,
+            self.waker,
+            id,
+            address.to_string(),
+            form.clone(),
+        ) {
+            Ok(()) => {
+                self.loading = Some(Loading {
+                    id,
+                    address: address.to_string(),
+                    form,
+                    how,
+                    fragment,
+                });
+            }
+            Err(e) => self.warn(e),
+        }
+        let _ = w;
+    }
+
+    /// Takes what the threads sent; whether anything changed.
+    fn arrived(&mut self, w: &mut Window) -> bool {
+        let mut changed = false;
+        while let Ok(m) = self.rx.try_recv() {
+            match m {
+                Msg::Page { id, outcome, took } => {
+                    if self.loading.as_ref().is_some_and(|l| l.id == id) {
+                        self.loaded(w, outcome, took);
+                        changed = true;
+                    }
+                }
+                Msg::Picture { id, indices, pic } => {
+                    let Some(e) = self
+                        .history
+                        .iter_mut()
+                        .find(|e| e.page.as_ref().is_some_and(|p| p.id == id))
+                    else {
+                        continue;
+                    };
+                    let Some(page) = e.page.as_mut() else {
+                        continue;
+                    };
+                    for i in indices {
+                        let sized = page
+                            .doc
+                            .images
+                            .get(i)
+                            .is_some_and(|im| im.width.is_some() && im.height.is_some());
+                        let Some(slot) = page.pics.get_mut(i) else {
+                            continue;
+                        };
+                        *slot = match &pic {
+                            Some(p) => Pic::Ready {
+                                pic: p.clone(),
+                                scaled: None,
+                            },
+                            None => Pic::Missing,
+                        };
+                        // Its size was not known: the lines move.
+                        if !sized || pic.is_none() {
+                            e.laid = None;
+                        }
+                    }
+                    changed = true;
+                }
             }
         }
-        match loaded {
-            Ok(page) => {
+        changed
+    }
+
+    /// A load ended.
+    fn loaded(&mut self, w: &mut Window, outcome: Result<Outcome, String>, took: Duration) {
+        let Some(l) = self.loading.take() else {
+            return;
+        };
+        let slow = took >= SLOW;
+        match outcome {
+            Ok(Outcome::Page(page)) => {
                 println!(
                     "web: loaded {} (title {}, {} links, {} bytes{}{})",
                     page.address,
@@ -258,25 +323,101 @@ impl Browser {
                     if page.note.is_empty() { "" } else { ", " },
                     page.note
                 );
-                self.message = page.note.clone();
-                w.set_title(&format!("web {}", page.doc.title));
-                if history {
-                    if let Some(h) = self.history.get_mut(self.at) {
-                        h.1 = self.scroll;
-                    }
-                    self.history
-                        .truncate(self.at + usize::from(!self.history.is_empty()));
-                    self.history.push((page.address.clone(), 0));
-                    self.at = self.history.len() - 1;
-                    self.scroll = 0;
+                // A slow load: the user may be elsewhere by now.
+                if slow {
+                    w.notify(&format!("Loaded: {}", page.doc.title));
                 }
-                self.page = Some(page);
-                self.layout = None;
+                self.message = page.note.clone();
+                self.warned = !page.note.is_empty();
+                w.set_title(&format!("web {}", page.doc.title));
+                let mut entry = Entry {
+                    address: page.address.clone(),
+                    form: l.form,
+                    title: page.doc.title.clone(),
+                    page: Some(page),
+                    laid: None,
+                    scroll: 0,
+                };
+                match l.how {
+                    How::Replace if self.at < self.history.len() => {
+                        entry.scroll = self.history[self.at].scroll;
+                        self.history[self.at] = entry;
+                    }
+                    How::Move(i) if i < self.history.len() => {
+                        entry.scroll = self.history[i].scroll;
+                        self.history[i] = entry;
+                        self.at = i;
+                    }
+                    _ => {
+                        self.history
+                            .truncate(self.at + usize::from(!self.history.is_empty()));
+                        self.history.push(entry);
+                        self.at = self.history.len() - 1;
+                    }
+                }
+                self.jump = l.fragment;
+                if !matches!(self.mode, Mode::Address) {
+                    self.mode = Mode::Read;
+                }
+                self.shown();
+            }
+            Ok(Outcome::Saved(line)) => {
+                println!("web: {line}");
+                if slow {
+                    w.notify(&line);
+                }
+                self.say(line);
+                self.pictures_go();
             }
             Err(e) => {
                 println!("web: {e}");
-                self.message = e;
+                if slow {
+                    w.notify(&format!("Not loaded: {e}"));
+                }
+                self.warn(e);
+                self.pictures_go();
             }
+        }
+    }
+
+    /// Another page is the one shown now.
+    fn shown(&mut self) {
+        self.focus = None;
+        self.hover = None;
+        self.found.clear();
+        self.hints.clear();
+        self.drag = None;
+        // Pages far away are read again when gone back to.
+        let at = self.at;
+        for (i, e) in self.history.iter_mut().enumerate() {
+            if i.abs_diff(at) > KEEP {
+                e.page = None;
+                e.laid = None;
+            }
+        }
+        self.star = self.entry().is_some_and(|e| start::is_bookmark(&e.address));
+        self.pictures_go();
+    }
+
+    /// Fetches the pictures of the page shown that are still to come.
+    fn pictures_go(&mut self) {
+        let (sh, tx, waker) = (self.sh.clone(), self.tx.clone(), self.waker);
+        let Some(e) = self.history.get_mut(self.at) else {
+            return;
+        };
+        let Some(page) = e.page.as_mut() else {
+            return;
+        };
+        if !page.pics.iter().any(|p| matches!(p, Pic::Waiting)) {
+            return;
+        }
+        // A number of its own: what an earlier fetch still sends is not
+        // taken twice.
+        page.id = sh.page.fetch_add(1, Ordering::Relaxed) + 1;
+        let missing = load::start_pictures(&sh, &tx, waker, page);
+        for i in missing {
+            page.pics[i] = Pic::Missing;
+            e.laid = None;
         }
     }
 
@@ -287,78 +428,310 @@ impl Browser {
             .checked_add_signed(by)
             .filter(|&i| i < self.history.len())
         else {
-            self.message = if by < 0 {
-                "nothing to go back to"
-            } else {
-                "nothing to go forward to"
-            }
-            .into();
+            self.warn(
+                if by < 0 {
+                    "nothing to go back to"
+                } else {
+                    "nothing to go forward to"
+                }
+                .into(),
+            );
             return;
         };
-        if let Some(h) = self.history.get_mut(self.at) {
-            h.1 = self.scroll;
-        }
-        self.at = to;
-        let (address, scroll) = self.history[to].clone();
+        let address = self.history[to].address.clone();
         println!(
             "web: {} to {address}",
             if by < 0 { "back" } else { "forward" }
         );
-        self.open(w, &address, false);
-        self.scroll = scroll;
+        if self.history[to].page.is_some() {
+            // Still here: shown at once.
+            self.loading = None;
+            self.at = to;
+            self.mode = Mode::Read;
+            self.message.clear();
+            w.set_title(&format!("web {}", self.history[to].title));
+            self.shown();
+        } else {
+            let form = self.history[to].form.clone();
+            self.open(w, &address, form, How::Move(to));
+        }
     }
 
-    /// The address link `i` of the page points to.
-    fn link(&self, i: usize) -> Result<String, String> {
-        let page = self.page.as_ref().ok_or("no page")?;
-        let href = page.doc.links.get(i).ok_or("no such link")?.trim();
-        if href.starts_with('#') {
-            return Err("links within a page are not followed yet".into());
+    fn reload(&mut self, w: &mut Window) {
+        if let Some(e) = self.entry() {
+            let (address, form) = (e.address.clone(), e.form.clone());
+            self.open(w, &address, form, How::Replace);
         }
-        match &page.base {
+    }
+
+    /// Stops the load under way.
+    fn stop(&mut self) {
+        if self.loading.take().is_some() {
+            self.sh.page.fetch_add(1, Ordering::Relaxed);
+            self.say("stopped".into());
+            self.pictures_go();
+        }
+    }
+
+    /// Where `href` of the page shown goes, as an address.
+    fn resolve(&self, href: &str) -> Result<String, String> {
+        let page = self.page().ok_or("no page")?;
+        let href = href.trim();
+        let lower = href.to_ascii_lowercase();
+        if lower.starts_with("javascript:") {
+            return Err("this link needs a script, which web does not run".into());
+        }
+        if lower.starts_with("mailto:") || lower.starts_with("tel:") {
+            return Err(format!("web does not open {href}"));
+        }
+        if lower.starts_with("about:") {
+            return Ok(href.to_string());
+        }
+        let (plain, fragment) = match href.split_once('#') {
+            Some((p, f)) => (p, Some(f)),
+            None => (href, None),
+        };
+        let to = match &page.base {
             Some(base) => base
-                .join(href)
+                .join(plain)
                 .map(|u| u.to_string())
-                .ok_or_else(|| format!("web cannot open {href}")),
-            None if href.contains("://") => Ok(href.to_string()),
-            None if href.starts_with('/') => Ok(href.to_string()),
+                .ok_or_else(|| format!("web cannot open {href}"))?,
+            None if plain.contains("://") || plain.starts_with('/') => plain.to_string(),
+            None if plain.is_empty() => page.address.clone(),
             None => {
                 let dir = page.address.rsplit_once('/').map_or("", |(d, _)| d);
-                Ok(format!("{dir}/{href}"))
+                format!("{dir}/{plain}")
+            }
+        };
+        Ok(match fragment {
+            Some(f) => format!("{to}#{f}"),
+            None => to,
+        })
+    }
+
+    /// Follows link `n` of the page.
+    fn follow(&mut self, w: &mut Window, n: usize) {
+        let Some(href) = self.page().and_then(|p| p.doc.links.get(n)).cloned() else {
+            return;
+        };
+        match self.resolve(&href) {
+            Ok(to) => {
+                // Another place on this page.
+                if let Some((plain, fragment)) = to.split_once('#')
+                    && self.page().is_some_and(|p| p.address == plain)
+                {
+                    self.jump_to(fragment);
+                    return;
+                }
+                println!("web: following link {} to {to}", n + 1);
+                self.open(w, &to, None, How::New);
+            }
+            Err(e) => self.warn(e),
+        }
+    }
+
+    /// Scrolls to what the page names `name`.
+    fn jump_to(&mut self, name: &str) {
+        let step = self.step;
+        let Some(e) = self.history.get_mut(self.at) else {
+            return;
+        };
+        let top = match (name, &e.laid) {
+            ("" | "top", _) => Some(0),
+            (_, Some(l)) => l.anchors.iter().find(|a| a.0 == name).map(|a| a.1),
+            _ => None,
+        };
+        match top {
+            Some(top) => {
+                e.scroll = (top - step / 2).max(0);
+                println!("web: went to #{name}");
+                self.message.clear();
+            }
+            None => self.warn(format!("nothing on this page is named {name}")),
+        }
+    }
+
+    /// A click or Enter on a link or control (`back`: with Shift).
+    fn activate(&mut self, w: &mut Window, target: Target, back: bool) {
+        let i = match target {
+            Target::Link(n) => return self.follow(w, n),
+            Target::Control(i) => i,
+        };
+        let Some(page) = self
+            .history
+            .get_mut(self.at)
+            .and_then(|e| e.page.as_deref_mut())
+        else {
+            return;
+        };
+        let controls = &mut page.doc.controls;
+        let Some(c) = controls.get(i).cloned() else {
+            return;
+        };
+        self.focus = Some(target);
+        self.mode = Mode::Read;
+        match c.kind {
+            ControlKind::Text | ControlKind::Password => {
+                self.edit = Field::new(&c.value);
+                self.mode = Mode::Edit(i);
+            }
+            ControlKind::Checkbox => controls[i].checked = !c.checked,
+            ControlKind::Radio => {
+                for (j, o) in controls.iter_mut().enumerate() {
+                    if o.kind == ControlKind::Radio && o.form == c.form && o.name == c.name {
+                        o.checked = j == i;
+                    }
+                }
+            }
+            ControlKind::Select => self.choose(i, if back { -1 } else { 1 }),
+            ControlKind::Submit => match c.form {
+                Some(f) => self.submit(w, f, Some(i)),
+                None => self.warn("this button belongs to no form".into()),
+            },
+            ControlKind::Button => {
+                self.warn("this button needs a script, which web does not run".into());
+            }
+            ControlKind::Hidden => {}
+        }
+    }
+
+    /// Moves a list's choice `by` options.
+    fn choose(&mut self, i: usize, by: isize) {
+        if let Some(c) = self.page_mut().and_then(|p| p.doc.controls.get_mut(i)) {
+            let n = c.options.len() as isize;
+            if n > 0 {
+                c.selected = (c.selected as isize + by).rem_euclid(n) as usize;
             }
         }
     }
 
-    /// Labels the links on the screen.
-    fn make_hints(&mut self) {
-        self.hints.clear();
-        let Some((.., lines, _)) = &self.layout else {
+    /// Sends form `f` of the page, as when control `by` was pressed.
+    fn submit(&mut self, w: &mut Window, f: usize, by: Option<usize>) {
+        let Some(page) = self.page() else {
             return;
         };
-        let mut seen = Vec::new();
-        for l in lines {
-            if l.top + l.h <= self.scroll || l.top >= self.scroll + self.view_h {
-                continue;
+        let Some(form) = page.doc.forms.get(f).cloned() else {
+            return;
+        };
+        let by = by.or_else(|| {
+            page.doc
+                .controls
+                .iter()
+                .position(|c| c.form == Some(f) && c.kind == ControlKind::Submit)
+        });
+        let pairs = form::pairs(&page.doc.controls, f, by);
+        if form.action == start::SEARCH {
+            let words = pairs.iter().find(|p| p.0 == "q").map_or("", |p| &p.1);
+            if !words.trim().is_empty() {
+                let to = start::search_address(words);
+                println!("web: searching the web");
+                self.open(w, &to, None, How::New);
             }
-            for piece in &l.pieces {
-                if let Some(link) = piece.link
-                    && !seen.contains(&(link, l.top))
-                {
-                    seen.push((link, l.top));
-                    self.hints.push(Hint {
-                        label: String::new(),
-                        link,
-                        x: piece.x,
-                        top: l.top,
-                        h: l.h,
-                    });
+            return;
+        }
+        let action = form.action.trim();
+        let target = if action.is_empty() {
+            Ok(page.address.clone())
+        } else {
+            self.resolve(action)
+        };
+        let target = match target {
+            Ok(t) => t.split('#').next().unwrap_or("").to_string(),
+            Err(e) => return self.warn(e),
+        };
+        if !target.contains("://") {
+            return self.warn("this form has nowhere to send what it holds".into());
+        }
+        // What the form holds stays out of the log.
+        let plain = target.split('?').next().unwrap_or("").to_string();
+        println!("web: sending a form to {plain}");
+        let query = form::query(&pairs);
+        if form.post {
+            self.open(w, &target, Some(query), How::New);
+        } else {
+            self.open(w, &format!("{plain}?{query}"), None, How::New);
+        }
+    }
+
+    /// Tab: the next (or previous) link or control.
+    fn tab(&mut self, back: bool) {
+        let (step, view_h) = (self.step, self.view.h);
+        let Some(e) = self.history.get_mut(self.at) else {
+            return;
+        };
+        let (Some(l), Some(page)) = (&e.laid, &e.page) else {
+            return;
+        };
+        let n = l.stops.len();
+        if n == 0 {
+            return self.warn("no links or fields on this page".into());
+        }
+        let scroll = e.scroll;
+        let current = self
+            .focus
+            .and_then(|f| l.stops.iter().position(|s| s.0 == f));
+        let next = match current {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None => {
+                // The first (or last) one on the screen.
+                let on = |s: &(Target, usize, usize)| {
+                    let line = &l.lines[s.1];
+                    line.top + line.h > scroll && line.top < scroll + view_h
+                };
+                if back {
+                    l.stops.iter().rposition(on).unwrap_or(n - 1)
+                } else {
+                    l.stops.iter().position(on).unwrap_or(0)
                 }
             }
+        };
+        let (target, line, _) = l.stops[next];
+        let (top, h) = (l.lines[line].top, l.lines[line].h);
+        self.focus = Some(target);
+        self.mode = Mode::Read;
+        if let Target::Control(i) = target
+            && let Some(c) = page.doc.controls.get(i)
+            && matches!(c.kind, ControlKind::Text | ControlKind::Password)
+        {
+            self.edit = Field::new(&c.value);
+            self.mode = Mode::Edit(i);
+        }
+        if top < scroll {
+            e.scroll = (top - step).max(0);
+        } else if top + h > scroll + view_h {
+            e.scroll = top + h + step - view_h;
+        }
+    }
+
+    /// Labels the links and controls on the screen.
+    fn make_hints(&mut self) {
+        self.hints.clear();
+        let Some(e) = self.entry() else {
+            return;
+        };
+        let Some(l) = &e.laid else {
+            return;
+        };
+        let mut hints = Vec::new();
+        for &(target, li, pi) in &l.stops {
+            let line = &l.lines[li];
+            if line.top + line.h <= e.scroll || line.top >= e.scroll + self.view.h {
+                continue;
+            }
+            let piece = &line.pieces[pi];
+            hints.push(Hint {
+                label: String::new(),
+                target,
+                x: piece.x,
+                top: line.top + (line.h - piece.h),
+                h: piece.h,
+            });
         }
         let n = HINT_KEYS.len();
-        self.hints.truncate(n * n);
-        let two = self.hints.len() > n;
-        for (i, h) in self.hints.iter_mut().enumerate() {
+        hints.truncate(n * n);
+        let two = hints.len() > n;
+        for (i, h) in hints.iter_mut().enumerate() {
             h.label = if two {
                 [HINT_KEYS[i / n] as char, HINT_KEYS[i % n] as char]
                     .iter()
@@ -367,47 +740,348 @@ impl Browser {
                 (HINT_KEYS[i] as char).to_string()
             };
         }
+        self.hints = hints;
     }
 
-    fn max_scroll(&self) -> i32 {
-        self.layout
-            .as_ref()
-            .map_or(0, |(.., h)| (*h - self.view_h).max(0))
+    /// Finds the find field's text on the page.
+    fn refind(&mut self) {
+        self.found.clear();
+        let needle = self.find.text.to_ascii_lowercase();
+        let Some(e) = self.history.get(self.at) else {
+            return;
+        };
+        let Some(l) = &e.laid else {
+            return;
+        };
+        if needle.is_empty() {
+            return;
+        }
+        for (li, line) in l.lines.iter().enumerate() {
+            for (pi, piece) in line.pieces.iter().enumerate() {
+                let What::Text(text) = &piece.what else {
+                    continue;
+                };
+                // Only ASCII letters change: the offsets stay true.
+                let hay = text.to_ascii_lowercase();
+                let mut from = 0;
+                while let Some(i) = hay[from..].find(&needle) {
+                    self.found.push((li, pi, from + i, from + i + needle.len()));
+                    from += i + needle.len();
+                }
+            }
+        }
+        // Down the page (cells of a table are laid out one by one).
+        let lines = &l.lines;
+        self.found
+            .sort_by_key(|f| (lines[f.0].top, lines[f.0].pieces[f.1].x as i32, f.2));
+        let scroll = e.scroll;
+        self.found_at = self
+            .found
+            .iter()
+            .position(|f| lines[f.0].top + lines[f.0].h > scroll)
+            .unwrap_or(0);
     }
 
-    /// The shell's answer to Ctrl+V in the address line: the clipboard's
-    /// first line is typed there.
+    /// Brings the current find into view.
+    fn show_found(&mut self) {
+        let (step, view_h) = (self.step, self.view.h);
+        let Some(&(li, ..)) = self.found.get(self.found_at) else {
+            return;
+        };
+        let Some(e) = self.history.get_mut(self.at) else {
+            return;
+        };
+        let Some(line) = e.laid.as_ref().and_then(|l| l.lines.get(li)) else {
+            return;
+        };
+        if line.top < e.scroll + step || line.top + line.h > e.scroll + view_h - step {
+            e.scroll = (line.top - view_h / 3).max(0);
+        }
+    }
+
+    fn find_step(&mut self, back: bool) {
+        let n = self.found.len();
+        if n == 0 {
+            if !self.find.text.is_empty() {
+                self.warn(format!("“{}” is not on this page", self.find.text));
+            }
+            return;
+        }
+        self.found_at = (self.found_at + if back { n - 1 } else { 1 }) % n;
+        self.show_found();
+    }
+
+    fn to_address(&mut self, text: &str, fresh: bool) {
+        self.address.set(text);
+        self.fresh = fresh && !text.is_empty();
+        self.mode = Mode::Address;
+    }
+
+    /// The address of the page shown, as the address field has it.
+    fn current(&self) -> String {
+        self.entry()
+            .map(|e| e.address.clone())
+            .filter(|a| a != start::START)
+            .unwrap_or_default()
+    }
+
+    fn copy_address(&mut self, w: &mut Window) {
+        let a = self.current();
+        if !a.is_empty() && w.copy(&a) {
+            println!("web: copied {a}");
+            self.say(format!("copied {a}"));
+        } else {
+            self.warn("no address to copy".into());
+        }
+    }
+
+    fn bookmark(&mut self) {
+        let Some(e) = self.entry() else {
+            return;
+        };
+        if e.address == start::START {
+            return self.warn("the start page is always there: it needs no bookmark".into());
+        }
+        match start::toggle_bookmark(&e.address, &e.title) {
+            Ok(true) => {
+                self.star = true;
+                self.say("bookmarked: it is on the start page now".into());
+            }
+            Ok(false) => {
+                self.star = false;
+                self.say("bookmark removed".into());
+            }
+            Err(e) => self.warn(e),
+        }
+    }
+
+    fn scroll_by(&mut self, d: i32) {
+        if let Some(e) = self.history.get_mut(self.at) {
+            e.scroll += d;
+        }
+    }
+
+    /// Writes the text being typed back to its control.
+    fn typed_back(&mut self, i: usize) {
+        let text = self.edit.text.clone();
+        if let Some(c) = self.page_mut().and_then(|p| p.doc.controls.get_mut(i)) {
+            c.value = text;
+        }
+    }
+
+    /// The shell's answer to Ctrl+V: the clipboard's first line is typed
+    /// where the typing goes.
     fn pasted(&mut self, answer: Result<String, String>) {
-        match (answer, &mut self.mode) {
-            (Ok(text), Mode::Address(s)) => {
-                let line = text.lines().next().unwrap_or("").trim();
-                s.extend(line.chars().filter(|c| !c.is_control()));
+        let text = match answer {
+            Ok(t) => t,
+            Err(why) => return self.warn(format!("no clipboard: {why}")),
+        };
+        let line = text.lines().next().unwrap_or("").trim();
+        match self.mode {
+            Mode::Address => {
+                if std::mem::take(&mut self.fresh) {
+                    self.address.clear();
+                }
+                self.address.insert(line);
                 println!("web: pasted {} byte(s) into the address", line.len());
             }
-            (Err(why), _) => self.message = format!("no clipboard: {why}"),
+            Mode::Find => {
+                self.find.insert(line);
+                self.refind();
+                self.show_found();
+            }
+            Mode::Edit(i) => {
+                self.edit.insert(line);
+                self.typed_back(i);
+            }
             _ => {}
         }
     }
 
-    /// Handles a key.
-    fn key(&mut self, w: &mut Window, k: vros_app::Key) {
-        let ctrl = k.modifiers & modifier::CTRL != 0;
-        match self.mode.clone() {
-            Mode::Address(mut s) => match (k.usage, k.ch) {
-                (usage::ESCAPE, _) => self.mode = Mode::Read,
-                // Ctrl+V: the clipboard's first line (see `pasted`).
-                (KEY_V, _) if ctrl => w.ask_paste(),
-                (usage::ENTER, _) => self.open(w, &s, true),
-                (usage::BACKSPACE, _) => {
-                    s.pop();
-                    self.mode = Mode::Address(s);
+    /// A toolbar button.
+    fn press(&mut self, w: &mut Window, button: u32) {
+        match button {
+            id::BACK => self.go(w, -1),
+            id::FORWARD => self.go(w, 1),
+            id::RELOAD if self.loading.is_some() => self.stop(),
+            id::RELOAD => self.reload(w),
+            id::HOME => self.open(w, start::START, None, How::New),
+            id::ADDRESS => {
+                if self.mode != Mode::Address {
+                    let current = self.current();
+                    self.to_address(&current, true);
                 }
-                (_, Some(c)) if !c.is_control() => {
-                    s.push(c);
-                    self.mode = Mode::Address(s);
+            }
+            id::BOOKMARK => self.bookmark(),
+            id::KEYS => self.help = true,
+            _ => {}
+        }
+    }
+
+    /// The link under (`x`, `y`) of the window.
+    fn target_at(&self, x: i32, y: i32) -> Option<Target> {
+        if !self.view.contains(x, y) {
+            return None;
+        }
+        let e = self.entry()?;
+        let l = e.laid.as_ref()?;
+        let (line, piece) = l.at(x, y - self.view.y + e.scroll)?;
+        l.target(line, piece)
+    }
+
+    /// Handles the pointer; whether to draw again.
+    fn pointer(&mut self, w: &mut Window, e: Pointer) -> bool {
+        if self.help {
+            if e.kind == PointerKind::Down {
+                self.help = false;
+                return true;
+            }
+            return false;
+        }
+        if let Some(grab) = self.drag {
+            match e.kind {
+                PointerKind::Move => {
+                    let (track, view_h) = (self.track, self.view.h);
+                    let thumb_h = self.thumb.map_or(0, |t| t.h);
+                    if let Some(en) = self.history.get_mut(self.at)
+                        && let Some(l) = &en.laid
+                    {
+                        en.scroll = scroll_to(track, thumb_h, e.y, grab, view_h, l.height);
+                    }
+                    return true;
+                }
+                PointerKind::Up | PointerKind::Leave => {
+                    self.drag = None;
+                    return true;
                 }
                 _ => {}
+            }
+        }
+        let (clicked, changed) = self.buttons.pointer(&e);
+        if let Some(button) = clicked {
+            self.press(w, button);
+            return true;
+        }
+        match e.kind {
+            PointerKind::Wheel => {
+                self.scroll_by(-e.dy * 3 * self.step);
+                true
+            }
+            PointerKind::Move | PointerKind::Leave => {
+                let over = match (e.kind, self.target_at(e.x, e.y)) {
+                    (PointerKind::Move, Some(Target::Link(n))) => Some(n),
+                    _ => None,
+                };
+                let moved = over != self.hover;
+                self.hover = over;
+                changed || moved
+            }
+            PointerKind::Down if e.button == 1 => {
+                if let Some(thumb) = self.thumb.filter(|t| t.contains(e.x, e.y)) {
+                    self.drag = Some(e.y - thumb.y);
+                } else if self.track.contains(e.x, e.y) {
+                    // Beside the thumb: it comes under the pointer.
+                    let half = self.thumb.map_or(0, |t| t.h / 2);
+                    self.drag = Some(half);
+                    let (track, view_h) = (self.track, self.view.h);
+                    if let Some(en) = self.history.get_mut(self.at)
+                        && let Some(l) = &en.laid
+                    {
+                        en.scroll = scroll_to(track, half * 2, e.y, half, view_h, l.height);
+                    }
+                } else if self.view.contains(e.x, e.y) {
+                    match self.target_at(e.x, e.y) {
+                        Some(t) => {
+                            let back = e.modifiers & modifier::SHIFT != 0;
+                            self.activate(w, t, back);
+                        }
+                        None => {
+                            self.focus = None;
+                            if self.mode != Mode::Find {
+                                self.mode = Mode::Read;
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            _ => changed,
+        }
+    }
+
+    /// Handles a key.
+    fn key(&mut self, w: &mut Window, k: Key) {
+        if self.help {
+            self.help = false;
+            return;
+        }
+        if k.usage == usage::F1 {
+            self.help = true;
+            return;
+        }
+        if ctrl_letter(&k) == Some('q') {
+            self.quit = true;
+            return;
+        }
+        let shift = k.modifiers & modifier::SHIFT != 0;
+        match self.mode.clone() {
+            Mode::Address => {
+                // All of it is selected: what is typed takes its place.
+                if std::mem::take(&mut self.fresh) {
+                    let types = k.ch.is_some_and(|c| !c.is_control())
+                        && k.modifiers & (modifier::CTRL | modifier::ALT) == 0;
+                    if (types || matches!(k.usage, usage::BACKSPACE | usage::DELETE))
+                        && k.usage != usage::ENTER
+                    {
+                        self.address.clear();
+                        if !types {
+                            return;
+                        }
+                    }
+                }
+                match self.address.key(&k) {
+                    Typed::Done => {
+                        let to = start::typed(&self.address.text);
+                        self.open(w, &to, None, How::New);
+                    }
+                    Typed::Cancel => self.mode = Mode::Read,
+                    Typed::Paste => {
+                        // Put back for `pasted`: it replaces the text.
+                        w.ask_paste();
+                    }
+                    _ => {}
+                }
+            }
+            Mode::Find => match self.find.key(&k) {
+                Typed::Changed => {
+                    self.refind();
+                    self.show_found();
+                }
+                Typed::Done => self.find_step(shift),
+                Typed::Cancel => self.mode = Mode::Read,
+                Typed::Paste => w.ask_paste(),
+                Typed::Other => {}
             },
+            Mode::Edit(i) => {
+                if k.usage == usage::TAB {
+                    return self.tab(shift);
+                }
+                match self.edit.key(&k) {
+                    Typed::Changed => self.typed_back(i),
+                    Typed::Done => {
+                        let form = self
+                            .page()
+                            .and_then(|p| p.doc.controls.get(i))
+                            .and_then(|c| c.form);
+                        if let Some(f) = form {
+                            self.submit(w, f, None);
+                        }
+                    }
+                    Typed::Cancel => self.mode = Mode::Read,
+                    Typed::Paste => w.ask_paste(),
+                    Typed::Other => {}
+                }
+            }
             Mode::Hint(mut s) => match (k.usage, k.ch) {
                 (usage::ESCAPE, _) => self.mode = Mode::Read,
                 (usage::BACKSPACE, _) => {
@@ -416,73 +1090,112 @@ impl Browser {
                 }
                 (_, Some(c)) if HINT_KEYS.contains(&(c as u8)) => {
                     s.push(c);
-                    let matching: Vec<usize> = self
-                        .hints
-                        .iter()
-                        .filter(|h| h.label.starts_with(&s))
-                        .map(|h| h.link)
-                        .collect();
-                    match self.hints.iter().find(|h| h.label == s).map(|h| h.link) {
-                        Some(link) => {
+                    let some = self.hints.iter().any(|h| h.label.starts_with(&s));
+                    match self.hints.iter().find(|h| h.label == s).map(|h| h.target) {
+                        Some(target) => {
                             self.mode = Mode::Read;
-                            match self.link(link) {
-                                Ok(to) => {
-                                    println!("web: following link {} to {to}", link + 1);
-                                    self.open(w, &to, true);
-                                }
-                                Err(e) => self.message = e,
-                            }
+                            self.activate(w, target, false);
                         }
-                        None if matching.is_empty() => self.mode = Mode::Read,
-                        None => self.mode = Mode::Hint(s),
+                        None if some => self.mode = Mode::Hint(s),
+                        None => self.mode = Mode::Read,
                     }
                 }
                 _ => self.mode = Mode::Read,
             },
-            Mode::Read => {
-                self.message.clear();
-                let page = (self.view_h - 2 * self.step).max(self.step);
-                match (k.usage, k.ch) {
-                    (KEY_L, _) if ctrl => self.mode = Mode::Address(String::new()),
-                    (_, Some('o')) => self.mode = Mode::Address(String::new()),
-                    (_, Some('y')) => match self.history.get(self.at).map(|h| h.0.clone()) {
-                        Some(a) if w.copy(&a) => {
-                            println!("web: copied {a}");
-                            self.message = format!("copied {a}");
-                        }
-                        _ => self.message = "no address to copy".into(),
-                    },
-                    (_, Some('O')) => {
-                        let current = self.history.get(self.at).map(|h| h.0.clone());
-                        self.mode = Mode::Address(current.unwrap_or_default());
-                    }
-                    (_, Some('f')) => {
-                        self.make_hints();
-                        if self.hints.is_empty() {
-                            self.message = "no links on the screen".into();
-                        } else {
-                            self.mode = Mode::Hint(String::new());
-                        }
-                    }
-                    (usage::BACKSPACE, _) | (_, Some('H')) => self.go(w, -1),
-                    (_, Some('L')) => self.go(w, 1),
-                    (usage::F5, _) | (_, Some('r')) => {
-                        if let Some((a, _)) = self.history.get(self.at).cloned() {
-                            let keep = self.scroll;
-                            self.open(w, &a, false);
-                            self.scroll = keep;
-                        }
-                    }
-                    (usage::DOWN, _) | (_, Some('j')) => self.scroll += 3 * self.step,
-                    (usage::UP, _) | (_, Some('k')) => self.scroll -= 3 * self.step,
-                    (usage::PAGE_DOWN, _) | (_, Some(' ')) => self.scroll += page,
-                    (usage::PAGE_UP, _) | (_, Some('b')) => self.scroll -= page,
-                    (usage::HOME, _) | (_, Some('g')) => self.scroll = 0,
-                    (usage::END, _) | (_, Some('G')) => self.scroll = self.max_scroll(),
-                    _ => return,
+            Mode::Read => self.read_key(w, k),
+        }
+    }
+
+    /// A key while reading.
+    fn read_key(&mut self, w: &mut Window, k: Key) {
+        let shift = k.modifiers & modifier::SHIFT != 0;
+        let alt = k.modifiers & modifier::ALT != 0;
+        self.message.clear();
+        let step = self.step;
+        let screen = (self.view.h - 2 * step).max(step);
+        if let Some(letter) = ctrl_letter(&k) {
+            match letter {
+                'l' => {
+                    let current = self.current();
+                    self.to_address(&current, true);
                 }
-                self.scroll = self.scroll.clamp(0, self.max_scroll());
+                'f' => self.mode = Mode::Find,
+                'd' => self.bookmark(),
+                'r' => self.reload(w),
+                'c' => self.copy_address(w),
+                _ => {}
             }
+            return;
+        }
+        // A list that has the focus: the arrows choose.
+        if let Some(Target::Control(i)) = self.focus
+            && matches!(k.usage, usage::UP | usage::DOWN)
+            && self
+                .page()
+                .and_then(|p| p.doc.controls.get(i))
+                .is_some_and(|c| c.kind == ControlKind::Select)
+        {
+            return self.choose(i, if k.usage == usage::UP { -1 } else { 1 });
+        }
+        match k.usage {
+            usage::LEFT if alt => return self.go(w, -1),
+            usage::RIGHT if alt => return self.go(w, 1),
+            usage::TAB => return self.tab(shift),
+            usage::ENTER => {
+                if let Some(t) = self.focus {
+                    self.activate(w, t, shift);
+                }
+                return;
+            }
+            usage::ESCAPE => {
+                if self.loading.is_some() {
+                    self.stop();
+                } else {
+                    self.focus = None;
+                    self.found.clear();
+                }
+                return;
+            }
+            usage::F3 => return self.find_step(shift),
+            usage::F5 => return self.reload(w),
+            usage::BACKSPACE => return self.go(w, -1),
+            usage::DOWN => return self.scroll_by(3 * step),
+            usage::UP => return self.scroll_by(-3 * step),
+            usage::PAGE_DOWN => return self.scroll_by(screen),
+            usage::PAGE_UP => return self.scroll_by(-screen),
+            usage::HOME => return self.scroll_by(i32::MIN / 2),
+            usage::END => return self.scroll_by(i32::MAX / 2),
+            _ => {}
+        }
+        match k.ch.filter(|_| !alt) {
+            Some('o') => self.to_address("", false),
+            Some('O') => {
+                let current = self.current();
+                self.to_address(&current, false);
+            }
+            Some('y') => self.copy_address(w),
+            Some('f') => {
+                self.make_hints();
+                if self.hints.is_empty() {
+                    self.warn("no links on the screen".into());
+                } else {
+                    self.mode = Mode::Hint(String::new());
+                }
+            }
+            Some('H') => self.go(w, -1),
+            Some('L') => self.go(w, 1),
+            Some('r') => self.reload(w),
+            Some('/') => self.mode = Mode::Find,
+            Some('n') => self.find_step(false),
+            Some('N') => self.find_step(true),
+            Some('j') => self.scroll_by(3 * step),
+            Some('k') => self.scroll_by(-3 * step),
+            Some(' ') if shift => self.scroll_by(-screen),
+            Some(' ') => self.scroll_by(screen),
+            Some('b') => self.scroll_by(-screen),
+            Some('g') => self.scroll_by(i32::MIN / 2),
+            Some('G') => self.scroll_by(i32::MAX / 2),
+            _ => {}
         }
     }
 }
@@ -497,153 +1210,410 @@ fn run() -> Result<(), String> {
             address = Some(a);
         }
     }
+    let mut w = Window::open("web")?;
+    let (tx, rx) = channel();
     let mut b = Browser {
-        page: None,
+        sh: Arc::new(net::Shared::default()),
+        tx,
+        rx,
+        waker: w.waker().ok(),
         history: Vec::new(),
         at: 0,
+        loading: None,
         mode: Mode::Read,
+        address: Field::default(),
+        fresh: false,
+        find: Field::default(),
+        edit: Field::default(),
+        focus: None,
+        hover: None,
         message: String::new(),
-        scroll: 0,
-        layout: None,
+        warned: false,
         hints: Vec::new(),
+        found: Vec::new(),
+        found_at: 0,
+        jump: None,
+        star: false,
+        buttons: Buttons::default(),
+        help: false,
+        quit: false,
         step: 20,
-        view_h: 400,
+        view: Rect::new(0, 0, 1, 1),
+        track: Rect::new(0, 0, 0, 0),
+        thumb: None,
+        drag: None,
     };
-    let mut w = Window::open("web")?;
     println!("web: started");
     match address {
-        Some(a) => {
-            // Wait for the window's size before loading.
-            loop {
-                match w.next(None) {
-                    Some(Input::Redraw) => break,
-                    Some(Input::Close) | None => return Ok(()),
-                    Some(Input::Key(_) | Input::Pasted) => {}
-                }
-            }
-            b.open(&mut w, &a, true);
-            w.paint(|p| paint(p, &mut b));
+        Some(a) => b.open(&mut w, &start::typed(&a), None, How::New),
+        None => {
+            // The start page, and the address ready to be typed.
+            b.open(&mut w, start::START, None, How::New);
+            b.mode = Mode::Address;
         }
-        None => b.mode = Mode::Address(String::new()),
     }
     loop {
-        match w.next(None) {
-            Some(Input::Key(k)) => {
-                b.key(&mut w, k);
-                w.paint(|p| paint(p, &mut b));
-            }
-            Some(Input::Pasted) => {
-                if let Some(answer) = w.pasted() {
-                    b.pasted(answer);
-                    w.paint(|p| paint(p, &mut b));
+        // While threads work, look now and then even if no wake came.
+        let deadline = b
+            .busy()
+            .then(|| std::os::vros::rt::clock_ns() + 250_000_000);
+        match w.next(deadline) {
+            Some(Input::Key(k)) => b.key(&mut w, k),
+            Some(Input::Pointer(e)) => {
+                if !b.pointer(&mut w, e) {
+                    continue;
                 }
             }
-            Some(Input::Redraw) => w.paint(|p| paint(p, &mut b)),
-            Some(Input::Close) | None => return Ok(()),
+            Some(Input::Pasted) => match w.pasted() {
+                Some(answer) => b.pasted(answer),
+                None => continue,
+            },
+            Some(Input::Wake) => {
+                if !b.arrived(&mut w) {
+                    continue;
+                }
+            }
+            Some(Input::Redraw) => {}
+            Some(Input::Close) => return Ok(()),
+            None if deadline.is_some() => {
+                if !b.arrived(&mut w) {
+                    continue;
+                }
+            }
+            None => return Ok(()),
         }
+        if b.quit {
+            return Ok(());
+        }
+        w.paint(|p| paint(p, &mut b));
     }
+}
+
+/// The width of a toolbar button with `label`.
+fn button_width(p: &Painter<'_, '_>, label: &str) -> i32 {
+    p.measure(Face::Sans, Size::Small, label).ceil() as i32 + 2 * p.px(10.0)
 }
 
 fn paint(p: &mut Painter<'_, '_>, b: &mut Browser) {
     let t = p.t;
     let (w, h) = (p.width(), p.height());
-    let pad = p.px(12.0);
-    let bar = p.line(Size::Body) + p.px(8.0);
-    // The page.
-    p.fill(Rect::new(0, 0, w, h), Paint::from(&t.surface.base));
-    let stale = !matches!(&b.layout, Some((lw, ls, ..)) if *lw == w && *ls == p.scale);
-    if stale && let Some(page) = &b.page {
-        let (lines, height) = layout::layout(p, &page.doc, w);
-        b.layout = Some((w, p.scale, lines, height));
-    }
+    let whole = Rect::new(0, 0, w, h);
+    let gap = p.px(5.0);
+    let pad = p.px(10.0);
+    let bar = Buttons::height(p) + 2 * gap;
+    let status = p.line(Size::Small) + p.px(6.0);
+    let side = p.px(10.0);
+    let view = Rect::new(0, bar, (w - side).max(1), (h - bar - status).max(1));
+    b.view = view;
     b.step = p.line(Size::Body);
-    b.view_h = h - bar;
-    b.scroll = b.scroll.clamp(0, b.max_scroll());
-    p.clip(Rect::new(0, bar, w, h - bar));
-    let dy = bar - b.scroll;
-    if let Some((.., lines, _)) = &b.layout {
-        layout::draw(p, lines, dy, b.scroll, b.view_h);
+    b.buttons.clear();
+    p.fill(whole, Paint::from(&t.surface.base));
+
+    // The page: laid out when new, or for a new width.
+    let mut relaid = false;
+    if let Some(e) = b.history.get_mut(b.at)
+        && let Some(page) = &e.page
+        && !matches!(&e.laid, Some(l) if l.width == view.w && l.scale == p.scale)
+    {
+        let pics = &page.pics;
+        let natural = |i: usize| match pics.get(i) {
+            Some(Pic::Ready { pic, .. }) => Nat::Size(pic.w, pic.h),
+            Some(Pic::Waiting) => Nat::Waiting,
+            _ => Nat::Missing,
+        };
+        e.laid = Some(layout::layout(p, &page.doc, view.w, &natural));
+        relaid = true;
     }
-    // Hints.
-    if let Mode::Hint(typed) = &b.mode {
-        for hint in b
-            .hints
-            .iter()
-            .filter(|h| h.label.starts_with(typed.as_str()))
-        {
-            let tw = p.measure(Face::Mono, Size::Small, &hint.label);
-            let top = hint.top + dy + (hint.h - p.line(Size::Small)) / 2;
-            let r = Rect::new(
-                hint.x as i32 - p.px(2.0),
-                top,
-                tw as i32 + p.px(6.0),
-                p.line(Size::Small),
-            );
-            p.fill_rounded(r, 3.0, Paint::from(&t.state.warn));
-            p.text(
-                Face::Mono,
-                Size::Small,
-                hint.x + p.px(1.0) as f32,
-                top,
-                &hint.label,
-                Paint::from(&t.text.inverse),
-            );
+    if relaid {
+        // The lines are new: what was found is somewhere else now.
+        let keep = b.found_at;
+        b.refind();
+        b.found_at = keep.min(b.found.len().saturating_sub(1));
+        if let Some(name) = b.jump.take() {
+            b.jump_to(&name);
         }
     }
-    p.clip(Rect::new(0, 0, w, h));
-    // The address bar.
-    p.fill(Rect::new(0, 0, w, bar), Paint::from(&t.surface.raised));
-    p.fill(Rect::new(0, bar - 1, w, 1), Paint::from(&t.line.hairline));
-    let top = (bar - p.line(Size::Body)) / 2;
-    let (text, paint) = match &b.mode {
-        Mode::Address(s) => (format!("go to: {s}"), Paint::from(&t.text.primary)),
-        _ => (
-            b.history.get(b.at).map(|h| h.0.clone()).unwrap_or_default(),
-            Paint::from(&t.text.secondary),
-        ),
-    };
-    let aw = p.text(Face::Sans, Size::Body, pad as f32, top, &text, paint);
-    if matches!(b.mode, Mode::Address(_)) {
-        let r = Rect::new(
-            pad + aw as i32 + p.px(1.0),
-            top + p.px(3.0),
-            p.px(2.0),
-            p.line(Size::Body) - p.px(6.0),
-        );
-        p.fill(r, Paint::from(&t.text.primary));
-    }
-    let right = match &b.mode {
-        Mode::Hint(_) => "type a link's letters   Esc stop".to_string(),
-        _ if !b.message.is_empty() => b.message.clone(),
-        Mode::Address(_) => "Enter go   Esc stop".to_string(),
-        Mode::Read => "o address   f follow   H back   L forward   j k scroll".to_string(),
-    };
-    let rw = p.measure(Face::Sans, Size::Small, &right);
-    let sm_top = (bar - p.line(Size::Small)) / 2;
-    if aw + rw + 3.0 * pad as f32 <= w as f32 {
-        let color = if b.message.is_empty() {
-            &t.text.muted
-        } else {
-            &t.state.warn
+    let mut total = 0;
+    let mut pos = 0;
+    p.clip(view);
+    if let Some(e) = b.history.get_mut(b.at)
+        && let (Some(page), Some(laid)) = (e.page.as_mut(), e.laid.as_ref())
+    {
+        e.scroll = e.scroll.clamp(0, (laid.height - view.h).max(0));
+        let scroll = e.scroll;
+        let mut marks = Vec::new();
+        for (n, &(li, pi, from, to)) in b.found.iter().enumerate() {
+            let Some(line) = laid.lines.get(li) else {
+                continue;
+            };
+            if line.top + line.h <= scroll || line.top >= scroll + view.h {
+                continue;
+            }
+            if let Some(piece) = line.pieces.get(pi)
+                && let What::Text(text) = &piece.what
+                && let (Some(before), Some(with)) = (text.get(..from), text.get(..to))
+            {
+                let a = p.measure(piece.face, piece.size, before);
+                let z = p.measure(piece.face, piece.size, with);
+                marks.push((li, pi, a, z, n == b.found_at));
+            }
+        }
+        let Page { doc, pics, .. } = &mut **page;
+        let mut look = Look {
+            controls: &doc.controls,
+            pictures: pics,
+            focus: b.focus,
+            caret: b.edit.at,
+            hover: b.hover,
+            found: &marks,
         };
-        p.text(
-            Face::Sans,
-            Size::Small,
-            w as f32 - rw - pad as f32,
-            sm_top,
-            &right,
-            Paint::from(color),
-        );
-    }
-    if b.page.is_none() && !b.message.is_empty() && aw + rw + 3.0 * pad as f32 > w as f32 {
+        layout::draw(p, laid, view.y - scroll, scroll, view.h, &mut look);
+        total = laid.height;
+        pos = scroll;
+        // Hints.
+        if let Mode::Hint(typed) = &b.mode {
+            let dy = view.y - scroll;
+            for hint in b
+                .hints
+                .iter()
+                .filter(|h| h.label.starts_with(typed.as_str()))
+            {
+                let tw = p.measure(Face::Mono, Size::Small, &hint.label);
+                let top = hint.top + dy + (hint.h - p.line(Size::Small)) / 2;
+                let r = Rect::new(
+                    hint.x as i32 - p.px(2.0),
+                    top,
+                    tw as i32 + p.px(6.0),
+                    p.line(Size::Small),
+                );
+                p.fill_rounded(r, 3.0, Paint::from(&t.state.warn));
+                p.text(
+                    Face::Mono,
+                    Size::Small,
+                    hint.x + p.px(1.0) as f32,
+                    top,
+                    &hint.label,
+                    Paint::from(&t.text.inverse),
+                );
+            }
+        }
+    } else if b.loading.is_none() && !b.message.is_empty() {
+        // Nothing to show but what went wrong.
         let m = b.message.clone();
         p.text(
             Face::Sans,
             Size::Body,
-            pad as f32,
+            (pad + gap) as f32,
             bar + pad,
             &m,
             Paint::from(&t.state.warn),
         );
+    }
+    p.clip(whole);
+    b.track = Rect::new(w - side, bar, side, view.h);
+    let inner = Rect::new(w - side + p.px(2.0), bar + 2, side - p.px(4.0), view.h - 4);
+    b.thumb = scrollbar(p, inner, pos, view.h, total, b.drag.is_some())
+        .map(|r| Rect::new(b.track.x, r.y, b.track.w, r.h));
+
+    // The toolbar.
+    p.fill(Rect::new(0, 0, w, bar), Paint::from(&t.surface.raised));
+    p.fill(Rect::new(0, bar - 1, w, 1), Paint::from(&t.line.hairline));
+    let has_page = b.entry().is_some();
+    let mut x = gap;
+    x = b.buttons.button(p, id::BACK, "Back", x, gap, b.at > 0) + gap;
+    let forward = b.at + 1 < b.history.len();
+    x = b.buttons.button(p, id::FORWARD, "Forward", x, gap, forward) + gap;
+    x = if b.loading.is_some() {
+        b.buttons.button(p, id::RELOAD, "Stop", x, gap, true)
+    } else {
+        b.buttons.button(p, id::RELOAD, "Reload", x, gap, has_page)
+    } + gap;
+    x = b.buttons.button(p, id::HOME, "Start", x, gap, true) + gap;
+    let mark = if b.star { "Bookmarked" } else { "Bookmark" };
+    let keys = "Keys (F1)";
+    let right = w - gap - button_width(p, keys) - gap - button_width(p, mark);
+    let after = b
+        .buttons
+        .button(p, id::BOOKMARK, mark, right, gap, has_page);
+    b.buttons.button(p, id::KEYS, keys, after + gap, gap, true);
+    let field = Rect::new(
+        x,
+        gap,
+        (right - gap - x).max(p.px(60.0)),
+        Buttons::height(p),
+    );
+    let typing = b.mode == Mode::Address;
+    let edge = if typing {
+        &t.state.info
+    } else {
+        &t.line.hairline
+    };
+    p.fill_rounded(field, t.radius.small, Paint::from(edge));
+    p.fill_rounded(
+        Rect::new(field.x + 1, field.y + 1, field.w - 2, field.h - 2),
+        t.radius.small,
+        Paint::from(&t.surface.sunken),
+    );
+    let text_r = Rect::new(field.x + pad, field.y, field.w - 2 * pad, field.h);
+    let text_top = field.y + (field.h - p.line(Size::Small)) / 2;
+    if typing {
+        if b.address.text.is_empty() {
+            p.text(
+                Face::Sans,
+                Size::Small,
+                (text_r.x + p.px(6.0)) as f32,
+                text_top,
+                "an address, or words to search for",
+                Paint::from(&t.text.muted),
+            );
+        } else if b.fresh {
+            let tw = p.measure(Face::Sans, Size::Small, &b.address.text).ceil() as i32;
+            p.fill(
+                Rect::new(
+                    text_r.x - 1,
+                    text_top,
+                    tw.min(text_r.w) + 2,
+                    p.line(Size::Small),
+                ),
+                Paint::from(&t.focus.selection),
+            );
+        }
+        b.address.paint(
+            p,
+            text_r,
+            Face::Sans,
+            Size::Small,
+            Paint::from(&t.text.primary),
+            true,
+            None,
+        );
+    } else {
+        let shown = match &b.loading {
+            Some(l) => l.address.clone(),
+            None => b.current(),
+        };
+        p.clip(text_r);
+        if shown.is_empty() || shown == start::START {
+            p.text(
+                Face::Sans,
+                Size::Small,
+                text_r.x as f32,
+                text_top,
+                "Click here (or press o) to type an address or search",
+                Paint::from(&t.text.muted),
+            );
+        } else {
+            p.text(
+                Face::Sans,
+                Size::Small,
+                text_r.x as f32,
+                text_top,
+                &shown,
+                Paint::from(&t.text.secondary),
+            );
+        }
+        p.clip(whole);
+    }
+    b.buttons.spot(field, id::ADDRESS);
+
+    // The line at the foot: what is going on, what a link goes to.
+    let foot = Rect::new(0, h - status, w, status);
+    p.fill(foot, Paint::from(&t.surface.raised));
+    p.fill(Rect::new(0, foot.y, w, 1), Paint::from(&t.line.hairline));
+    let foot_top = foot.y + (status - p.line(Size::Small)) / 2 + 1;
+    let waiting = b.page().map_or(0, |pg| {
+        pg.pics.iter().filter(|x| matches!(x, Pic::Waiting)).count()
+    });
+    let right_text = match (&b.mode, waiting) {
+        (Mode::Find, _) if !b.find.text.is_empty() => match b.found.len() {
+            0 => "not on this page".to_string(),
+            n => format!("{} of {n}   Enter next   Esc done", b.found_at + 1),
+        },
+        (_, 0) => String::new(),
+        (_, 1) => "1 picture to come".to_string(),
+        (_, n) => format!("{n} pictures to come"),
+    };
+    let rw = p.measure(Face::Sans, Size::Small, &right_text).ceil() as i32;
+    p.text(
+        Face::Sans,
+        Size::Small,
+        (w - pad - rw) as f32,
+        foot_top,
+        &right_text,
+        Paint::from(&t.text.muted),
+    );
+    let left = Rect::new(pad, foot.y, (w - 3 * pad - rw).max(1), status);
+    p.clip(left);
+    if b.mode == Mode::Find {
+        let lw = p.text(
+            Face::Sans,
+            Size::Small,
+            pad as f32,
+            foot_top,
+            "Find: ",
+            Paint::from(&t.text.secondary),
+        );
+        let r = Rect::new(
+            pad + lw.ceil() as i32,
+            foot.y,
+            left.w - lw.ceil() as i32,
+            status,
+        );
+        b.find.paint(
+            p,
+            r,
+            Face::Sans,
+            Size::Small,
+            Paint::from(&t.text.primary),
+            true,
+            None,
+        );
+    } else {
+        let hovered = b
+            .hover
+            .and_then(|n| b.page().and_then(|pg| pg.doc.links.get(n)))
+            .map(|href| b.resolve(href).unwrap_or_else(|_| href.trim().to_string()));
+        let (text, ink) = match (&b.mode, hovered, &b.loading) {
+            (Mode::Hint(_), ..) => (
+                "type the letters of a link or field   Esc stop".to_string(),
+                &t.text.secondary,
+            ),
+            (Mode::Edit(_), ..) => (
+                "typing in the page   Enter send   Tab next field   Esc done".to_string(),
+                &t.text.secondary,
+            ),
+            (_, Some(to), _) => (to, &t.text.secondary),
+            (_, _, Some(l)) => (format!("loading {}…", l.address), &t.text.secondary),
+            _ if !b.message.is_empty() => (
+                b.message.clone(),
+                if b.warned {
+                    &t.state.warn
+                } else {
+                    &t.text.secondary
+                },
+            ),
+            _ if !b.found.is_empty() => (
+                format!(
+                    "{} of {} for “{}”   n next   N previous   Esc clear",
+                    b.found_at + 1,
+                    b.found.len(),
+                    b.find.text
+                ),
+                &t.text.muted,
+            ),
+            _ => (String::new(), &t.text.muted),
+        };
+        p.text(
+            Face::Sans,
+            Size::Small,
+            pad as f32,
+            foot_top,
+            &text,
+            Paint::from(ink),
+        );
+    }
+    p.clip(whole);
+    if b.help {
+        help_card(p, "web: keys and mouse", HELP);
     }
 }

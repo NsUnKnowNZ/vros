@@ -130,6 +130,66 @@ pub fn interactive() -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Puts the packages that come with the system (`files`: names and
+/// bytes, one of them `index.toml`) in `system/bundled` of the volume at
+/// `path`, where the store finds them at its next start
+/// (docs/plans/apps-friendly.md). Nothing is written when the index
+/// there is the same. Whether anything was written.
+pub fn bundle(path: &Path, files: &[(String, Vec<u8>)]) -> Result<bool> {
+    let index = files
+        .iter()
+        .find(|f| f.0 == "index.toml")
+        .ok_or("bundle: no index.toml")?;
+    let dev = FileDevice::open(path)?;
+    let mut fs = Fs::mount(dev).map_err(|e| format!("cannot mount {}: {e:?}", path.display()))?;
+    let failed = |what: &str, e: vros_vrfs::Error| format!("{}: {what}: {e:?}", path.display());
+    let mut dir = vros_vrfs::ROOT;
+    for name in ["system", "bundled"] {
+        dir = match fs.lookup(dir, name) {
+            Ok(id) => id,
+            Err(_) => fs
+                .create(dir, name, vros_vrfs::Kind::Dir)
+                .map_err(|e| failed(name, e))?,
+        };
+    }
+    // The same index: the same packages.
+    if let Ok(id) = fs.lookup(dir, "index.toml") {
+        let size = fs.stat(id).map_err(|e| failed("stat", e))?.size as usize;
+        let mut have = vec![0u8; size];
+        let mut at = 0;
+        while at < size {
+            match fs.read(id, at as u64, &mut have[at..]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => at += n,
+            }
+        }
+        if at == size && have == index.1 {
+            return Ok(false);
+        }
+    }
+    // Out with the old packages (`offered`, the store's note, stays); the
+    // index goes last, so a half-written bundle is never taken.
+    for e in fs.readdir(dir).map_err(|e| failed("list", e))? {
+        if e.name.ends_with(".vpkg") || e.name == "index.toml" {
+            fs.remove(dir, &e.name).map_err(|e| failed("remove", e))?;
+        }
+    }
+    let mut ordered: Vec<&(String, Vec<u8>)> =
+        files.iter().filter(|f| f.0 != "index.toml").collect();
+    ordered.push(index);
+    for (name, data) in ordered {
+        let id = fs
+            .create(dir, name, vros_vrfs::Kind::File)
+            .map_err(|e| failed(name, e))?;
+        for (i, chunk) in data.chunks(1 << 20).enumerate() {
+            fs.write(id, (i as u64) << 20, chunk)
+                .map_err(|e| failed(name, e))?;
+        }
+        fs.commit().map_err(|e| failed("commit", e))?;
+    }
+    Ok(true)
+}
+
 /// Bytes at `offset` (a multiple of 8) of the test file made from `seed`
 /// (the same generator as `m8check`).
 pub fn content(seed: u64, offset: u64, buf: &mut [u8]) {

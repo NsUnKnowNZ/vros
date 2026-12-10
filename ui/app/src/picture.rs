@@ -36,6 +36,40 @@ pub fn kind(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+/// The width and height `data` says it has, read from its first bytes
+/// without decoding (to turn a huge picture down before it costs
+/// memory). `None` when it does not say, or is not a picture read here.
+pub fn size(data: &[u8]) -> Option<(u32, u32)> {
+    let be = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let le16 = |at: usize| {
+        Some(u32::from(u16::from_le_bytes(
+            data.get(at..at + 2)?.try_into().ok()?,
+        )))
+    };
+    match kind(data)? {
+        "PNG" => Some((be(16)?, be(20)?)),
+        "QOI" => Some((be(4)?, be(8)?)),
+        "GIF" => Some((le16(6)?, le16(8)?)),
+        _ => {
+            // JPEG: the first start-of-frame segment.
+            let mut at = 2;
+            loop {
+                let marker = *data.get(at + 1)?;
+                if *data.get(at)? != 0xFF {
+                    return None;
+                }
+                let len = usize::from(u16::from_be_bytes([*data.get(at + 2)?, *data.get(at + 3)?]));
+                if matches!(marker, 0xC0..=0xCF) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+                    let h = u16::from_be_bytes([*data.get(at + 5)?, *data.get(at + 6)?]);
+                    let w = u16::from_be_bytes([*data.get(at + 7)?, *data.get(at + 8)?]);
+                    return Some((u32::from(w), u32::from(h)));
+                }
+                at += 2 + len;
+            }
+        }
+    }
+}
+
 /// Decodes a PNG, JPEG, QOI or GIF picture.
 pub fn decode(data: &[u8]) -> Result<Picture, String> {
     let pic = match kind(data) {

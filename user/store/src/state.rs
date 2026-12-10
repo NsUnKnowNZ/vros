@@ -31,6 +31,10 @@ pub const GENERATIONS: &str = "/volume/system/generations";
 pub const CURRENT: &str = "/volume/system/current";
 pub const GOOD: &str = "/volume/system/good";
 pub const SOURCE: &str = "/volume/system/source";
+/// The packages that came with the system (docs/plans/apps-friendly.md):
+/// `index.toml` and the files it names, put there by whoever made the
+/// disk; `offered` lists the names already added to the configuration.
+pub const BUNDLED: &str = "/volume/system/bundled";
 
 /// `--step-pause-ms N` (the M14 kill test only): after each step of
 /// making or switching a generation, commit the volume and wait N ms, so
