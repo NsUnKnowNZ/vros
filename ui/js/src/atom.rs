@@ -19,7 +19,11 @@ impl Hasher for Fnv {
     }
 
     fn write(&mut self, bytes: &[u8]) {
-        let mut h = if self.0 == 0 { 0xcbf2_9ce4_8422_2325 } else { self.0 };
+        let mut h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
         for &b in bytes {
             h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
         }
@@ -27,12 +31,22 @@ impl Hasher for Fnv {
     }
 
     fn write_u32(&mut self, v: u32) {
-        let h = if self.0 == 0 { 0xcbf2_9ce4_8422_2325 } else { self.0 };
-        self.0 = (h ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3).rotate_left(23);
+        let h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        self.0 = (h ^ u64::from(v))
+            .wrapping_mul(0x0100_0000_01b3)
+            .rotate_left(23);
     }
 
     fn write_u16(&mut self, v: u16) {
-        let h = if self.0 == 0 { 0xcbf2_9ce4_8422_2325 } else { self.0 };
+        let h = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
         self.0 = (h ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3);
     }
 }
@@ -144,7 +158,9 @@ impl Atoms {
         };
         for t in TEXTS {
             let units: Rc<[u16]> = t.encode_utf16().collect();
-            atoms.map.insert(units.clone(), Atom(atoms.list.len() as u32));
+            atoms
+                .map
+                .insert(units.clone(), Atom(atoms.list.len() as u32));
             atoms.list.push(units);
         }
         atoms

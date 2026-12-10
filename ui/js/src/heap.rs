@@ -136,6 +136,8 @@ enum Gray {
 #[derive(Default)]
 pub struct Tracer {
     edges: Vec<Edge>,
+    /// The number of the collection under way.
+    pub epoch: u64,
 }
 
 enum Edge {
@@ -385,6 +387,7 @@ impl Heap {
     pub fn finish_collection(&mut self) {
         while let Some(g) = self.gray.pop() {
             let mut tracer = core::mem::take(&mut self.tracer);
+            tracer.epoch = self.collections + 1;
             match g {
                 Gray::Obj(o) => trace_object(self.objects.get(o.0), &mut tracer),
                 Gray::Str(s) => {

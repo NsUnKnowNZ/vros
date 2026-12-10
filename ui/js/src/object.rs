@@ -2,8 +2,8 @@
 //! properties, and what kind of object it is.
 
 use crate::atom::FnvMap;
+use crate::function::{Closure, Native};
 use crate::value::{EnvId, Key, ObjId, StrId, SymId, Value};
-use crate::vm::{Closure, Native};
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
@@ -157,7 +157,9 @@ impl Props {
     }
 
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (Key, &mut Prop)> {
-        self.entries.iter_mut().filter_map(|(k, p)| k.map(|k| (k, p)))
+        self.entries
+            .iter_mut()
+            .filter_map(|(k, p)| k.map(|k| (k, p)))
     }
 
     /// The keys in the order the language gives them (ECMA-262
@@ -271,7 +273,10 @@ impl Object {
     }
 
     pub fn is_callable(&self) -> bool {
-        matches!(self.kind, Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_))
+        matches!(
+            self.kind,
+            Kind::Closure(_) | Kind::Native(_) | Kind::Bound(_)
+        )
     }
 
     pub fn is_array(&self) -> bool {
