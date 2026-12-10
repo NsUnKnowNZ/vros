@@ -42,6 +42,8 @@ pub enum Op {
     NewTarget,
     /// `-> the running function`
     Callee,
+    /// `-> the global object`
+    Global,
 
     // ----- The stack -----
     /// `a ->`
@@ -159,9 +161,16 @@ pub enum Op {
     In,
     /// `v c -> bool`: `v instanceof c`
     InstanceOf,
-    /// `k -> k'`: the property key that `k` is (a string or a
-    /// symbol), worked out once before the value beside it.
+    /// `k -> k'`: if `k` is an object, the property key that it is (a
+    /// string or a symbol), worked out once where the key is used
+    /// twice.
     ToKey,
+    /// `v -> v`: a TypeError if `v` is `undefined` or `null` (taking
+    /// apart with a pattern that names nothing).
+    RequireObject,
+    /// A SyntaxError whose message is `consts[i]`: something of the
+    /// language that is not built yet.
+    Unsupported(u32),
 
     // ----- Making objects -----
     /// `-> {}`
@@ -172,7 +181,8 @@ pub enum Op {
     DefineField(Atom),
     /// `o k v -> o`: `{[k]: v}`
     DefineElem,
-    /// `o f -> o`: a method; `flags` are [`def`] bits.
+    /// `o f -> o`: a method, whose home object `o` becomes; `flags`
+    /// are [`def`] bits.
     DefineMethod {
         name: Atom,
         flags: u8,
@@ -200,9 +210,14 @@ pub enum Op {
     /// `heritage ctor -> proto ctor`: makes a class of the constructor
     /// (`heritage` is [`Value::Empty`] without `extends`).
     Class,
-    /// `o f -> o`: `f` gets `o` as its home object (for `super`).
+    /// `o f -> o f`: `f` gets `o` as its home object (for `super`).
     SetHome,
-    /// `f name -> f`: names a function that has no name of its own.
+    /// `ctor list -> ctor`: the fields each new object of the class
+    /// gets: an array of keys and functions in turn, each function
+    /// giving the value of the field before it.
+    SetFields,
+    /// `k f -> k f`: names a function that has no name of its own
+    /// after the key `k`.
     SetFnName,
     /// `-> arguments`
     Arguments,
@@ -278,9 +293,10 @@ pub enum Op {
     /// `f this array -> result`: the arguments are the array's
     /// elements.
     CallSpread,
-    /// `f a1 .. an -> object`
+    /// `f empty a1 .. an -> object` (the empty place is where `this`
+    /// will be).
     New(u32),
-    /// `f array -> object`
+    /// `f empty array -> object`
     NewSpread,
     /// `a1 .. an -> this`: `super(...)`.
     SuperCall(u32),

@@ -6,7 +6,10 @@ extern crate alloc;
 
 pub mod ast;
 pub mod atom;
+pub mod bigint;
+pub mod builtins;
 pub mod code;
+pub mod compile;
 pub mod function;
 pub mod heap;
 pub mod lex;

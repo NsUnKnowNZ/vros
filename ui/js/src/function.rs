@@ -21,6 +21,9 @@ pub struct Closure {
     /// For a class constructor: the function that gives a new object
     /// its fields.
     pub fields: Option<ObjId>,
+    /// Its `length`, `name` and `prototype` properties are not made
+    /// yet: most functions are never asked for them.
+    pub bare: bool,
 }
 
 impl Closure {

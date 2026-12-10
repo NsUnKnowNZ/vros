@@ -382,6 +382,21 @@ impl Heap {
         }
     }
 
+    /// Marks the constants of a function's code (and of the functions
+    /// written inside it) as roots.
+    pub fn mark_proto(&mut self, proto: &crate::code::FnProto) {
+        let mut tracer = core::mem::take(&mut self.tracer);
+        tracer.epoch = self.collections + 1;
+        crate::function::trace_proto(proto, &mut tracer);
+        for edge in tracer.edges.drain(..) {
+            match edge {
+                Edge::Value(v) => self.mark(v),
+                Edge::Env(e) => self.mark_env(Some(e)),
+            }
+        }
+        self.tracer = tracer;
+    }
+
     /// After the roots are marked: marks all they reach, frees the
     /// rest.
     pub fn finish_collection(&mut self) {
