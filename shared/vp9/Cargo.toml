@@ -1,0 +1,12 @@
+[package]
+name = "vros-vp9"
+description = "A VP9 video decoder written from the format's specification (docs/plans/media.md): 8-bit 4:2:0 frames, as sites send them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
