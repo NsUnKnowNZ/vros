@@ -31,8 +31,9 @@ fn main() {
         "mkdir" => mkdir(&args, &mut out),
         "touch" => touch(&args, &mut out),
         "du" => du(&args, &mut out),
+        "date" => date(&mut out),
         other => Err(format!(
-            "{other}: not one of ls cat head tail wc grep find cp mv rm mkdir touch du"
+            "{other}: not one of ls cat head tail wc grep find cp mv rm mkdir touch du date"
         )),
     };
     let _ = out.flush();
@@ -484,4 +485,40 @@ fn du(args: &[String], out: &mut impl Write) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Year, month, day of a day count since 1970-01-01.
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// `date`: the time now, UTC.
+fn date(out: &mut impl Write) -> Result<()> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    // Before 2020: VROS counts from boot (the firmware gave no time).
+    if secs < 1_577_836_800 {
+        return Err(format!(
+            "the time is not known (no firmware clock); up {secs} s"
+        ));
+    }
+    let (y, m, d) = civil(secs.div_euclid(86_400));
+    let t = secs.rem_euclid(86_400);
+    writeln!(
+        out,
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC",
+        t / 3600,
+        t / 60 % 60,
+        t % 60
+    )
+    .map_err(|e| e.to_string())
 }

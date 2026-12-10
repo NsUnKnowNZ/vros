@@ -17,13 +17,16 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 15;
+pub const ABI_VERSION: u32 = 16;
 
 /// System call numbers.
 pub mod nr {
     /// `log_write(ptr, len) -> len`: write UTF-8 text to the kernel log and console.
     pub const LOG_WRITE: usize = 0;
-    /// `clock_get() -> ns`: monotonic nanoseconds since the kernel started.
+    /// `clock_get(clock) -> ns`: clock 0 ([`super::clock::MONOTONIC`]):
+    /// nanoseconds since the kernel started; clock 1
+    /// ([`super::clock::WALL`]): nanoseconds since 1970-01-01 UTC, 0 if
+    /// the machine does not know the time.
     pub const CLOCK_GET: usize = 1;
     // 2 was the temporary `process_list` of Milestone 1; `object_inspect`
     // with `topic::PROCESSES` replaced it.
@@ -508,6 +511,15 @@ pub mod topic {
     /// What the bootloader started, on any process handle (M15): one
     /// [`BootRecord`](super::BootRecord).
     pub const BOOT: u32 = 14;
+}
+
+/// Clocks of `clock_get`.
+pub mod clock {
+    /// Nanoseconds since the kernel started; never goes back.
+    pub const MONOTONIC: u64 = 0;
+    /// Nanoseconds since 1970-01-01 UTC from the firmware clock read at
+    /// boot (M16); 0 when unknown.
+    pub const WALL: u64 = 1;
 }
 
 /// The system generation this boot started (`topic::BOOT`): the

@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 /// Bumped whenever the layout of [`BootInfo`] changes.
-pub const BOOTINFO_VERSION: u32 = 3;
+pub const BOOTINFO_VERSION: u32 = 4;
 
 /// Base of the direct map of physical memory in the kernel half.
 pub const PHYS_OFFSET: u64 = 0xFFFF_8000_0000_0000;
@@ -130,6 +130,11 @@ pub struct BootInfo {
     /// `name version` of the base package started from the store
     /// (`vros-base 0.2.0`), zero-padded; empty = the boot partition's.
     pub base: [u8; BASE_LEN],
+    /// The firmware clock when the bootloader read it, in seconds since
+    /// 1970-01-01 UTC; 0 if the firmware gave no time.
+    pub wall_secs: i64,
+    /// The TSC when the firmware clock was read.
+    pub wall_tsc: u64,
     /// Number of valid entries in `regions`.
     pub region_count: u64,
     /// Physical memory map, sorted by address.
@@ -138,6 +143,19 @@ pub struct BootInfo {
 
 /// Length of [`BootInfo::base`].
 pub const BASE_LEN: usize = 32;
+
+/// Seconds since 1970-01-01 00:00:00 UTC of a date and time (proleptic
+/// Gregorian calendar).
+pub fn unix_seconds(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400 + hour * 3600 + minute * 60 + second
+}
 
 impl BootInfo {
     /// [`BootInfo::base`] as text.

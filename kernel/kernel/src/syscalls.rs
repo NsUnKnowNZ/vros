@@ -166,7 +166,15 @@ fn dispatch(call: Call) -> Result<usize, Error> {
     let [a0, a1, a2, a3, _a4] = call.args;
     let result = match call.nr as usize {
         nr::LOG_WRITE => log_write(&cx, a0, a1),
-        nr::CLOCK_GET => Ok(clock::now_ns() as usize),
+        nr::CLOCK_GET => Ok(match a0 {
+            vros_abi::clock::WALL => {
+                match WALL_AT_START.load(core::sync::atomic::Ordering::Relaxed) {
+                    0 => 0,
+                    w => w.saturating_add(clock::now_ns()) as usize,
+                }
+            }
+            _ => clock::now_ns() as usize,
+        }),
         nr::PROCESS_EXIT => process_exit(cx, a0 as i64),
         nr::RANDOM_GET => random_get(&cx, a0, a1),
         nr::THREAD_BILL_TO => {
@@ -708,6 +716,9 @@ fn timer_set(cx: &Cx, h: u64, deadline_ns: u64, slack_ns: u64) -> Result<usize, 
 
 /// Encodes `records` back to back.
 /// What the bootloader started (`topic::BOOT`), set once at boot.
+/// Unix time in nanoseconds when the kernel's clock read 0; 0 = unknown.
+pub static WALL_AT_START: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 pub static BOOT_RECORD: vros_keel::sync::SpinLock<BootRecord> =
     vros_keel::sync::SpinLock::new(BootRecord::EMPTY);
 

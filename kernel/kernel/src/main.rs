@@ -118,6 +118,16 @@ fn main(boot_info: u64) -> ! {
     phase("console");
 
     let timer = interrupts::start_timer();
+    // The wall clock (M16): the firmware's time at `wall_tsc`, moved to
+    // the kernel clock's 0.
+    if info.wall_secs > 0 {
+        let at_read = (info.wall_secs as u64).saturating_mul(1_000_000_000);
+        let since_read = vros_keel::clock::ns_since_tsc(info.wall_tsc);
+        let at_start = at_read
+            .saturating_add(since_read)
+            .saturating_sub(vros_keel::clock::now_ns());
+        syscalls::WALL_AT_START.store(at_start, core::sync::atomic::Ordering::Relaxed);
+    }
     let root = Account::root();
     // System-wide commit limit: free memory now, less a reserve for the
     // kernel's own allocations (page tables, stacks, heap): 1/16, at least

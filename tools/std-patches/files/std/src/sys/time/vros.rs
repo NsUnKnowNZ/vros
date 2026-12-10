@@ -1,6 +1,7 @@
-//! `Instant` is the kernel's monotonic clock. VROS has no wall clock yet
-//! (M3), so `SystemTime` counts from the Unix epoch as if the machine had
-//! booted then; it only grows.
+//! `Instant` is the kernel's monotonic clock. `SystemTime` is the wall
+//! clock (the firmware's time read at boot, kept by the kernel, M16); on
+//! a machine whose firmware gave no time it counts from the Unix epoch as
+//! if the machine had booted then.
 
 use crate::time::Duration;
 
@@ -40,7 +41,10 @@ impl SystemTime {
     pub const MIN: SystemTime = SystemTime(Duration::ZERO);
 
     pub fn now() -> SystemTime {
-        SystemTime(uptime())
+        match vros_rt::wall_ns() {
+            Some(ns) => SystemTime(Duration::from_nanos(ns)),
+            None => SystemTime(uptime()),
+        }
     }
 
     pub fn sub_time(&self, other: &SystemTime) -> Result<Duration, Duration> {

@@ -53,6 +53,29 @@ fn main() -> Status {
 
 enum Never {}
 
+/// The firmware clock in seconds since 1970 (UTC) and the TSC when it was
+/// read; (0, TSC) if the firmware gives no time. A clock without a time
+/// zone is taken to be UTC (QEMU's default); a time zone is in minutes
+/// west of UTC.
+fn wall_clock() -> (i64, u64) {
+    let tsc = handoff::rdtsc();
+    let Ok(t) = uefi::runtime::get_time() else {
+        return (0, tsc);
+    };
+    let local = vros_bootinfo::unix_seconds(
+        i64::from(t.year()),
+        i64::from(t.month()),
+        i64::from(t.day()),
+        i64::from(t.hour()),
+        i64::from(t.minute()),
+        i64::from(t.second()),
+    );
+    let west = i64::from(t.time_zone().unwrap_or(0));
+    let utc = local + west * 60;
+    // Before 2020: the clock was never set.
+    (if utc < 1_577_836_800 { 0 } else { utc }, tsc)
+}
+
 fn read_file(fs: &mut FileSystem, path: &CStr16) -> Result<Vec<u8>, &'static str> {
     fs.read(Path::new(path))
         .map_err(|_| "cannot read a file from the EFI system partition")
@@ -167,6 +190,7 @@ fn boot(boot_tsc: u64) -> Result<Never, &'static str> {
     let (stack_phys, _) = handoff::alloc_pages(BOOT_STACK_SIZE / 4096)?;
     let stack_top = PHYS_OFFSET + stack_phys + BOOT_STACK_SIZE as u64;
 
+    let (wall_secs, wall_tsc) = wall_clock();
     let info = BootInfo {
         version: BOOTINFO_VERSION,
         flags: if cfg.test_exit { FLAG_TEST_EXIT } else { 0 }
@@ -195,6 +219,8 @@ fn boot(boot_tsc: u64) -> Result<Never, &'static str> {
             b[..n].copy_from_slice(&base.as_bytes()[..n]);
             b
         },
+        wall_secs,
+        wall_tsc,
         region_count: 0,
         regions: [MemoryRegion::default(); MAX_REGIONS],
     };

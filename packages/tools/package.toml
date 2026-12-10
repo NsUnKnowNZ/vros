@@ -82,3 +82,9 @@ name = "du"
 description = "Space used: du [PATH...]"
 image = "bin/tools"
 permissions = ["home"]
+
+[[app]]
+name = "date"
+description = "The date and time now, UTC: date"
+image = "bin/tools"
+permissions = []

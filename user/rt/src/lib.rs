@@ -83,6 +83,15 @@ pub fn clock_ns() -> u64 {
     syscall2(nr::CLOCK_GET, 0, 0) as u64
 }
 
+/// Nanoseconds since 1970-01-01 UTC, or `None` when the machine does not
+/// know the time (the firmware gave none).
+pub fn wall_ns() -> Option<u64> {
+    match syscall2(nr::CLOCK_GET, vros_abi::clock::WALL as usize, 0) as u64 {
+        0 => None,
+        ns => Some(ns),
+    }
+}
+
 /// The argument the spawner passed (`SpawnArgs::arg`; 0 for `init`).
 pub fn startup_arg() -> u64 {
     STARTUP_ARG.load(core::sync::atomic::Ordering::Relaxed)
