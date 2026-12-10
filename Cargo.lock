@@ -2605,6 +2605,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vros-fetch"
+version = "0.1.0"
+dependencies = [
+ "vros-codec",
+ "vros-html",
+ "vros-tls",
+]
+
+[[package]]
 name = "vros-hid"
 version = "0.1.0"
 dependencies = [
@@ -2983,11 +2992,10 @@ name = "web"
 version = "1.1.0"
 dependencies = [
  "vros-app",
- "vros-codec",
  "vros-css",
+ "vros-fetch",
  "vros-html",
  "vros-layout",
- "vros-tls",
 ]
 
 [[package]]

@@ -16,7 +16,6 @@ mod layout;
 mod load;
 mod net;
 mod start;
-mod tls;
 
 use layout::{Laid, Look, Nat, Pictures, Target};
 use load::{Msg, Outcome, Page, Pic};

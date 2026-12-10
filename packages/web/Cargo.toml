@@ -12,13 +12,11 @@ test = false
 bench = false
 
 [dependencies]
-# gzip answers; the PNG decoder already brings it.
-vros-codec = { path = "../../shared/codec" }
 vros-app = { path = "../../ui/app", features = ["pictures"] }
 vros-css = { path = "../../ui/css" }
 vros-html = { path = "../../ui/html" }
 vros-layout = { path = "../../ui/layout" }
-vros-tls = { path = "../../shared/tls" }
+vros-fetch = { path = "../../ui/fetch" }
 
 [lints]
 workspace = true

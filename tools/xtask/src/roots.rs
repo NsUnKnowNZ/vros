@@ -1,5 +1,5 @@
 //! `cargo xtask roots <cacert.pem>`: the trusted roots `web` carries
-//! (`packages/web/roots.bin`, DER certificates one after another) from a
+//! (`ui/fetch/roots.bin`, DER certificates one after another) from a
 //! PEM bundle of Mozilla's root list, such as `certifi`'s `cacert.pem` or
 //! curl's `cacert.pem` (MPL-2.0; docs/NON_RUST.md).
 
@@ -48,7 +48,7 @@ pub fn run(args: &[String]) -> Result<()> {
             b64.push_str(line);
         }
     }
-    let path = root().join("packages").join("web").join("roots.bin");
+    let path = root().join("ui").join("fetch").join("roots.bin");
     std::fs::write(&path, &out).map_err(|e| format!("{}: {e}", path.display()))?;
     println!(
         "roots: {n} certificates, {} bytes -> {}",

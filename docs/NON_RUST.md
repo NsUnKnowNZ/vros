@@ -22,4 +22,4 @@ Notes:
 
 | Data | Where | Why | Since | Approved |
 |---|---|---|---|---|
-| Mozilla's root certificate list (CA certificates, MPL-2.0), as packaged by `certifi` 2026.10.18 (117 roots) | `packages/web/roots.bin`, made with `cargo xtask roots <cacert.pem>` | `web` checks HTTPS servers' certificates against it (M16, own TLS 1.3 client) | M16 | Andre, 2026-12-10 ("Add both": roots and wall clock) |
+| Mozilla's root certificate list (CA certificates, MPL-2.0), as packaged by `certifi` 2026.10.18 (117 roots) | `ui/fetch/roots.bin` (until stage B2 of the browser plan `packages/web/roots.bin`), made with `cargo xtask roots <cacert.pem>` | `web` checks HTTPS servers' certificates against it (M16, own TLS 1.3 client) | M16 | Andre, 2026-12-10 ("Add both": roots and wall clock) |

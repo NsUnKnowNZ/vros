@@ -350,6 +350,7 @@ fn requests_and_answers_on_a_kept_connection() {
         form: Some("q=a+b"),
         picture: false,
         gzip: true,
+        range: None,
     };
     let text = String::from_utf8(r.bytes()).unwrap();
     assert!(

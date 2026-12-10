@@ -80,6 +80,7 @@ members = [
     "user/m10check",
     "ui/platform-vros",
     "ui/app",
+    "ui/fetch",
     "ui/editor",
     "ui/html",
     "ui/css",

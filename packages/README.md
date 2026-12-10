@@ -44,7 +44,7 @@ the mouse and the wheel, and list their keys on `F1`:
   fields; Back/Forward buttons or `H`/`L`; `/` or `Ctrl+F` finds on the
   page; `Ctrl+D` bookmarks (shown on the start page). TLS 1.3 with
   `vros-tls` (X25519; ChaCha20-Poly1305, AES-128-GCM or AES-256-GCM, all
-  written here); trusts Mozilla's roots in `roots.bin`, made with `cargo
+  written here); trusts Mozilla's roots in `ui/fetch/roots.bin`, made with `cargo
   xtask roots`, and any certificate in `certs/`. Its files in the home
   directory: `web/bookmarks.txt`, `web/search.txt` (another search
   address, `%s` for the words), `downloads/`.

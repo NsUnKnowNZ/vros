@@ -418,7 +418,7 @@ const ROOT: &[u8] = include_bytes!("../../../shared/tls/src/testdata/root.der");
 const INTER: &[u8] = include_bytes!("../../../shared/tls/src/testdata/inter.der");
 const LEAF: &[u8] = include_bytes!("../../../shared/tls/src/testdata/leaf.der");
 const PSS: &[u8] = include_bytes!("../../../shared/tls/src/testdata/pss.der");
-const WEB_ROOTS: &[u8] = include_bytes!("../../../packages/web/roots.bin");
+const WEB_ROOTS: &[u8] = include_bytes!("../../../ui/fetch/roots.bin");
 /// The key of `leaf.der` (tools/m16/test-tls.key, a test key).
 const LEAF_KEY: [u8; 32] = [
     0xc9, 0xd8, 0x1d, 0x6b, 0xc3, 0x09, 0x82, 0x8f, 0xf2, 0xb0, 0x6b, 0x19, 0x04, 0x2e, 0x66, 0x55,

@@ -16,7 +16,7 @@
 //! cargo xtask soak [--hours H | --minutes M]  the M13 soak (default 3 hours)
 //! cargo xtask package <dir>...   build a package (packages/<name>) into build/packages
 //! cargo xtask package-base      build the base system package (system/base.toml) into build/packages
-//! cargo xtask roots <pem>        web's trusted roots (packages/web/roots.bin) from Mozilla's list as PEM
+//! cargo xtask roots <pem>        the trusted roots of web and play (ui/fetch/roots.bin) from Mozilla's list as PEM
 //! cargo xtask sign-index <dir> [--key F]  write index.toml + index.sig for the packages in <dir>
 //! cargo xtask serve <dir> [--port N]  plain HTTP for a package repository
 //! ```

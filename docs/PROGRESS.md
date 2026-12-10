@@ -1000,6 +1000,28 @@ a picture). Not tried: a JPEG or PNG from a real site (the guest has no internet
 `view` with a JPEG file (it shares `web`'s decoder call), `deflate`
 answers in QEMU (host test only, through the inflate tests).
 
+#### After B2: the network code is a crate of its own (`vros-fetch`)
+
+`web`'s HTTP and HTTPS client moved to `ui/fetch` (`vros-fetch`, a std
+crate) so the video player (`docs/plans/media.md`) can read from the
+network the same way: `Net::new(who)`, `fetch(url, form, picture, max)`
+and the new `fetch_range(url, first, last, max)`, which asks for a part
+of a file (`Range: bytes=a-b`) and says in `Got::range` which bytes came
+back (set only when the server answered 206). The trusted roots
+(`roots.bin`) and the reading of `certs/` moved with it. `web` keeps
+only the page counter beside it.
+
+| Check | Result |
+|---|---|
+| `cargo test -p vros-fetch` (new, on the host against a server on 127.0.0.1) | PASS, 5 tests: redirects, cookies and a POST answered by 303 on one kept connection; gzip, zlib and bare deflate answers, one too large, one in an unknown packing; byte ranges, also through a redirect and from a server that ignores `Range`; HTTPS refused outside VROS (the random numbers come from the kernel); base64 |
+| `cargo xtask test --m16` | PASS, 21 of 21, HTTPS under all three suites through the moved code |
+| `cargo xtask test --apps` | PASS, 20 of 20 |
+| `cargo xtask test --browser` | PASS, 15 of 15 |
+| `cargo xtask lint` | clean; it now also runs clippy and the host tests of `vros-fetch` |
+
+Local, TCG. Not tried: a range request inside VROS (no program asks for
+one yet), HTTPS on the host.
+
 ### Milestone 18: friendly and tested
 
 Plan docs/plans/M18.md, branch `m18-friendly`. Every step is built and

@@ -31,7 +31,9 @@ that show pictures built `png` and `zune-jpeg`, and `web` built
   are VROS's own (`vros-codec`, `shared/codec`). QOI and GIF were
   already (`vros-qoi`, `vros-app`'s `picture.rs`).
 - HTML, CSS, page layout, HTTP, cookies, forms and TLS are VROS's own
-  (`vros-html`, `vros-css`, `vros-layout`, `vros-tls`). `vros-tls` has
+  (`vros-html`, `vros-css`, `vros-layout`, `vros-tls`; the connections
+  themselves are in `vros-fetch`, which `web` shares with the video
+  player to come). `vros-tls` has
   its own SHA-2, X25519 and AES-GCM and builds no outside crate (`sha2`
   and `curve25519-dalek` stay in the system for `ed25519-dalek`, the
   store's signature check).

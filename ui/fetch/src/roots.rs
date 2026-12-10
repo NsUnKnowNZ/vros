@@ -1,6 +1,6 @@
 //! The trusted roots for HTTPS: built in (`roots.bin`, DER certificates
 //! one after another) and any certificate in `certs/` in the home
-//! directory (DER or PEM). The connections are in `net.rs`.
+//! directory (DER or PEM).
 
 static BUILT_IN: &[u8] = include_bytes!("../roots.bin");
 
