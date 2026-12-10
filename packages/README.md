@@ -30,7 +30,9 @@ the mouse and the wheel, and list their keys on `F1`:
   `f` file, `r` or `F2` rename, `c` copy, `d` or `Delete` delete (asks).
 - `tools` (home): `ls cat head tail wc grep find cp mv rm mkdir touch du date`,
   one program with an `[[app]]` per command; `term` runs them by name.
-- `view` (display, home): PNG, JPEG, GIF and QOI. The wheel or `+ -`
+- `view` (display, home): PNG, JPEG, GIF and QOI, all read by VROS's
+  own decoders (`vros-codec`, `vros-qoi`); a photo is shown the way up
+  its camera noted. The wheel or `+ -`
   zooms, a drag or `h j k l` moves, a double click or `0` fits, `n p`
   next and previous.
 - `web` (display, network, home): a browser for HTTP and HTTPS pages and
@@ -42,7 +44,7 @@ the mouse and the wheel, and list their keys on `F1`:
   fields; Back/Forward buttons or `H`/`L`; `/` or `Ctrl+F` finds on the
   page; `Ctrl+D` bookmarks (shown on the start page). TLS 1.3 with
   `vros-tls` (X25519; ChaCha20-Poly1305, AES-128-GCM or AES-256-GCM, all
-  written here); trusts Mozilla's roots in `roots.bin`, made with `cargo
+  written here); trusts Mozilla's roots in `ui/fetch/roots.bin`, made with `cargo
   xtask roots`, and any certificate in `certs/`. Its files in the home
   directory: `web/bookmarks.txt`, `web/search.txt` (another search
   address, `%s` for the words), `downloads/`.

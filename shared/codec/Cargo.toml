@@ -1,0 +1,19 @@
+[package]
+name = "vros-codec"
+description = "Our own decoders (docs/plans/browser.md, stage B2): inflate with the zlib and gzip wrappers, PNG and JPEG."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+# The decoders this crate replaced, kept for its tests only: every picture
+# the tests make is decoded by both and compared.
+[dev-dependencies]
+png = "0.18"
+zune-jpeg = "0.5.15"
+miniz_oxide = "0.8"
+
+[lints]
+workspace = true

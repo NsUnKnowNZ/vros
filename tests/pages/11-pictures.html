@@ -1,0 +1,52 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Pictures</title>
+<link rel="stylesheet" href="site.css">
+<style>
+table.shots { border-collapse: collapse; margin: 12px 0; }
+table.shots td { border: 1px solid #c8c8c8; padding: 8px; text-align: center; font-size: 13px; }
+td.check { background: #2a6f97; }
+td.warm { background: #f4d35e; }
+</style>
+</head>
+<body>
+<h1>Pictures, read by our own decoders</h1>
+<p>The same small scene stored many ways; the files are the ones <code>vros-codec</code>'s tests read.</p>
+
+<h2>JPEG</h2>
+<table class="shots">
+<tr>
+<td><img src="big-420.jpg" width="200" height="150" alt="baseline"><br>baseline, colour at half size</td>
+<td><img src="big-prog.jpg" width="200" height="150" alt="progressive"><br>progressive</td>
+<td><img src="base-444.jpg" width="183" height="141" alt="full colour"><br>full colour, shown three times its size</td>
+<td><img src="grey.jpg" width="159" height="120" alt="grey"><br>grey</td>
+</tr>
+<tr>
+<td><img src="odd-1x2.jpg" width="183" height="141" alt="colour at half height"><br>colour at half height</td>
+<td><img src="odd-4x1.jpg" width="183" height="141" alt="colour at a quarter width"><br>colour at a quarter width</td>
+<td><img src="ycck.jpg" width="192" height="128" alt="four inks"><br>four inks (YCCK)</td>
+<td><img src="turn-6.jpg" width="96" height="144" alt="turned"> <img src="turn-1.jpg" width="144" height="96" alt="not turned"><br>turned by its camera, and as stored</td>
+</tr>
+</table>
+
+<h2>PNG</h2>
+<table class="shots">
+<tr>
+<td><img src="rgb.png" width="111" height="87" alt="colour"><br>colour</td>
+<td><img src="interlaced.png" width="122" height="94" alt="interlaced"><br>interlaced</td>
+<td><img src="palette.png" width="111" height="87" alt="thirteen colours"><br>thirteen colours</td>
+<td><img src="grey16.png" width="111" height="87" alt="grey, sixteen bits"><br>grey, sixteen bits</td>
+<td><img src="bilevel.png" width="111" height="87" alt="black and white"><br>black and white</td>
+</tr>
+<tr>
+<td class="check"><img src="rgba.png" width="111" height="87" alt="see-through"><br>see-through, on blue</td>
+<td class="warm"><img src="rgba.png" width="111" height="87" alt="see-through"><br>the same, on yellow</td>
+<td class="check"><img src="grey-alpha.png" width="111" height="87" alt="grey, see-through"><br>grey, see-through</td>
+<td class="warm"><img src="palette-clear.png" width="111" height="87" alt="palette, see-through"><br>palette, partly see-through</td>
+<td><img src="pic.png" width="128" height="80" alt="the test's own"><br>made by the test</td>
+</tr>
+</table>
+</body>
+</html>

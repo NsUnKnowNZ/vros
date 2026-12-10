@@ -24,6 +24,9 @@ pub struct Response {
     pub cookies: Vec<String>,
     /// `Content-Disposition`'s file name, if it gave one.
     pub file_name: Option<String>,
+    /// `Content-Range: bytes FIRST-LAST/TOTAL` (the answer to a range
+    /// request): first, last, and the total unless it is `*`.
+    pub range: Option<(u64, u64, Option<u64>)>,
     /// The server will take another request on this connection.
     pub keep: bool,
     pub body: Vec<u8>,
@@ -84,8 +87,11 @@ pub struct Request<'a> {
     pub form: Option<&'a str>,
     /// Ask for a picture (the `Accept` header).
     pub picture: bool,
-    /// `gzip` answers are understood.
+    /// `gzip` and `deflate` answers are understood.
     pub gzip: bool,
+    /// Only these bytes are wanted: the first, and the last (to the end
+    /// without one).
+    pub range: Option<(u64, Option<u64>)>,
 }
 
 impl Request<'_> {
@@ -98,16 +104,25 @@ impl Request<'_> {
             self.path,
             self.host
         ));
-        s.push_str(if self.picture {
+        s.push_str(if self.range.is_some() {
+            "Accept: */*\r\n"
+        } else if self.picture {
             "Accept: image/png, image/jpeg, image/gif, */*;q=0.1\r\n"
         } else {
             "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
         });
         s.push_str(if self.gzip {
-            "Accept-Encoding: gzip\r\n"
+            "Accept-Encoding: gzip, deflate\r\n"
         } else {
             "Accept-Encoding: identity\r\n"
         });
+        match self.range {
+            Some((first, Some(last))) => {
+                s.push_str(&alloc::format!("Range: bytes={first}-{last}\r\n"));
+            }
+            Some((first, None)) => s.push_str(&alloc::format!("Range: bytes={first}-\r\n")),
+            None => {}
+        }
         if let Some(c) = self.cookie {
             s.push_str(&alloc::format!("Cookie: {c}\r\n"));
         }
@@ -132,6 +147,7 @@ pub fn request(host: &str, path: &str) -> String {
         form: None,
         picture: false,
         gzip: false,
+        range: None,
     };
     String::from_utf8(r.bytes()).unwrap_or_default()
 }
@@ -205,6 +221,14 @@ pub fn complete(raw: &[u8]) -> Option<usize> {
     (end <= raw.len()).then_some(end)
 }
 
+/// `bytes FIRST-LAST/TOTAL` (or `/*`) as numbers.
+fn content_range(v: &str) -> Option<(u64, u64, Option<u64>)> {
+    let (span, total) = v.trim().strip_prefix("bytes")?.trim().split_once('/')?;
+    let (first, last) = span.split_once('-')?;
+    let (first, last) = (first.trim().parse().ok()?, last.trim().parse().ok()?);
+    (first <= last).then_some((first, last, total.trim().parse().ok()))
+}
+
 /// Reads one whole answer (everything a server sent on a connection it
 /// then closed, or the bytes [`complete`] counted).
 pub fn parse(raw: &[u8]) -> Result<Response, String> {
@@ -228,6 +252,7 @@ pub fn parse(raw: &[u8]) -> Result<Response, String> {
     let (mut location, mut content_type, mut length, mut chunked) =
         (None, String::new(), None, false);
     let (mut encoding, mut cookies, mut file_name) = (String::new(), Vec::new(), None);
+    let mut range = None;
     // HTTP/1.1 keeps the connection unless told otherwise; 1.0 closes.
     let mut keep = version != "HTTP/1.0";
     for l in lines {
@@ -250,6 +275,8 @@ pub fn parse(raw: &[u8]) -> Result<Response, String> {
         } else if k.eq_ignore_ascii_case("connection") {
             let v = v.to_ascii_lowercase();
             keep = !v.contains("close") && (keep || v.contains("keep-alive"));
+        } else if k.eq_ignore_ascii_case("content-range") {
+            range = content_range(v);
         } else if k.eq_ignore_ascii_case("content-disposition") {
             file_name = v
                 .split(';')
@@ -283,6 +310,7 @@ pub fn parse(raw: &[u8]) -> Result<Response, String> {
         encoding,
         cookies,
         file_name,
+        range,
         keep,
         body,
     })

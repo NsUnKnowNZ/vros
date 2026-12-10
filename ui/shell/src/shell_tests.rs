@@ -1322,6 +1322,33 @@ fn exec_of_an_app_with_a_window_opens_it() {
     assert_eq!(h.system.last().unwrap(), "vros exec hello");
 }
 
+/// Andre, 2026-12-10: "When i open term for example with the middle
+/// command popup visible it does not go away it stays in the middle". A
+/// terminal opened with Super+Enter while Command shows (as it does at
+/// every start) puts Command away: the keys are the window's from then
+/// on. A typed `vros` line still shows its answer.
+#[test]
+fn command_goes_when_super_enter_opens_a_terminal() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    assert!(s.command_open());
+    tap(&mut s, &mut p, &mut h, usage::ENTER, modifier::SUPER, None);
+    assert_eq!(h.launched.len(), 1);
+    assert!(!s.command_open(), "Command stayed after Super+Enter");
+    // The next key goes to the new window, not to Command.
+    tap(&mut s, &mut p, &mut h, usage::A, 0, Some('a'));
+    assert!(h.keys.iter().any(|(w, u)| *w == WinId(1) && *u == usage::A));
+
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    type_any(&mut s, &mut p, &mut h, "vros run term");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(h.launched.len(), 2);
+    assert!(s.command_open());
+    assert_eq!(s.rows()[0].name, "task1/term#2");
+}
+
 /// A display's resolution and refresh rate are found by those words,
 /// picked from its modes (sizes, then one size's rates), and kept.
 #[test]

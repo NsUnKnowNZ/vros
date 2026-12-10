@@ -86,18 +86,124 @@ much today.
 - After B1 to B3 reading sites, documentation, forums and search look
   right. After J3 sites that need scripts for menus, forms and loading
   content work. That is most of what a person reads.
-- Heavy web apps (video sites, office suites, maps) need a compiling
-  engine and dozens of further interfaces (media, WebGL, workers,
-  WebAssembly, IndexedDB). They stay out of reach of this plan. A
-  compiler inside the engine would also need the kernel to allow memory
-  that is written and then run, which is an architecture question for
-  Andre if it ever comes up.
+- Heavy web apps (office suites, maps, games) need a compiling engine
+  and dozens of further interfaces (WebGL, WebAssembly and more). They
+  stay out of reach of this plan, with one exception since 2026-12-10:
+  YouTube, which has its own section below. A compiler inside the
+  engine would also need the kernel to allow memory that is written and
+  then run, which is an architecture question for Andre if it ever
+  comes up.
 - An interpreter of this kind runs scripts 20 to 50 times slower than
   Chrome's compiler does. Pages feel fine; heavy computation does not.
 - Scripts from the web are other people's programs. The engine has no
   `unsafe`, each page gets a memory limit, and a page's script reaches
   only the page and the network, as `web` itself does. A process per tab
   is a later step.
+
+## The YouTube target
+
+Andre, 2026-12-10, asked whether a small video player would do: "No not
+the small one but actually getting youtube to work from scratch". So
+**youtube.com playing a video in `web`** is a named target of this plan.
+It is the hardest page there is to aim at, and this section says what
+it takes without rounding anything up.
+
+### What YouTube's page needs (looked up 2026-12-10)
+
+- **It can be done by an engine that is not Google's, Apple's or
+  Mozilla's.** Ladybird, written from scratch, plays YouTube: its August
+  2026 newsletter says videos come as VP9 with Opus in WebM through
+  Media Source Extensions, older ones only as H.264, the largest sizes
+  only as AV1. YouTube's own help page names only the newest Chrome,
+  Firefox and Safari as supported, so nothing is promised to anyone
+  else, today or later.
+- **Script.** The watch page loads several megabytes of minified script
+  written for current browsers: the whole modern language, custom
+  elements and shadow DOM, observers, `fetch` with streamed bodies,
+  storage, timers, and much of CSS (flexbox, grid, custom properties).
+- **Video.** The player's script fetches pieces of video and sound and
+  hands them to the browser through Media Source Extensions; the
+  browser decodes and shows them in step with the sound. The web player
+  gets only YouTube's own streaming protocol (SABR), which its script
+  speaks over `fetch`; the browser's side is `fetch` and MSE.
+- **Proof of origin.** Video requests from the web player carry a token
+  made by BotGuard, a deliberately obscure script that runs in the page
+  and examines the browser it runs in. It is ordinary JavaScript, so a
+  faithful engine runs it; but it checks many small behaviours of a
+  browser, it cannot be tried offline, and whether its token is honoured
+  is Google's choice. This is the one part of the target that is not in
+  our hands.
+- **Not possible:** films and shows that are bought or rented, and
+  whatever else is protected by Widevine. That is a closed program from
+  Google that cannot be written by anyone else. Ordinary videos are not
+  protected that way (to my knowledge; to be confirmed at stage Y2).
+  Signing in to a Google account from an unknown browser is often
+  refused by Google and is not part of the target.
+
+The decoders, the WebM and MP4 readers and the keeping of sound and
+picture in step are built in the thread "Build video playback for
+YouTube" (docs/plans/media.md, crate `vros-media`). This plan owns the
+engine, the page's interfaces (`<video>`, `HTMLMediaElement`,
+`MediaSource`, `SourceBuffer`) and their joining to `vros-media`.
+
+### Stages
+
+They come after J3 and B4 and do not replace anything above.
+
+| Stage | What | Size | Done when |
+|---|---|---|---|
+| **Y1** The page loads | everything YouTube's scripts ask of a browser before a video starts: custom elements, shadow DOM, templates and slots; Mutation, Intersection and Resize observers; `requestAnimationFrame`; streamed `fetch`, `AbortController`, `URL`, `TextEncoder`, `crypto.getRandomValues` and `crypto.subtle` digests, `performance`; `sessionStorage`, IndexedDB; workers and messages between them; the parts of `Intl` it formats numbers and dates with; canvas 2D (probed by the scripts); CSS custom properties, `calc`, transforms, transitions and animations, icon fonts, inline SVG | 35,000 | on a machine with internet, youtube.com and a watch page show their layout, titles and thumbnails, and the console of `web` shows no script error that stops the page |
+| **Y2** A video plays | `<video>` and `<audio>`, `HTMLMediaElement`, Media Source Extensions on `vros-media`; each frame painted into the page as a picture; the BotGuard token accepted | 8,000 | a public video plays at 360p with sound in step, pauses and seeks |
+| **Y3** Watchable | speed work on the engine for this page (beyond J4), 720p, quality changes, full screen, captions, H.264 and AAC for old videos, then AV1 (decoders by the media thread) | 10,000 | ten minutes of a 720p video on the reference laptop without the sound breaking; the numbers below measured and written down |
+
+With these the plan grows from about 115,000 to about **170,000
+lines**, and the media thread's decoders come on top of that.
+
+Testing: YouTube cannot be saved into the repository, and the test
+machines' guest has no internet. Y1 to Y3 are therefore checked two
+ways: host and QEMU tests against pages of our own that use the same
+interfaces (custom elements, MSE fed from a local server, a worker),
+and by hand against the real site on Andre's machine. The second can
+break on any day YouTube changes its script.
+
+### Speed, without a compiler and without a graphics card
+
+These are estimates from the size of the work and from what comparable
+programs do; each is to be replaced by a measurement when its stage is
+built.
+
+- **Scripts.** After J4 this engine is an interpreter with inline
+  caches. Such engines run heavy computation 20 to 50 times slower than
+  Chrome's compiler; loading a page is less far behind, because much of
+  that is parsing and code that runs once. Ladybird, which is further
+  along than this plan will be for a long time, reported about 3.9 on
+  Speedometer 3 in August 2026, several times below the large browsers.
+  My estimate for YouTube's watch page on the reference laptop (Ryzen
+  6000 series): ready in 5 to 15 seconds once Y3's speed work is done,
+  and slower than that before it.
+- **Video.** Decoded on the processor by safe Rust with no vector
+  instructions, then converted to RGB, scaled and copied to the screen
+  on the processor too. On one core of that laptop: 360p and 480p at 30
+  frames a second with room to spare, 720p at 30 likely, 1080p at 30
+  doubtful, 60 frames a second no. Decoding on several cores helps VP9
+  and AV1 some.
+- **Under QEMU on the development PC** (software emulation, 10 to 30
+  times slower than the processor itself; WHPX crashes there): the page
+  would take minutes and video would not keep time at any size. YouTube
+  in VROS is a target for real hardware (H0 to H4), or for a QEMU with
+  working acceleration.
+- **What would change the picture, each a decision for Andre and none
+  taken:** a compiler in the engine (5 to 10 times faster scripts; needs
+  `unsafe` and a kernel that allows memory written and then run);
+  vector instructions in the decoders (2 to 4 times faster video; needs
+  `unsafe`); a graphics driver (H5).
+
+### In short
+
+YouTube is reachable in principle and nobody outside the three large
+engines has reached it quickly. The road is J1 to J4, B3, B4, then Y1
+to Y3: most of this plan plus about half as much again, and one check
+at the end that Google controls.
 
 ## Questions for Andre
 
@@ -106,10 +212,13 @@ much today.
    nothing of them ships in VROS. Fetching them at a pinned commit is the
    same kind of thing as the crate test suites of M3. Without them the
    conformance numbers above cannot be measured.
+   **Answered 2026-12-10: yes, as test inputs only.**
 
 ## Order
 
-B1, B2, J1, B3, J2, J3, B4, B5, J4. Pages first because every later stage
+B1, B2, J1, B3, J2, J3, B4, J4, Y1, Y2, B5, Y3 (until 2026-12-10: B1,
+B2, J1, B3, J2, J3, B4, B5, J4; the YouTube target moved speed ahead of
+the window's extras). Pages first because every later stage
 shows its result through them; the engine's core early because it is the
 longest road.
 
@@ -122,6 +231,17 @@ longest road.
   (`tests/pages/`): real sites cannot be copied into the repository and
   the test machine's guest has no internet. Size: about 9,400 lines
   with tests. What B1 leaves to B3 is listed in docs/PROGRESS.md.
-- Next: B2 (our own inflate, PNG, JPEG, SHA-2, X25519, AES-GCM).
+- **B2 done** (2026-12-10): `vros-tls` has its own SHA-2, X25519 and
+  AES-GCM (and so the two AES-GCM cipher suites); the new `vros-codec`
+  (`shared/codec`) has inflate with gzip and zlib, PNG and JPEG, and
+  `view`, `files` and `web` use it. `png`, `zune-jpeg` and `miniz_oxide`
+  are out of the apps; they stay as `vros-codec`'s test partners and in
+  `vros-theme`, which is not part of the browser. Beyond the table
+  above: JPEG follows the turn a camera notes in Exif, reads CMYK and
+  YCCK, and gives the very pixels libjpeg-turbo gives; `web` also undoes
+  `Content-Encoding: deflate`. Size: about 3,200 lines and 1,700 of
+  tests (the table guessed 6,000).
+- Next: J1 (the JavaScript engine's core). Andre agreed on 2026-12-10
+  that test262 and web-platform-tests may be used as test inputs only.
 
 Results are in docs/PROGRESS.md.

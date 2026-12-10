@@ -1,10 +1,10 @@
-//! Turning an address into a page: read from the network (`net.rs`), a
+//! Turning an address into a page: read from the network (`vros-fetch`), a
 //! file of the home directory or the start page, parsed by `vros-html`;
 //! and the page's pictures, fetched and decoded after it shows. Both
 //! run in threads of their own and answer the window with a [`Msg`].
 
 use crate::net::Shared;
-use crate::{start, tls};
+use crate::start;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
@@ -384,7 +384,7 @@ fn read(sh: &Shared, id: u64, address: &str, form: Option<&str>) -> Result<Outco
     let mut url = Url::parse(address).ok_or_else(|| format!("{address} is not a web address"))?;
     let mut form = form.map(str::to_string);
     for _ in 0..4 {
-        let got = sh.fetch(&url, form.as_deref(), false, PAGE_MAX)?;
+        let got = sh.net.fetch(&url, form.as_deref(), false, PAGE_MAX)?;
         form = None;
         let mut note = if got.status == 200 {
             String::new()
@@ -512,6 +512,7 @@ impl Source {
                 (bytes.len() <= SHEET_MAX).then(|| String::from_utf8_lossy(&bytes).into_owned())
             }
             Source::Web(url) => sh
+                .net
                 .fetch(url, None, false, SHEET_MAX)
                 .ok()
                 .filter(|g| g.status == 200)
@@ -524,7 +525,7 @@ impl Source {
 fn data_url(src: &str) -> Option<Vec<u8>> {
     let (head, body) = src.strip_prefix("data:")?.split_once(',')?;
     if head.ends_with(";base64") {
-        tls::base64(body.trim())
+        vros_fetch::base64(body.trim())
     } else {
         Some(body.as_bytes().to_vec())
     }
@@ -579,6 +580,7 @@ pub fn start_pictures(
                     Source::Data(d) => Some(d),
                     Source::File(path) => std::fs::read(path).ok(),
                     Source::Web(url) => sh
+                        .net
                         .fetch(&url, None, true, PICTURE_MAX)
                         .ok()
                         .filter(|g| g.status == 200)

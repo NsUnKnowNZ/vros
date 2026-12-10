@@ -350,6 +350,7 @@ fn requests_and_answers_on_a_kept_connection() {
         form: Some("q=a+b"),
         picture: false,
         gzip: true,
+        range: None,
     };
     let text = String::from_utf8(r.bytes()).unwrap();
     assert!(
@@ -358,7 +359,7 @@ fn requests_and_answers_on_a_kept_connection() {
     );
     assert!(text.contains("\r\nCookie: sid=1\r\n"));
     assert!(text.contains("\r\nContent-Length: 5\r\n"));
-    assert!(text.contains("\r\nAccept-Encoding: gzip\r\n"));
+    assert!(text.contains("\r\nAccept-Encoding: gzip, deflate\r\n"));
     assert!(text.ends_with("\r\n\r\nq=a+b"));
     // Two answers one after the other: each is counted on its own.
     let one = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2; Path=/\r\n\r\nhello";
