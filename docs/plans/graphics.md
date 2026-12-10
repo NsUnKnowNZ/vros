@@ -3,8 +3,9 @@
 Plan for making VROS draw fast, started 2026-12-10 at Andre's request
 ("work on graphics acceleration from the start"), ahead of the place the
 roadmap gave it (ROADMAP.md "After 0.3": GPU rendering acceleration, video
-playback). It is a proposal until Andre answers the decisions in §6; §4
-stages G1 and G2 need no decision and are being built.
+playback). Decision B was answered on 2026-12-10 (own drivers for both the
+AMD and the Nvidia chip, their makers' firmware allowed); A and C are open
+(§6). Stages G1 and G2 need no decision and are being built.
 
 Status of every stage is kept in PROGRESS.md (verified against planned).
 
@@ -70,8 +71,17 @@ are what matter:
   rates, the H5 milestone) may get by on the firmware the laptop's own
   UEFI has already started; that is unverified and can only be tried on
   the machine.
-- **Nvidia.** Left off, as suggested: it needs larger signed firmware and
-  has no public register documentation.
+- **Nvidia** (RTX 3070 Ti, the "Ampere" family). Its drawing engine runs
+  only with Nvidia's signed firmware, which does most of the work behind an
+  interface that changes with every firmware release; Nvidia's published
+  kernel code (MIT licence) is the documentation. Its display outputs
+  alone are a different matter: Linux's open driver lit the 30 series'
+  outputs in 2021, before any firmware for it was published, so HDMI and
+  the rear USB-C can probably be driven with no firmware. Its video
+  decoder is documented by no open driver, so hardware video decode is
+  planned on the AMD chip only. For scale: Nvidia's own Rust driver for
+  Linux ("Nova") starts the firmware on these chips as of October 2026 and
+  does not yet show a picture or draw.
 - **WHPX on Andre's PC.** The crash recorded in DEV_SETUP.md ("Failed to
   emulate MMIO access" inside OVMF) matches a known QEMU limitation: WHPX
   cannot emulate the flash chip the firmware is loaded as. Loading the
@@ -129,19 +139,33 @@ textures, composing, scaling and video conversion run on the host's GPU.
 Nothing of the driver carries to the laptop; golden-screen tests keep the
 CPU path, so two paths are maintained.
 
-### G6: The laptop's Radeon (several XL) — decision B, after H0 to H4
-Nothing here can be tried before VROS boots on the laptop.
-1. **Display with a video layer** (this is H5, widened): modes, refresh,
-   page flips, and the display chip's own video layer, which scales and
-   converts a video frame in hardware with no drawing engine involved.
-   This alone gives smooth video output on the laptop.
-2. **The drawing engine for composing** (XL): memory management, command
+### G6: The laptop's two graphics chips (several XL) — after H0 to H4
+Our own Rust drivers for both, AMD first (Andre, 2026-12-10). Nothing here
+can be tried before VROS boots on the laptop, and every try is a restart
+of that machine. In this order:
+1. **AMD display with a video layer** (this is H5, widened): modes,
+   refresh, page flips, and the display chip's own video layer, which
+   scales and converts a video frame in hardware with no drawing engine
+   involved. This alone gives smooth video output on the built-in screen.
+2. **Nvidia display outputs** (L to XL): HDMI and the rear USB-C show the
+   frame VROS composed. Expected to need no firmware (§3); if it does,
+   the files are listed first.
+3. **AMD drawing engine for composing** (XL): memory management, command
    submission, a handful of fixed shader programs written by hand for the
    compositor. Needs AMD's firmware.
-3. **Hardware video decode** (L to XL): VP9, AV1 and H.264 in the chip.
-   Needs AMD's firmware.
-4. **GPU drawing for apps** (beyond XL, not proposed): needs a shader
-   compiler for the chip. Proposed only if 1 to 3 leave a need.
+4. **AMD hardware video decode** (L to XL): VP9, AV1 and H.264 in the
+   chip. Needs AMD's firmware.
+5. **Nvidia drawing engine** (several XL): start the firmware, speak its
+   interface (pinned to one firmware release), command submission, the
+   same fixed shader programs. Needs Nvidia's firmware. Last, because the
+   AMD chip already composes for the built-in screen and step 2 already
+   lights the other outputs; what it adds is speed on those outputs.
+6. **GPU drawing for apps** (beyond XL, not proposed): needs a shader
+   compiler for each chip. Proposed only if 1 to 5 leave a need.
+
+Every firmware file is entered in NON_RUST.md (name, source, licence,
+which chip runs it) in the change that first uses it. None is added
+before the laptop stage.
 
 ## 5. What does not change
 
@@ -155,7 +179,7 @@ unsafe code in the drawing crates.
 | # | Decision | Recommendation |
 |---|---|---|
 | A | Build GPU composing inside QEMU (G5) now? | No. Get hardware virtualization working on the PC first (G3); revisit only if that fails |
-| B | May the laptop use AMD's closed firmware files for the Radeon (recorded in NON_RUST.md)? | Yes. Without them there is no GPU drawing and no hardware video decode on that machine; there is no open alternative |
+| B | May the laptop use the makers' closed firmware files for its graphics chips (recorded in NON_RUST.md)? | **Decided 2026-12-10: yes, for AMD and Nvidia**, with our own drivers for both, AMD first ("Lets do that for both then", project chat) |
 | C | Make AVX2 the minimum CPU for VROS (G4)? | Yes, later: asked again with numbers once G1 and G2 are in |
 
 ## 7. Sources
@@ -166,5 +190,9 @@ unsafe code in the drawing crates.
 - WHPX and OVMF's flash: https://gitlab.com/qemu-project/qemu/-/issues/934
 - Legion 5 Pro outputs:
   https://forums.developer.nvidia.com/t/trying-to-get-dual-display-on-lenovo-legion-5-pro-6800h-rtx3060/224411
+- Nvidia 30 series in Linux's open driver, outputs before firmware:
+  https://phoronix.com/forums/node/1232423
+- Nvidia's Rust driver for Linux, state in October 2026:
+  https://www.phoronix.com/news/Nova-Driver-LPC-2026
 - Radeon 680M without working display firmware:
   https://discuss.cachyos.org/t/regression-linux-firmware-amdgpu-20260910-1-dmcub-fails-to-load-on-amd-radeon-680m-rembrandt-causing-slow-boot-and-visual-glitches/35623
