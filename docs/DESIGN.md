@@ -390,6 +390,12 @@ task shown elsewhere moves focus there). The rail appears on each output.
 Scale is per output in steps of 0.05 from 1.0 to 3.0; all tokens are in logical
 pixels (§9.2).
 
+Each output's resolution and refresh rate are one setting, its mode (`display
+N mode`, found in Command as "resolution" or "refresh rate" too). It is picked,
+not typed: Enter on the setting lists the sizes the output has, Enter on a size
+lists its rates, Enter on a rate sets it, and the choice is kept with the other
+settings. `vros display N mode 1920x1080@60` is the same thing as a line.
+
 ---
 
 ## 7. Visual identity

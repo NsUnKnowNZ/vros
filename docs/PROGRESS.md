@@ -849,6 +849,9 @@ the results below are local, under TCG.
 | `vros proc limit task2/term --memory 64M` answers the app's counts | PASS: `memory 4.0 MiB of 64.0 MiB · handles 13 · threads 1 · processes 1` |
 | `vros notifications` keeps the refusal | PASS |
 | The second start on the same volume shows no welcome | PASS |
+| `vros display 0 mode 1280x720@30` sets the size and the rate | PASS: `output 0: 1280x720 at 30 Hz`; the display's line `1280x720 at scale 1.000, 30.000 Hz` |
+| `vros display` says the mode in use and lists every size with its rates | PASS: eight sizes from 1920x1080 down, each `at 144, 120, 60, 30 Hz` |
+| The kept mode is set again at the second start | PASS: `vros display 0 mode 1280x720@30` runs from `settings.toml` |
 
 Built: `cargo xtask fuzz` (targets html, tls, fat, vrfs, pkg; found and
 fixed a URL host with a colon; about 1.9 million inputs over nine seeds
@@ -861,6 +864,18 @@ what limits refused (`topic::REFUSALS`) and the shell's notice for each.
 Host tests: `vros-shell` 39, `vros-command`, `vros-abi` 18, `vros-tls`
 10. Also run locally on this code: `--m7`, `--apps` and the base test
 (see the merge note in the thread for their results).
+
+Resolution and refresh rate (plan §11, asked for on 2026-12-10): each
+output offers up to eight sizes at 144, 120, 60 and 30 Hz; the mode is a
+row in the settings list, found as "resolution" or "refresh rate", picked
+from a list (sizes, then rates) and kept in `settings.toml`; `cargo xtask
+run --size WxH`. Host tests: `vros-shell` 40. Run locally on this code
+besides `--m18`: `--m12` (two outputs, hot-plug), `--m13` (the two
+settings goldens re-blessed for the new row) and `--default` (2560x1440),
+all passed. In QEMU the rate is how often VROS composes; whether 144 Hz
+is reached depends on the machine (`vros display` shows frame times and
+missed frames). Not checked by a test: the QEMU window following a size
+set in VROS, and a resize by hand (no headless run has a window).
 
 Not done: the random-use test and the fix of the M12 scale-change timing
 check (it fails on most Linux KVM runs in CI: a re-layout at a new scale
