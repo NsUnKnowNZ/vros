@@ -2,14 +2,18 @@
 //! the network service (permission `network`) and HTML files in the home
 //! directory (permission `home`). Pages are read by `vros-html` into
 //! blocks of text and links and laid out here: no CSS, no scripts, no
-//! pictures. HTTPS needs TLS, which VROS does not have yet.
+//! pictures. HTTPS through `vros-tls` (TLS 1.3), with the roots in
+//! `roots.bin` and `certs/` in the home directory.
 //!
 //! `web [ADDRESS]`. Keys: o (or Ctrl+L) address, f follow a link by its
 //! letters, H or Backspace back, L forward, r reload, j k scroll, Space
 //! and b a page, g G top and end.
 #![forbid(unsafe_code)]
+// `std::os::vros::rt` (random numbers for TLS) is std's own dependency.
+#![feature(rustc_private)]
 
 mod layout;
+mod tls;
 
 use layout::Line;
 use std::io::{Read, Write};
@@ -66,11 +70,6 @@ fn load(address: &str) -> Result<Page, String> {
     }
     let mut url = Url::parse(address).ok_or_else(|| format!("{address} is not a web address"))?;
     for _ in 0..8 {
-        if url.scheme == "https" {
-            return Err(format!(
-                "{url}: HTTPS pages need TLS, which VROS does not have yet (try http://)"
-            ));
-        }
         let r = get(&url)?;
         if let Some(to) = r.redirect() {
             url = url
@@ -78,7 +77,7 @@ fn load(address: &str) -> Result<Page, String> {
                 .ok_or_else(|| format!("{url} sends to {to}, which web cannot open"))?;
             continue;
         }
-        let note = if r.status == 200 {
+        let note = if r.status == 200 && !r.reason.contains("not checked") {
             String::new()
         } else {
             format!("{} {}", r.status, r.reason)
@@ -108,12 +107,24 @@ fn get(url: &Url) -> Result<http::Response, String> {
         .map_err(|e| format!("cannot connect to {at}: {e}"))?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(20)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(20)));
-    let host = if url.port == 80 {
+    let default = if url.scheme == "https" { 443 } else { 80 };
+    let host = if url.port == default {
         url.host.as_str()
     } else {
         at.as_str()
     };
-    s.write_all(http::request(host, &url.path).as_bytes())
+    let request = http::request(host, &url.path);
+    if url.scheme == "https" {
+        let (raw, dated) = tls::exchange(&mut s, &url.host, request.as_bytes(), PAGE_MAX)
+            .map_err(|e| format!("{url}: {e}"))?;
+        let mut r = http::parse(&raw).map_err(|e| format!("{url}: {e}"))?;
+        if !dated {
+            r.reason
+                .push_str(" (certificate dates not checked: VROS has no wall clock yet)");
+        }
+        return Ok(r);
+    }
+    s.write_all(request.as_bytes())
         .map_err(|e| format!("cannot send to {at}: {e}"))?;
     let mut raw = Vec::new();
     let mut chunk = vec![0u8; 32 * 1024];

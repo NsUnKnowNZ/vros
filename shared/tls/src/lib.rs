@@ -6,9 +6,12 @@ extern crate alloc;
 
 pub mod aead;
 pub mod bignum;
+pub mod client;
+pub mod der;
 pub mod ec;
 pub mod hash;
 pub mod rsa;
+pub mod x509;
 
 #[cfg(test)]
 mod tests;

@@ -147,3 +147,42 @@ fn ecdsa_signatures() {
     key[40] ^= 1;
     assert!(!p256.verify(&key, &h256, &hex(P256_R), &hex(P256_S)));
 }
+
+// A test chain made with Python `cryptography` (dev only): an RSA root,
+// a P-384 intermediate it signed (PKCS #1), a P-256 leaf for
+// `vros.test`, `*.vros.test` and 10.0.2.2 the intermediate signed (ECDSA SHA-384),
+// and an RSA leaf `pss.vros.test` the root signed with PSS. Valid
+// 2025-2035.
+const ROOT: &[u8] = include_bytes!("testdata/root.der");
+const INTER: &[u8] = include_bytes!("testdata/inter.der");
+const LEAF: &[u8] = include_bytes!("testdata/leaf.der");
+const PSS: &[u8] = include_bytes!("testdata/pss.der");
+/// 2026-12-10.
+const NOW: i64 = 1_796_860_800;
+
+#[test]
+fn certificates() {
+    let leaf = x509::parse(LEAF).unwrap();
+    assert_eq!(leaf.dns_names.len(), 2);
+    assert!(!leaf.ca);
+    assert_eq!(leaf.not_before, 1_735_689_600);
+    assert!(matches!(leaf.key, x509::Key::P256(_)));
+    assert!(x509::parse(INTER).unwrap().ca);
+    assert!(x509::name_matches(b"*.vros.test", "www.vros.test"));
+    assert!(!x509::name_matches(b"*.vros.test", "a.b.vros.test"));
+    assert!(!x509::name_matches(b"*.test", "vros.test"));
+    x509::verify_chain(&[LEAF, INTER], "vros.test", Some(NOW), &[ROOT]).unwrap();
+    x509::verify_chain(&[LEAF, INTER], "WWW.vros.test", Some(NOW), &[ROOT]).unwrap();
+    x509::verify_chain(&[PSS], "pss.vros.test", Some(NOW), &[ROOT]).unwrap();
+    x509::verify_chain(&[LEAF, INTER], "10.0.2.2", Some(NOW), &[ROOT]).unwrap();
+    assert!(x509::verify_chain(&[LEAF, INTER], "10.0.2.3", Some(NOW), &[ROOT]).is_err());
+    assert!(x509::verify_chain(&[LEAF, INTER], "other.test", Some(NOW), &[ROOT]).is_err());
+    assert!(x509::verify_chain(&[LEAF], "vros.test", Some(NOW), &[ROOT]).is_err());
+    assert!(x509::verify_chain(&[LEAF, INTER], "vros.test", Some(NOW), &[]).is_err());
+    assert!(x509::verify_chain(&[LEAF, INTER], "vros.test", Some(2_100_000_000), &[ROOT]).is_err());
+    x509::verify_chain(&[LEAF, INTER], "vros.test", None, &[ROOT]).unwrap();
+    let mut bad = LEAF.to_vec();
+    let at = bad.len() - 70;
+    bad[at] ^= 1;
+    assert!(x509::verify_chain(&[&bad, INTER], "vros.test", Some(NOW), &[ROOT]).is_err());
+}

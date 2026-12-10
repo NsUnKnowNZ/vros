@@ -13,7 +13,10 @@
 //!   (`vros run view -- /pic.png`).
 //! - `web`: loads a page from a server on the host (10.0.2.2 to the
 //!   guest), follows a link by its hint letters (a redirect to a chunked
-//!   page), goes back, and refuses an HTTPS address with the reason.
+//!   page), goes back, then reads a page over HTTPS from `openssl
+//!   s_server` on the host (a test chain whose root is copied into the
+//!   home directory's `certs/`). Without `openssl` on the host the HTTPS
+//!   step is skipped and says so.
 //!
 //! Screens of each app are kept in `build/m16-<app>.png` (not compared:
 //! they are for looking at).
@@ -73,6 +76,11 @@ fn repository() -> Result<Vec<(String, Vec<u8>)>> {
     files.push((
         "pic.png".into(),
         std::fs::read(&pic).map_err(|e| format!("{e}"))?,
+    ));
+    files.push((
+        "test-root.der".into(),
+        std::fs::read(root().join("shared/tls/src/testdata/root.der"))
+            .map_err(|e| format!("{e}"))?,
     ));
     files.sort();
     Ok(files)
@@ -152,6 +160,55 @@ fn web_server() -> Result<u16> {
     Ok(port)
 }
 
+const COPY_ROOT: &str = "vros copy /media/stick/test-root.der /volume/home/certs/test-root.der";
+const SECURE: &str = "<html><head><title>Secure page</title></head><body>\
+<h1>Over TLS 1.3</h1><p>Read with <code>vros-tls</code>.</p></body></html>";
+
+/// `openssl`, if the host has it.
+fn openssl() -> Option<std::path::PathBuf> {
+    let mut places = vec![std::path::PathBuf::from("openssl")];
+    places.push("C:\\Program Files\\OpenSSL\\bin\\openssl.exe".into());
+    places.push("C:\\Program Files\\Git\\usr\\bin\\openssl.exe".into());
+    places.into_iter().find(|p| {
+        std::process::Command::new(p)
+            .arg("version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+/// `openssl s_server` with the test chain (tools/m16) on a free port,
+/// serving [`SECURE`] as `/index.html`.
+fn tls_server() -> Option<(std::process::Child, u16)> {
+    let openssl = openssl()?;
+    let www = root().join("build").join("m16-www");
+    std::fs::create_dir_all(&www).ok()?;
+    std::fs::write(www.join("index.html"), SECURE).ok()?;
+    let port = TcpListener::bind("127.0.0.1:0")
+        .ok()?
+        .local_addr()
+        .ok()?
+        .port();
+    let dir = root().join("tools").join("m16");
+    let child = std::process::Command::new(openssl)
+        .current_dir(&www)
+        .args(["s_server", "-quiet", "-WWW", "-tls1_3"])
+        .args(["-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256"])
+        .arg("-accept")
+        .arg(format!("127.0.0.1:{port}"))
+        .arg("-cert")
+        .arg(dir.join("test-tls-leaf.pem"))
+        .arg("-cert_chain")
+        .arg(dir.join("test-tls-chain.pem"))
+        .arg("-key")
+        .arg(dir.join("test-tls.key"))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    Some((child, port))
+}
+
 fn keep_png(ppm: &Path, name: &str) {
     if let Some(rgb) = std::fs::read(ppm)
         .ok()
@@ -164,11 +221,12 @@ fn keep_png(ppm: &Path, name: &str) {
 const INSTALL: &str = "vros install edit files tools view web --from /media/stick/repo";
 const COPY: &str = "vros copy /media/stick/pic.png /volume/home/pic.png";
 /// What is typed in the terminal, and the line the shell logs for it.
-const TERM: [&str; 7] = [
+const TERM: [&str; 8] = [
     "ls -l",
     "cat hello.txt",
     "grep -n main hello.txt",
     "mkdir notes",
+    "mkdir certs",
     "cp hello.txt notes",
     "find -name *.txt",
     "wc hello.txt",
@@ -189,7 +247,11 @@ pub fn run() -> Result<()> {
         stick: Some(stick.clone()),
     }));
     let port = web_server()?;
-    let result = scenario(&image, port);
+    let mut tls = tls_server();
+    let result = scenario(&image, port, tls.as_ref().map(|t| t.1));
+    if let Some((child, _)) = tls.as_mut() {
+        let _ = child.kill();
+    }
     qemu::set_disks(Vec::new());
     qemu::set_usb(None);
     let (report, ok) = result?;
@@ -202,7 +264,7 @@ pub fn run() -> Result<()> {
     }
 }
 
-fn scenario(image: &build::Image, port: u16) -> Result<(String, bool)> {
+fn scenario(image: &build::Image, port: u16, tls: Option<u16>) -> Result<(String, bool)> {
     let mut steps: Vec<Step> = vec![(
         settled("command open"),
         vec!["sleep:500".into(), plug_stick()],
@@ -268,7 +330,8 @@ fn scenario(image: &build::Image, port: u16) -> Result<(String, bool)> {
     }));
     let (files_ppm, files_dump) = dump("m16-files");
     steps.push((has("files: made folder docs"), {
-        // docs/ notes/ hello.txt pic.png: hello.txt is two down.
+        // certs/ docs/ notes/ hello.txt pic.png, on the new docs/:
+        // hello.txt is two down.
         let mut k = vec!["sleep:500".into()];
         k.extend(typed("jj"));
         k.push("sleep:500".into());
@@ -297,8 +360,11 @@ fn scenario(image: &build::Image, port: u16) -> Result<(String, bool)> {
         k.extend(open_command());
         k
     }));
+    // The test root into certs/ for web.
+    steps.extend(line_steps(COPY_ROOT));
     // web: a page from the host, a link by its letters, back, HTTPS.
     let site = format!("http://10.0.2.2:{port}");
+    let secure = tls.map(|p| format!("https://10.0.2.2:{p}/index.html"));
     let (web_ppm, web_dump) = dump("m16-web");
     let (web2_ppm, web2_dump) = dump("m16-web2");
     steps.push((
@@ -322,18 +388,28 @@ fn scenario(image: &build::Image, port: u16) -> Result<(String, bool)> {
         k.extend(typed("H"));
         k
     }));
-    steps.push((has(&format!("web: back to {site}/")), {
-        let mut k = vec!["sleep:1500".into()];
-        k.extend(typed("o"));
-        k.extend(typed("https://example.com"));
-        k.push(super::qmp_keys(&["ret"], 40));
-        k
-    }));
-    steps.push((has("HTTPS pages need TLS"), {
-        let mut k = vec!["sleep:500".into()];
-        k.extend(open_command());
-        k
-    }));
+    let (web3_ppm, web3_dump) = dump("m16-web-https");
+    match &secure {
+        Some(url) => {
+            steps.push((has(&format!("web: back to {site}/")), {
+                let mut k = vec!["sleep:1500".into()];
+                k.extend(typed("o"));
+                k.extend(typed(url));
+                k.push(super::qmp_keys(&["ret"], 40));
+                k
+            }));
+            steps.push((has(&format!("web: loaded {url} (")), {
+                let mut k = vec!["sleep:1500".into(), web3_dump];
+                k.extend(open_command());
+                k
+            }));
+        }
+        None => steps.push((has(&format!("web: back to {site}/")), {
+            let mut k = vec!["sleep:500".into()];
+            k.extend(open_command());
+            k
+        })),
+    }
     steps.push((settled("command open \"\""), quit()));
     let (s, at, n) = drive(image, steps, 300)?;
     for (ppm, name) in [
@@ -343,6 +419,7 @@ fn scenario(image: &build::Image, port: u16) -> Result<(String, bool)> {
         (&view_ppm, "m16-view"),
         (&web_ppm, "m16-web"),
         (&web2_ppm, "m16-web-hints"),
+        (&web3_ppm, "m16-web-https"),
     ] {
         keep_png(ppm, name);
     }
@@ -457,11 +534,17 @@ fn scenario(image: &build::Image, port: u16) -> Result<(String, bool)> {
         ok: web.contains(&format!("web: back to {site}/")) && loaded("/") == 2,
         detail: format!("{} loads of /", loaded("/")),
     });
-    checks.push(Check {
-        name: "an HTTPS address is refused with the reason",
-        ok: web
-            .contains("https://example.com/: HTTPS pages need TLS, which VROS does not have yet"),
-        detail: String::new(),
+    checks.push(match &secure {
+        Some(url) => Check {
+            name: "web reads a page over HTTPS (TLS 1.3, chain checked against certs/)",
+            ok: web.contains(&format!("web: loaded {url} (title Secure page")),
+            detail: lines(&s, "web: loaded https").join(" / "),
+        },
+        None => Check {
+            name: "HTTPS: skipped, the host has no openssl for a test server",
+            ok: true,
+            detail: String::new(),
+        },
     });
     checks.push(Check {
         name: "the boot reached every step",

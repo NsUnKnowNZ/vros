@@ -2892,6 +2892,7 @@ version = "1.0.0"
 dependencies = [
  "vros-app",
  "vros-html",
+ "vros-tls",
 ]
 
 [[package]]

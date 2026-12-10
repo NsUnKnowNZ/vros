@@ -49,7 +49,7 @@ pub fn verify_pkcs1(n: &[u8], e: &[u8], alg: Alg, hash: &[u8], sig: &[u8]) -> bo
     let t = digest_info(alg);
     let k = em.len();
     let need = t.len() + hash.len() + 11;
-    if k < need || hash.len() != alg.len() {
+    if k < need || hash.len() != alg.size() {
         return false;
     }
     let ps = k - t.len() - hash.len() - 3;
@@ -62,7 +62,7 @@ pub fn verify_pkcs1(n: &[u8], e: &[u8], alg: Alg, hash: &[u8], sig: &[u8]) -> bo
 }
 
 fn mgf1(alg: Alg, seed: &[u8], len: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(len + alg.len());
+    let mut out = Vec::with_capacity(len + alg.size());
     let mut c = 0u32;
     while out.len() < len {
         out.extend_from_slice(&alg.hash(&[seed, &c.to_be_bytes()]));
@@ -81,7 +81,7 @@ pub fn verify_pss(n: &[u8], e: &[u8], alg: Alg, hash: &[u8], sig: &[u8]) -> bool
     let em_len = em_bits.div_ceil(8);
     // `m` is k bytes; EM is its last em_len (the rest must be zero).
     let (lead, em) = m.split_at(m.len() - em_len);
-    let (h_len, s_len) = (alg.len(), alg.len());
+    let (h_len, s_len) = (alg.size(), alg.size());
     if lead.iter().any(|&b| b != 0) || hash.len() != h_len || em_len < h_len + s_len + 2 {
         return false;
     }

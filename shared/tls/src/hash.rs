@@ -14,7 +14,7 @@ pub enum Alg {
 
 impl Alg {
     /// Output length in bytes.
-    pub fn len(self) -> usize {
+    pub fn size(self) -> usize {
         match self {
             Alg::Sha256 => 32,
             Alg::Sha384 => 48,
@@ -64,7 +64,7 @@ impl Alg {
 
     /// HKDF-Extract.
     pub fn extract(self, salt: &[u8], ikm: &[u8]) -> Vec<u8> {
-        let zero = alloc::vec![0u8; self.len()];
+        let zero = alloc::vec![0u8; self.size()];
         self.hmac(if salt.is_empty() { &zero } else { salt }, &[ikm])
     }
 
@@ -96,6 +96,6 @@ impl Alg {
 
     /// Derive-Secret(secret, label, transcript hash).
     pub fn derive_secret(self, secret: &[u8], label: &str, transcript_hash: &[u8]) -> Vec<u8> {
-        self.expand_label(secret, label, transcript_hash, self.len())
+        self.expand_label(secret, label, transcript_hash, self.size())
     }
 }
