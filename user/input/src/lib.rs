@@ -7,7 +7,8 @@
 //! Pointers report an absolute position scaled to `0..=`[`POINTER_MAX`] on
 //! both axes (page [`PAGE_DESKTOP`], usage [`USAGE_POINTER`]) and buttons
 //! on page [`PAGE_BUTTON`] (usage 1 left, 2 right, 3 middle), each with the
-//! position at the time.
+//! position at the time. A wheel reports its notches (usage
+//! [`USAGE_WHEEL`] on [`PAGE_DESKTOP`]).
 //!
 //! The tables translate Linux input key codes (what virtio-input reports)
 //! and PC scan code set 1 (what the i8042 delivers with translation on).
@@ -25,6 +26,9 @@ pub const PAGE_KEYBOARD: u16 = 0x07;
 pub const PAGE_DESKTOP: u16 = 0x01;
 /// Usage of an absolute pointer position on [`PAGE_DESKTOP`].
 pub const USAGE_POINTER: u16 = 0x01;
+/// Usage of a wheel step on [`PAGE_DESKTOP`] (the HID "Wheel" usage):
+/// [`Event::delta`] notches, with the position at the time.
+pub const USAGE_WHEEL: u16 = 0x38;
 /// HID usage page of pointer buttons.
 pub const PAGE_BUTTON: u16 = 0x09;
 /// Largest pointer coordinate (both axes run `0..=POINTER_MAX`).
@@ -44,6 +48,9 @@ pub struct Event {
     pub x: u16,
     /// See [`x`](Self::x).
     pub y: u16,
+    /// Wheel events: notches turned, positive away from the user (the
+    /// view moves up).
+    pub delta: i8,
     /// When the driver took the event from the device (`clock_ns`); 0 if
     /// not stamped.
     pub time_ns: u64,
@@ -61,6 +68,7 @@ impl Event {
             pressed,
             x: 0,
             y: 0,
+            delta: 0,
             time_ns: 0,
         }
     }
@@ -73,6 +81,21 @@ impl Event {
             pressed: false,
             x,
             y,
+            delta: 0,
+            time_ns: 0,
+        }
+    }
+
+    /// The wheel turned `delta` notches (positive: away from the user)
+    /// with the pointer at (`x`, `y`).
+    pub const fn wheel(delta: i8, x: u16, y: u16) -> Self {
+        Self {
+            page: PAGE_DESKTOP,
+            usage: USAGE_WHEEL,
+            pressed: false,
+            x,
+            y,
+            delta,
             time_ns: 0,
         }
     }
@@ -86,6 +109,7 @@ impl Event {
             pressed,
             x,
             y,
+            delta: 0,
             time_ns: 0,
         }
     }
@@ -100,7 +124,8 @@ impl Event {
         out[0..2].copy_from_slice(&self.page.to_le_bytes());
         out[2..4].copy_from_slice(&self.usage.to_le_bytes());
         out[4] = u8::from(self.pressed);
-        out[5..8].fill(0);
+        out[5] = self.delta as u8;
+        out[6..8].fill(0);
         out[8..10].copy_from_slice(&self.x.to_le_bytes());
         out[10..12].copy_from_slice(&self.y.to_le_bytes());
         out[12..20].copy_from_slice(&self.time_ns.to_le_bytes());
@@ -118,6 +143,7 @@ impl Event {
             page: u16::from_le_bytes([b[0], b[1]]),
             usage: u16::from_le_bytes([b[2], b[3]]),
             pressed: b[4] != 0,
+            delta: b[5] as i8,
             x: u16::from_le_bytes([b[8], b[9]]),
             y: u16::from_le_bytes([b[10], b[11]]),
             time_ns: u64::from_le_bytes([b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19]]),

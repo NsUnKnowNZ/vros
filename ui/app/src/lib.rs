@@ -38,9 +38,84 @@ pub mod usage {
     pub const DOWN: u16 = 0x51;
     pub const UP: u16 = 0x52;
     pub const F5: u16 = 0x3E;
+    pub const F1: u16 = 0x3A;
+    pub const F2: u16 = 0x3B;
+    pub const F3: u16 = 0x3C;
+    pub const SPACE: u16 = 0x2C;
+    pub const MINUS: u16 = 0x2D;
+    pub const EQUAL: u16 = 0x2E;
+    pub const A: u16 = 0x04;
+    pub const Z: u16 = 0x1D;
 }
 
+/// The letter of a key held with `Ctrl` (`a`-`z`), whatever the keymap
+/// gives it: `Ctrl+S` is `Some('s')`.
+pub fn ctrl_letter(k: &Key) -> Option<char> {
+    (k.modifiers & modifier::CTRL != 0 && (usage::A..=usage::Z).contains(&k.usage))
+        .then(|| char::from(b'a' + (k.usage - usage::A) as u8))
+}
+
+/// What the pointer did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerKind {
+    Move,
+    /// A button went down.
+    Down,
+    /// A button went up (also outside the window, after a press in it).
+    Up,
+    /// The wheel turned `dy` notches.
+    Wheel,
+    /// The pointer left the window.
+    Leave,
+}
+
+/// The pointer over the window (from the shell, `appproto::POINTER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pointer {
+    pub kind: PointerKind,
+    /// 1 left, 2 right, 3 middle (presses and releases).
+    pub button: u8,
+    /// Modifier keys held.
+    pub modifiers: u8,
+    /// Pixels from the window's top left corner.
+    pub x: i32,
+    pub y: i32,
+    /// Wheel notches: positive is away from the user (the view moves
+    /// up).
+    pub dy: i32,
+    /// For a press: 2 when it is the second of a double click.
+    pub clicks: u8,
+}
+
+impl Pointer {
+    /// A press of the left button.
+    pub fn pressed(&self) -> bool {
+        self.kind == PointerKind::Down && self.button == 1
+    }
+}
+
+/// Two presses this close in time and place are a double click.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
+
+pub mod widgets;
+
+#[cfg(feature = "pictures")]
+pub mod picture;
+
 const KEY_APP: u64 = 1;
+const KEY_WAKE: u64 = 2;
+
+/// Wakes the window's [`Window::next`] from another thread (work done
+/// there: a page arrived). Costs nothing until used.
+#[derive(Debug, Clone, Copy)]
+pub struct Waker(Handle);
+
+impl Waker {
+    /// Makes [`Window::next`] return [`Input::Wake`].
+    pub fn wake(&self) {
+        let _ = sys::object_signal(self.0, 0, signal::SIGNALED);
+    }
+}
 
 /// Most bytes one `mo_read` or `mo_write` moves.
 const MO_STEP: usize = 64 * 1024;
@@ -57,6 +132,10 @@ pub enum Input {
     /// The shell answered [`Window::ask_paste`]: [`Window::pasted`] has
     /// the clipboard's text, or why it was refused.
     Pasted,
+    /// The pointer moved, a button or the wheel.
+    Pointer(Pointer),
+    /// A [`Waker`] was used: work in another thread has something.
+    Wake,
 }
 
 /// The two fonts of the boot archive.
@@ -96,6 +175,10 @@ pub struct Window {
     pending: std::collections::VecDeque<Input>,
     /// The shell's answer to the last `ask_paste`.
     pasted: Option<Result<String, String>>,
+    /// The last left press: when and where (double clicks).
+    last_press: Option<(std::time::Instant, i32, i32)>,
+    /// The event behind [`Window::waker`], once asked for.
+    wake: Option<Handle>,
 }
 
 impl Window {
@@ -116,6 +199,8 @@ impl Window {
             surface: None,
             pending: std::collections::VecDeque::new(),
             pasted: None,
+            last_press: None,
+            wake: None,
         };
         w.set_title(title);
         Ok(w)
@@ -198,11 +283,30 @@ impl Window {
             }
             match self.p.next_event(deadline) {
                 Some(Event::Wake(KEY_APP)) => self.shell_messages(),
+                Some(Event::Wake(KEY_WAKE)) => {
+                    if let Some(h) = self.wake {
+                        let _ = sys::object_signal(h, signal::SIGNALED, 0);
+                    }
+                    return Some(Input::Wake);
+                }
                 Some(Event::Close) => return Some(Input::Close),
                 Some(_) => {}
                 None => return None,
             }
         }
+    }
+
+    /// A handle a thread can wake this window's [`Window::next`] with.
+    pub fn waker(&mut self) -> Result<Waker, String> {
+        if let Some(h) = self.wake {
+            return Ok(Waker(h));
+        }
+        let h = sys::event_create().map_err(|e| format!("cannot make an event: {e:?}"))?;
+        self.p
+            .watch(h, signal::SIGNALED, KEY_WAKE)
+            .map_err(|_| "cannot wait for the event")?;
+        self.wake = Some(h);
+        Ok(Waker(h))
     }
 
     /// Reads every waiting message from the shell into `pending`.
@@ -255,6 +359,42 @@ impl Window {
                     })
                 }
                 appproto::CLOSE => Some(Input::Close),
+                appproto::POINTER if body.len() >= appproto::pointer::SIZE => {
+                    let i = |at: usize| {
+                        i32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]])
+                    };
+                    let kind = match body[0] {
+                        appproto::pointer::MOVE => Some(PointerKind::Move),
+                        appproto::pointer::DOWN => Some(PointerKind::Down),
+                        appproto::pointer::UP => Some(PointerKind::Up),
+                        appproto::pointer::WHEEL => Some(PointerKind::Wheel),
+                        appproto::pointer::LEAVE => Some(PointerKind::Leave),
+                        _ => None,
+                    };
+                    kind.map(|kind| {
+                        let mut e = Pointer {
+                            kind,
+                            button: body[1],
+                            modifiers: body[2],
+                            x: i(4),
+                            y: i(8),
+                            dy: i(12),
+                            clicks: 0,
+                        };
+                        if e.pressed() {
+                            let now = std::time::Instant::now();
+                            let near = |a: i32, b: i32| (a - b).abs() <= 6;
+                            let double = self.last_press.is_some_and(|(t, x, y)| {
+                                now.duration_since(t) <= DOUBLE_CLICK
+                                    && near(x, e.x)
+                                    && near(y, e.y)
+                            });
+                            e.clicks = if double { 2 } else { 1 };
+                            self.last_press = (!double).then_some((now, e.x, e.y));
+                        }
+                        Input::Pointer(e)
+                    })
+                }
                 appproto::CLIPBOARD if body.len() >= 4 => {
                     let len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
                     let text = if len == 0 {
@@ -287,9 +427,23 @@ impl Window {
                 }
             };
             if let Some(i) = input {
-                // One redraw stands for several.
-                if !(i == Input::Redraw && self.pending.back() == Some(&Input::Redraw)) {
-                    self.pending.push_back(i);
+                match (self.pending.back_mut(), i) {
+                    // One redraw stands for several.
+                    (Some(Input::Redraw), Input::Redraw) => {}
+                    // Only the last place of a moving pointer matters,
+                    // and wheel steps add up.
+                    (Some(Input::Pointer(last)), Input::Pointer(e))
+                        if last.kind == PointerKind::Move && e.kind == PointerKind::Move =>
+                    {
+                        *last = e;
+                    }
+                    (Some(Input::Pointer(last)), Input::Pointer(e))
+                        if last.kind == PointerKind::Wheel && e.kind == PointerKind::Wheel =>
+                    {
+                        last.dy += e.dy;
+                        (last.x, last.y) = (e.x, e.y);
+                    }
+                    _ => self.pending.push_back(i),
                 }
             }
         }

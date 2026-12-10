@@ -296,6 +296,7 @@ impl Service {
             flags: if e.pressed { flag::PRESSED } else { 0 },
             x: e.x,
             y: e.y,
+            delta: e.delta,
             ..Record::default()
         };
         match e.page {

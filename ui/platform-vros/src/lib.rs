@@ -383,6 +383,9 @@ pub fn event_of(r: &Record, o: &Output) -> Option<Event> {
     let px = |v: u16, side: u32| (u64::from(v) * u64::from(side) / 32768) as i32;
     match r.page {
         inputproto::PAGE_KEYBOARD => Some(Event::Key(key_of(r))),
+        inputproto::PAGE_DESKTOP if r.usage == inputproto::USAGE_WHEEL => Some(Event::Scroll {
+            dy: i32::from(r.delta),
+        }),
         inputproto::PAGE_DESKTOP => Some(Event::Pointer {
             x: px(r.x, o.width),
             y: px(r.y, o.height),

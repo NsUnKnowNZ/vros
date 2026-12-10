@@ -19,7 +19,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
-use vros_abi::appproto::{CLIPBOARD_MAX, PASTE_WINDOW_NS};
+use vros_abi::appproto::{CLIPBOARD_MAX, PASTE_WINDOW_NS, pointer};
 use vros_ui::icons::Icons;
 use vros_ui::platform::{
     Error, Event, Key, Mode, Output, OutputAt, Placement, Platform, SurfaceId, modifier,
@@ -606,6 +606,23 @@ pub struct Arrange {
     pub scale_milli: u32,
 }
 
+/// What the pointer did over a window's content, for its app
+/// (`appproto::POINTER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PointerAt {
+    /// An `appproto::pointer` kind.
+    pub kind: u8,
+    /// The button of a press or release (1 left, 2 right, 3 middle).
+    pub button: u8,
+    /// Modifier keys held.
+    pub modifiers: u8,
+    /// Pixels from the content's top left corner.
+    pub x: i32,
+    pub y: i32,
+    /// Wheel notches (positive: away from the user).
+    pub dy: i32,
+}
+
 /// Why a command did not run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fail {
@@ -633,6 +650,8 @@ pub trait Host {
     fn launch(&mut self, app: &App, task: usize, win: WinId, args: &[String]) -> bool;
     /// A key for window `win`'s app.
     fn key(&mut self, win: WinId, key: &Key);
+    /// The pointer did something over window `win`'s content.
+    fn pointer(&mut self, _win: WinId, _at: &PointerAt) {}
     /// Window `win` was closed (`Super+W`): its app should end.
     fn close(&mut self, win: WinId);
     /// Where window `win`'s content goes now.
@@ -813,6 +832,13 @@ pub struct Shell<'a> {
     pointer_at: (i32, i32),
     /// The scale the pointer was drawn at.
     pointer_scale: f32,
+    /// The window whose app was last told where the pointer is.
+    pointer_in: Option<WinId>,
+    /// The window a held button went down in, and the button: its app
+    /// gets the moves and the release.
+    pointer_grab: Option<(WinId, u8)>,
+    /// Modifier keys as of the last key.
+    modifiers: u8,
     /// Something changed since the shell last said it was settled.
     unsettled: bool,
     /// When the last move ends.
@@ -906,6 +932,9 @@ impl<'a> Shell<'a> {
             pointer: None,
             pointer_at: (0, 0),
             pointer_scale: 0.0,
+            pointer_in: None,
+            pointer_grab: None,
+            modifiers: 0,
             unsettled: true,
             busy_until: 0,
             lens: None,
@@ -2698,15 +2727,115 @@ impl<'a> Shell<'a> {
             Event::Key(k) => self.key(p, host, k),
             Event::Pointer { x, y } => {
                 self.input_at(p.now_ns());
-                self.pointer(p, x, y)
+                self.pointer(p, x, y);
+                self.tell_pointer(host, pointer::MOVE, 0, 0);
             }
-            Event::Button {
-                button: 1,
-                pressed: true,
-            } if !self.locked() => self.click(p, host),
+            Event::Button { button, pressed } => {
+                self.input_at(p.now_ns());
+                if button == 1 && pressed && !self.locked() {
+                    self.click(p, host);
+                }
+                let kind = if pressed { pointer::DOWN } else { pointer::UP };
+                self.tell_pointer(host, kind, button, 0);
+            }
+            Event::Scroll { dy } => {
+                self.input_at(p.now_ns());
+                self.tell_pointer(host, pointer::WHEEL, 0, dy);
+            }
             _ => {}
         }
         true
+    }
+
+    /// The window whose content the pointer is over, and where in it;
+    /// none while the screen is locked or a panel, the Lens or the log
+    /// drawer covers the windows there.
+    fn window_under_pointer(&self) -> Option<(WinId, i32, i32)> {
+        if self.locked() || self.panel != Panel::Closed || self.lens.is_some() {
+            return None;
+        }
+        let (x, y) = self.pointer_at;
+        if self.drawer.is_some() && self.drawer_rect().contains(x, y) {
+            return None;
+        }
+        self.frames.iter().find_map(|(id, f)| {
+            let c = self.screens.get(f.screen)?.grid.content(f.rect);
+            (f.shown && c.contains(x, y)).then_some((*id, x - c.x, y - c.y))
+        })
+    }
+
+    /// Where the pointer is in window `win`'s content (outside it too).
+    fn pointer_in_window(&self, win: WinId) -> Option<(i32, i32)> {
+        let f = self.frames.get(&win)?;
+        let c = self.screens.get(f.screen)?.grid.content(f.rect);
+        Some((self.pointer_at.0 - c.x, self.pointer_at.1 - c.y))
+    }
+
+    /// Tells the app under the pointer (or the one holding a button)
+    /// what the pointer did (`appproto::POINTER`).
+    fn tell_pointer(&mut self, host: &mut dyn Host, kind: u8, button: u8, dy: i32) {
+        let modifiers = self.modifiers;
+        let at = |x: i32, y: i32| PointerAt {
+            kind,
+            button,
+            modifiers,
+            x,
+            y,
+            dy,
+        };
+        if self.locked() {
+            // Nothing reaches an app, and no button stays held.
+            self.pointer_grab = None;
+            self.pointer_in = None;
+            return;
+        }
+        // A held button: its window gets the moves and the release.
+        if let Some((win, held)) = self.pointer_grab {
+            match self.pointer_in_window(win) {
+                Some((x, y)) if kind == pointer::MOVE => {
+                    host.pointer(win, &at(x, y));
+                    return;
+                }
+                Some((x, y)) if kind == pointer::UP && button == held => {
+                    host.pointer(win, &at(x, y));
+                    self.pointer_grab = None;
+                    // Where the pointer is now may be another window.
+                    self.tell_pointer(host, pointer::MOVE, 0, 0);
+                    return;
+                }
+                Some(_) => return,
+                None => self.pointer_grab = None,
+            }
+        }
+        let under = self.window_under_pointer();
+        let now = under.map(|(win, ..)| win);
+        if self.pointer_in != now {
+            if let Some(old) = self.pointer_in.take() {
+                host.pointer(
+                    old,
+                    &PointerAt {
+                        kind: pointer::LEAVE,
+                        button: 0,
+                        modifiers,
+                        x: 0,
+                        y: 0,
+                        dy: 0,
+                    },
+                );
+            }
+            self.pointer_in = now;
+        }
+        let Some((win, x, y)) = under else {
+            return;
+        };
+        if kind == pointer::UP {
+            // Its press went elsewhere.
+            return;
+        }
+        if kind == pointer::DOWN {
+            self.pointer_grab = Some((win, button));
+        }
+        host.pointer(win, &at(x, y));
     }
 
     /// Shows the pointer at (`x`, `y`) (made on its first move).
@@ -2788,6 +2917,7 @@ impl<'a> Shell<'a> {
 
     fn key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, k: Key) {
         self.input_at(p.now_ns());
+        self.modifiers = k.modifiers;
         if self.locked() {
             self.lock_key(p, host, k);
             return;

@@ -22,6 +22,13 @@
 //! - [`REFUSED`]: the answer to a [`PASTE`] the shell did not allow (the
 //!   window does not have focus, or no key press went to it within
 //!   [`PASTE_WINDOW_NS`]); the body is the reason, UTF-8.
+//! - [`POINTER`] `(kind u8, button u8, modifiers u8, 0, x i32, y i32,
+//!   dy i32)`: what the pointer did over the window's content ([`pointer`]
+//!   kinds); `x`, `y` are pixels from the content's top left corner.
+//!   Moves and wheel steps go to the window under the pointer; while a
+//!   button is held, moves and its release go to the window it went down
+//!   in (so `x`, `y` may lie outside). Nothing is sent while the screen
+//!   is locked or a panel is open.
 //!
 //! App to shell:
 //! - [`TITLE`]: its window's title, UTF-8.
@@ -45,10 +52,27 @@ pub const TASK: u32 = 4;
 pub const THEME: u32 = 5;
 pub const CLIPBOARD: u32 = 6;
 pub const REFUSED: u32 = 7;
+pub const POINTER: u32 = 8;
 pub const TITLE: u32 = 16;
 pub const COPY: u32 = 17;
 pub const PASTE: u32 = 18;
 pub const NOTIFY: u32 = 19;
+
+/// Kinds of [`POINTER`] message.
+pub mod pointer {
+    /// The pointer moved (to `x`, `y`).
+    pub const MOVE: u8 = 0;
+    /// Button `button` (1 left, 2 right, 3 middle) went down.
+    pub const DOWN: u8 = 1;
+    /// Button `button` went up.
+    pub const UP: u8 = 2;
+    /// The wheel turned `dy` notches (positive: away from the user).
+    pub const WHEEL: u8 = 3;
+    /// The pointer left the window.
+    pub const LEAVE: u8 = 4;
+    /// Bytes of the message's body.
+    pub const SIZE: usize = 16;
+}
 
 /// Most bytes of a notification's text.
 pub const NOTIFY_MAX: usize = 200;

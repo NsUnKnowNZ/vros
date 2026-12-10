@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-vros-app = { path = "../../ui/app" }
+vros-app = { path = "../../ui/app", features = ["pictures"] }
 
 [lints]
 workspace = true
