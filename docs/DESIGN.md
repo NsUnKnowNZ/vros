@@ -209,6 +209,7 @@ Why this combination rather than any one concept alone:
 |---|---|---|
 | **Rail** | always | 4 px left-edge strip, one segment per task, current lit |
 | **Spine** | hold `Super` (peek) | Task list with live totals, system group, clock, connection state |
+| **Keys** | hold `Super` (peek) | Every key the system takes and what it does, bottom right; the same table the shell matches key presses against |
 | **Lens** | hold `Super` (peek); `Super+I` latches it for acting | Annotations on windows + ground strip of windowless processes, with hint letters and verbs |
 | **Command** | `Super+Space` | The one search/command surface (§6.3) |
 | **Switcher** | `Super+Tab` | Most-recently-used windows across all tasks |
@@ -216,8 +217,8 @@ Why this combination rather than any one concept alone:
 | **Notification card** | an app, the store or `vros notify` | One line of text and who sent it, top right, for 5 s (§6.4) |
 | **Lock card** | `Super+Escape`, `vros lock`, the idle lock, start with a password set | The time, the date and the password line, centred on every output; no window shows (§6.7) |
 
-Holding `Super` shows Spine and Lens together as a read-only peek (it's a
-quasimode: releasing returns to work). Latching with `Super+I` keeps it open and
+Holding `Super` shows Spine, Lens and the keys together as a read-only peek
+(it's a quasimode: releasing returns to work). Latching with `Super+I` keeps it open and
 enables hint letters and verbs.
 
 ### 6.2 Keyboard model
@@ -227,7 +228,7 @@ enables hint letters and verbs.
 | Keys | Action |
 |---|---|
 | `Super+Space` | Command surface |
-| `Super` (hold) | Peek: spine + lens |
+| `Super` (hold) | Peek: spine + lens + every key |
 | `Super+I` | Inspect: latch the lens, focused window selected |
 | `` Super+` `` | Log of focused process |
 | `Super+1…9` | Switch to task *n* |
@@ -272,6 +273,18 @@ scopes narrow it:
 | `#` | tasks |
 | `!` | run a command line in a new terminal |
 
+Plain text lists, in this order: apps, actions (lock, close window, new
+task, keys... each with the key that does the same), settings by name,
+tasks, and the files of the home folder. Actions, settings and files
+appear from the second letter. Enter starts the app, runs the action,
+shows the setting with its command, or opens the file in the editor (a
+picture in the viewer).
+
+At a volume's first start the surface shows six lines instead of an empty
+list: what `Super+Space`, holding `Super`, `Super+Enter`, `Super+W` and
+`Super+Escape` do. The next key puts them away for good; `vros welcome`
+shows them again.
+
 Verbs work on whatever matches: `stop`, `limit`, `pin`, `open`, `move`,
 `log`, `why` (shows provenance: who started it, when, with what cause and
 claimed reason).
@@ -307,8 +320,12 @@ above the spine; `vros notifications` lists the last 50. One source shows
 at most one a second (the rest are dropped, counted, and said in its next
 one). A locked screen shows no card.
 
-Still planned: events of the system itself (a service restarted, a limit
-was hit) as notifications, and `#journal` in Command.
+A limit that refuses something is such a line too (M18): the notice says
+whose limit it was (`task1/web`, `task 2`, a service), what and how much,
+and the command that raises it with a number filled in.
+
+Still planned: other events of the system itself (a service restarted) as
+notifications, and `#journal` in Command.
 
 The clock is at the foot of the spine (`14:05  Thu 10 Dec`): the wall
 clock plus the setting `vros clock offset +02:00`; `vros clock` prints it.

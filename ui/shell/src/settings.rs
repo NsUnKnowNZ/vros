@@ -31,6 +31,8 @@ pub struct Settings {
     pub utc_offset: Option<i32>,
     /// Minutes without a key before the screen locks (0: never).
     pub lock_after: Option<u32>,
+    /// The welcome lines were shown and a key followed (M18).
+    pub welcomed: bool,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +42,7 @@ struct FileForm {
     volume: Option<u32>,
     utc_offset: Option<String>,
     lock_after_minutes: Option<u32>,
+    welcomed: Option<bool>,
     #[serde(default)]
     scale: BTreeMap<String, f64>,
     #[serde(default)]
@@ -53,6 +56,7 @@ impl Settings {
         let mut s = Settings {
             theme: f.theme,
             volume: f.volume,
+            welcomed: f.welcomed.unwrap_or(false),
             ..Settings::default()
         };
         if let Some(v) = s.volume
@@ -118,6 +122,9 @@ impl Settings {
         }
         if let Some(n) = self.lock_after {
             let _ = writeln!(out, "lock_after_minutes = {n}");
+        }
+        if self.welcomed {
+            out.push_str("welcomed = true\n");
         }
         if !self.scales.is_empty() {
             out.push_str("\n[scale]\n");
@@ -292,7 +299,10 @@ mod tests {
         assert!(s.record(&set("vros clock offset +02:00")));
         assert!(s.record(&set("vros lock after 10")));
         assert!(!s.record(&set("vros lock")));
+        assert!(!s.to_toml().contains("welcomed"));
+        s.welcomed = true;
         let text = s.to_toml();
+        assert!(text.contains("lock_after_minutes = 10\nwelcomed = true\n"));
         assert!(
             text.contains(
                 "theme = \"paper\"\nvolume = 40\nutc_offset = \"+02:00\"\nlock_after_minutes = 10\n"

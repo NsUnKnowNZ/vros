@@ -82,6 +82,9 @@ struct Apps {
     checked: u32,
     /// Commands may fail (tests of refusals).
     may_fail: bool,
+    /// The home folder's entries, and how often it was listed.
+    home: Vec<command::Entry>,
+    listed: u32,
 }
 
 impl Host for Apps {
@@ -141,6 +144,14 @@ impl Host for Apps {
     }
     fn save_settings(&mut self, text: &str) {
         self.saved.push(text.into());
+    }
+    fn list_dir(&mut self, path: &str) -> Vec<command::Entry> {
+        self.listed += 1;
+        if path == "/volume/home/" {
+            self.home.clone()
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -472,6 +483,11 @@ fn the_lens_peeks_latches_and_runs_verbs_as_commands() {
         s.lens().unwrap().said,
         Some(("vros proc limit task1/term --cpu 10%".into(), "done".into()))
     );
+    // A size after m is a memory limit.
+    lens_type(&mut s, &mut p, &mut h, "m256M");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(h.system[1], "vros proc limit task1/term --memory 256M");
+    h.system.remove(1);
     // The task's letter (after the one window), then k: stop the task.
     lens_type(&mut s, &mut p, &mut h, "sk");
     assert_eq!(h.system[1], "vros task stop 1");
@@ -1052,6 +1068,275 @@ fn a_locked_screen_shows_no_window_and_passes_no_key_until_the_password() {
     let mut s2 = start(&mut p2);
     s2.start_locked(&mut p2, &mut h);
     assert!(s2.locked());
+}
+
+/// M18: `Super+Enter` opens a terminal in the current task, through the
+/// same table holding `Super` shows.
+#[test]
+fn super_enter_opens_a_terminal_and_every_listed_key_is_taken() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, modifier::SUPER, None);
+    assert_eq!(h.launched, [("term".into(), 0, WinId(1))]);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, modifier::SUPER, None);
+    assert_eq!(h.launched.len(), 2);
+    // No app sees a key the table lists (Super belongs to the system).
+    assert!(h.keys.is_empty(), "{:?}", h.keys);
+    // The table has the keys DESIGN.md §6.2 gives the user.
+    let shown: Vec<&str> = keys::lines().map(|l| l.1).collect();
+    for k in [
+        "Super+Space",
+        "Super+Enter",
+        "Super+Tab",
+        "Super+W",
+        "Super+I",
+        "Super+Escape",
+    ] {
+        assert!(shown.contains(&k), "{k} is not shown");
+    }
+}
+
+/// M18: plain text in Command finds actions (with their keys), settings
+/// by name and the home folder's files, and asks no service while typing.
+#[test]
+fn command_finds_actions_settings_and_home_files_by_name() {
+    // Every action's line is a command (or one of the two words the
+    // shell answers itself), and a key named for it is in the key table.
+    for a in command::ACTIONS {
+        assert!(
+            matches!(a.line, ":" | "keys") || Command::parse(a.line).is_ok(),
+            "{}",
+            a.line
+        );
+        assert!(
+            a.key.is_none_or(|k| keys::keys_for(k).is_some()),
+            "{}",
+            a.name
+        );
+    }
+    assert!(command::starts_word("Lock the screen", "lo sc"));
+    assert!(!command::starts_word("lock after", "ter"));
+
+    let mut p = fake();
+    let mut h = Apps {
+        home: vec![
+            command::Entry {
+                name: "letters".into(),
+                dir: true,
+                size: 0,
+            },
+            command::Entry {
+                name: "locks.txt".into(),
+                dir: false,
+                size: 12,
+            },
+            command::Entry {
+                name: "photo.PNG".into(),
+                dir: false,
+                size: 900,
+            },
+        ],
+        may_fail: true,
+        ..Apps::default()
+    };
+    let mut s = start(&mut p);
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    // One character: apps and tasks only, and nothing is listed.
+    type_text(&mut s, &mut p, &mut h, "l");
+    assert_eq!(s.results(), [Item::App(0)]);
+    assert_eq!(h.listed, 0);
+    type_text(&mut s, &mut p, &mut h, "o");
+    let names: Vec<String> = s.rows().into_iter().map(|r| r.name).collect();
+    // (`password` is found by what it does: it "locks the screen".)
+    assert_eq!(names, ["lock", "password", "lock after", "locks.txt"]);
+    assert_eq!(s.rows()[0].detail, "Lock the screen  Super+Escape");
+    assert_eq!(s.rows()[3].detail, "in home  Enter opens it in edit");
+    type_text(&mut s, &mut p, &mut h, "ck");
+    // The home folder was listed once for the whole search, and no
+    // command went to a service.
+    assert_eq!(h.listed, 1);
+    assert_eq!(h.system, Vec::<String>::new());
+    // Enter on the action runs it: no password is set, so it says why.
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(s.command_open());
+    assert!(
+        s.rows()[0].name.contains("vros password"),
+        "{:?}",
+        s.rows()[0].name
+    );
+    // The setting by name: Enter shows it in the settings scope.
+    for _ in 0..4 {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    type_text(&mut s, &mut p, &mut h, "lock");
+    tap(&mut s, &mut p, &mut h, usage::DOWN, 0, None);
+    tap(&mut s, &mut p, &mut h, usage::DOWN, 0, None);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.query(), ":lock after");
+    assert_eq!(s.setting_results(), ["lock after  never"]);
+    // "keys" lists the key table.
+    for _ in 0..11 {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    type_text(&mut s, &mut p, &mut h, "keys");
+    assert_eq!(s.results(), [Item::Action(3)]);
+    // Enter shows the peek (spine, Lens, every key), which the next key
+    // puts away.
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(!s.command_open());
+    assert!(s.lens().is_some_and(|l| !l.latched));
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    assert!(s.lens().is_none() && s.command_open());
+    // A picture of the home folder opens in view; without view installed
+    // the answer says so, with it the app starts with the file's path.
+    type_text(&mut s, &mut p, &mut h, "photo");
+    assert_eq!(s.results(), [Item::Home(2)]);
+    assert_eq!(s.rows()[0].detail, "in home  Enter opens it in view");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(s.command_open() && h.launched.is_empty());
+    assert_eq!(
+        s.rows()[0].name,
+        "photo.PNG opens in view, which is not installed: vros install view"
+    );
+    s.set_store_apps(command::parse_apps("[[app]]\nname = \"view\"\nimage = \"\"\n").unwrap());
+    tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    type_text(&mut s, &mut p, &mut h, "o");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(!s.command_open());
+    assert_eq!(h.launched, [("view".into(), 0, WinId(1))]);
+    // A folder opens in the files scope.
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    type_text(&mut s, &mut p, &mut h, "lett");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.query(), "/volume/home/letters/");
+}
+
+/// A volume's first start shows the welcome lines in Command; the next key
+/// records it in the settings, and `vros welcome` shows them again.
+#[test]
+fn the_first_start_shows_the_welcome_lines_once() {
+    let fonts = || Fonts {
+        sans: Font::new(SANS_TTF).unwrap(),
+        mono: Font::new(MONO_TTF).unwrap(),
+    };
+    let apps = || command::parse_apps("[[app]]\nname = \"term\"\nimage = \"bin/term\"\n").unwrap();
+    let mut p = fake();
+    let mut h = Apps::default();
+    // Command closed at start (a test image): nothing is shown or kept.
+    let mut closed = start(&mut p);
+    assert!(!closed.first_start(&mut p) && !closed.welcoming());
+    // The desktop as it boots: Command open, no settings yet.
+    let mut p = fake();
+    let mut s = Shell::start(&mut p, Tokens::base(), fonts(), apps(), true).unwrap();
+    assert!(s.apply_settings(&mut p, &mut h, "").unwrap().is_empty());
+    assert!(s.first_start(&mut p) && s.welcoming());
+    let rows: Vec<String> = s.rows().into_iter().map(|r| r.name).collect();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0], "Welcome to VROS. Five things to know:");
+    assert_eq!(
+        rows[1],
+        "Super+Space  opens this: type a name to start or find anything"
+    );
+    assert_eq!(
+        rows[5],
+        "Super+Escape  locks the screen, once `vros password` has set one"
+    );
+    // Holding Super is not "a key": the peek can be tried from here.
+    s.handle(
+        &mut p,
+        &mut h,
+        key(usage::LEFT_SUPER, modifier::SUPER, None, true),
+    );
+    let t = p.now + lens::PEEK_NS;
+    s.tick(&mut p, t);
+    assert!(s.lens().is_some_and(|l| !l.latched) && s.command_open());
+    s.handle(&mut p, &mut h, key(usage::LEFT_SUPER, 0, None, false));
+    assert!(s.lens().is_none() && s.command_open());
+    assert!(s.welcoming() && h.saved.is_empty());
+    // Enter puts the lines away and starts nothing; it is recorded.
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(!s.welcoming() && s.command_open() && h.launched.is_empty());
+    assert!(s.rows().is_empty());
+    assert_eq!(h.saved.len(), 1);
+    assert!(h.saved[0].contains("welcomed = true\n"));
+    // The next start reads that and shows nothing; the command still does.
+    let mut p = fake();
+    let mut s = Shell::start(&mut p, Tokens::base(), fonts(), apps(), true).unwrap();
+    let kept = h.saved[0].clone();
+    s.apply_settings(&mut p, &mut h, &kept).unwrap();
+    assert!(!s.first_start(&mut p));
+    let said = run(&mut s, &mut p, &mut h, "vros welcome").unwrap();
+    assert_eq!(said.lines().count(), 6);
+    // A letter typed over the lines starts a search, and is recorded too.
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = Shell::start(&mut p, Tokens::base(), fonts(), apps(), true).unwrap();
+    assert!(s.first_start(&mut p));
+    type_text(&mut s, &mut p, &mut h, "t");
+    assert_eq!(s.query(), "t");
+    assert_eq!(s.rows()[0].name, "term");
+    assert_eq!(h.saved.len(), 1);
+}
+
+/// The Lens lists each count beside its limit, and a refusal's notice
+/// names the limit and the command that raises it.
+#[test]
+fn limits_are_shown_beside_their_use_and_refusals_say_how_to_raise_them() {
+    use lens::{Limits, Raise, refusal_text};
+    use vros_abi::refused;
+    let l = Limits {
+        memory: (12 << 20, 64 << 20),
+        handles: (41, 0),
+        threads: (3, 0),
+        processes: (1, 8),
+    };
+    assert_eq!(
+        l.line(),
+        "memory 12.0 MiB of 64.0 MiB · handles 41 · threads 3 · processes 1 of 8"
+    );
+    // Memory: twice the limit, or what was asked if that is more.
+    assert_eq!(
+        refusal_text(
+            refused::MEMORY,
+            64 << 20,
+            65 << 20,
+            1,
+            Raise::Line("vros proc limit task1/web")
+        ),
+        "refused: its limit of memory is 64.0 MiB. More: vros proc limit task1/web --memory 128M"
+    );
+    assert!(
+        refusal_text(
+            refused::MEMORY,
+            1 << 20,
+            (5 << 20) + 1,
+            1,
+            Raise::Line("vros task limit 2")
+        )
+        .ends_with("vros task limit 2 --memory 6M")
+    );
+    assert_eq!(
+        refusal_text(refused::PROCESSES, 32, 33, 4, Raise::Manifest),
+        "refused (4 times): its limit of processes is 32, set in system/manifest.toml"
+    );
+    assert_eq!(
+        refusal_text(refused::HANDLES, 256, 257, 1, Raise::Unknown),
+        "refused: its limit of handles is 256"
+    );
+    // What the notice proposes is a command.
+    let said = refusal_text(
+        refused::THREADS,
+        8,
+        9,
+        1,
+        Raise::Line("vros proc limit task1/web"),
+    );
+    let line = said.split_once("More: ").unwrap().1;
+    assert_eq!(
+        alloc::format!("{}", Command::parse(line).unwrap()),
+        "vros proc limit task1/web --threads 16"
+    );
 }
 
 #[test]

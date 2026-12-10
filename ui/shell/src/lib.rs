@@ -33,6 +33,7 @@ pub mod command;
 pub mod drawer;
 mod everyday;
 pub mod geometry;
+pub mod keys;
 pub mod lens;
 pub mod lock;
 pub mod model;
@@ -42,7 +43,7 @@ pub mod settings;
 pub use command::{App, Group, Item, Service};
 pub use drawer::LogOf;
 use geometry::Grid;
-use model::{Dir, Model, WinId};
+use model::{Model, WinId};
 pub use vros_command::{Command, Target};
 
 /// A QOI image's size (for wallpapers), or `None` if it is not one.
@@ -84,6 +85,8 @@ const Z_DRAWER: i32 = 1200;
 const Z_LENS: i32 = 1500;
 const Z_COMMAND: i32 = 2000;
 const Z_POINTER: i32 = 3000;
+/// The home folder as the shell lists it (apps with `home` see it as `/`).
+const HOME: &str = "/volume/home/";
 
 /// HID usages (keyboard page) the shell acts on.
 pub mod usage {
@@ -861,6 +864,11 @@ pub struct Shell<'a> {
     /// The files scope's directory and its entries (listed once per
     /// directory typed).
     files: Option<(String, Vec<command::Entry>)>,
+    /// The home folder's entries, listed once two characters are typed
+    /// (plain text finds files by name; M18).
+    home: Option<Vec<command::Entry>>,
+    /// The welcome lines are showing; the next key records that.
+    welcoming: bool,
     /// What the last command run from the Command surface answered.
     answer: Option<Vec<String>>,
     /// The log drawer: whose log, its surface, and the text shown.
@@ -948,6 +956,8 @@ impl<'a> Shell<'a> {
             settings: settings::Settings::default(),
             setting_rows: Vec::new(),
             files: None,
+            home: None,
+            welcoming: false,
             answer: None,
             drawer: None,
             drawer_surface: None,
@@ -1406,6 +1416,30 @@ impl<'a> Shell<'a> {
         &self.query
     }
 
+    /// Shows the welcome lines in the Command surface on a volume's first
+    /// start: when the settings (already read) do not say they were shown,
+    /// and Command is open and untouched. The next key records it.
+    pub fn first_start(&mut self, p: &mut dyn Platform) -> bool {
+        if self.settings.welcomed
+            || self.locked()
+            || self.panel != Panel::Command
+            || !self.query.is_empty()
+            || self.answer.is_some()
+        {
+            return false;
+        }
+        self.answer = Some(keys::welcome());
+        self.welcoming = true;
+        let _ = self.draw_panel(p);
+        self.unsettled = true;
+        true
+    }
+
+    /// Whether the welcome lines are showing.
+    pub fn welcoming(&self) -> bool {
+        self.welcoming
+    }
+
     /// Whether the Command surface is open.
     pub fn command_open(&self) -> bool {
         self.panel == Panel::Command
@@ -1558,6 +1592,51 @@ impl<'a> Shell<'a> {
                             icon: e.map(|e| if e.dir { "folder" } else { "file" }.into()),
                         }
                     }
+                    Item::Action(i) => {
+                        let a = &command::ACTIONS[i];
+                        let key = a.key.and_then(keys::keys_for);
+                        Row {
+                            group: Some(Group::Action),
+                            name: String::from(a.name),
+                            detail: match key {
+                                Some(k) => alloc::format!("{}  {k}", a.what),
+                                None => String::from(a.what),
+                            },
+                            hue: None,
+                            icon: Some("action".into()),
+                        }
+                    }
+                    Item::Named(i) => {
+                        let (name, what) = command::SETTINGS[i];
+                        Row {
+                            group: Some(Group::Setting),
+                            name: String::from(name),
+                            detail: alloc::format!("{what}  Enter shows it"),
+                            hue: None,
+                            icon: Some("setting".into()),
+                        }
+                    }
+                    Item::Home(i) => {
+                        let e = self.home.as_ref().and_then(|h| h.get(i));
+                        Row {
+                            group: Some(Group::File),
+                            name: e.map_or(String::new(), |e| {
+                                alloc::format!("{}{}", e.name, if e.dir { "/" } else { "" })
+                            }),
+                            detail: e.map_or(String::new(), |e| {
+                                if e.dir {
+                                    "folder in home  Enter opens it".into()
+                                } else {
+                                    alloc::format!(
+                                        "in home  Enter opens it in {}",
+                                        command::opener(&e.name)
+                                    )
+                                }
+                            }),
+                            hue: None,
+                            icon: e.map(|e| if e.dir { "folder" } else { "file" }.into()),
+                        }
+                    }
                     Item::App(i) => Row {
                         group: Some(Group::App),
                         name: self.apps[i].name.clone(),
@@ -1637,7 +1716,8 @@ impl<'a> Shell<'a> {
             },
             command::Mode::Search(q) => {
                 let names: Vec<&str> = self.model.tasks.iter().map(|t| t.name.as_str()).collect();
-                command::results(q, &self.apps, &names)
+                let home = self.home.as_deref().unwrap_or(&[]);
+                command::find(q, &self.apps, &names, home)
             }
         }
     }
@@ -1765,8 +1845,10 @@ impl<'a> Shell<'a> {
     /// change (the program may then say so, for screenshots).
     pub fn tick(&mut self, p: &mut dyn Platform, now: u64) -> bool {
         self.everyday_tick(p, now);
+        // Over Command too (the welcome lines say to try it); not over the
+        // switcher or a password being typed.
         if self.lens.is_none()
-            && self.panel == Panel::Closed
+            && matches!(self.panel, Panel::Closed | Panel::Command)
             && self.super_down.is_some_and(|t| now >= t + lens::PEEK_NS)
         {
             self.super_down = None;
@@ -1820,7 +1902,33 @@ impl<'a> Shell<'a> {
             out.push(Rect::new(r.x, r.y + top, r.w, r.h - top));
         }
         out.extend(self.lock_live());
+        // The Lens shows live numbers everywhere but on the peek's keys
+        // card.
+        if let Some(l) = &self.lens {
+            let (w, h) = (self.output.width as i32, self.output.height as i32);
+            if l.latched {
+                out.push(Rect::new(0, 0, w, h));
+            } else {
+                let rail_w = Layout::new(&self.tokens, &self.output).rail.w;
+                let r = lens::keys_rect(&self.tokens, self.output.scale, w, h, rail_w);
+                out.extend([
+                    Rect::new(0, 0, w, r.y),
+                    Rect::new(0, r.y, r.x, r.h),
+                    Rect::new(r.x + r.w, r.y, w - r.x - r.w, r.h),
+                    Rect::new(0, r.y + r.h, w, h - r.y - r.h),
+                ]);
+            }
+        }
         out
+    }
+
+    /// The plain search's action rows as shown (for logs and tests).
+    pub fn action_results(&self) -> Vec<String> {
+        self.rows()
+            .into_iter()
+            .filter(|r| r.group == Some(Group::Action))
+            .map(|r| r.name)
+            .collect()
     }
 
     /// The open drawer's log: how many lines it has and the last one.
@@ -2241,6 +2349,7 @@ impl<'a> Shell<'a> {
                     alloc::format!("{target}")
                 }))
             }
+            Command::Welcome => Ok(keys::welcome().join("\n")),
             Command::Display => Ok(self.display_text(p)),
             Command::Settings => Ok(settings::table(&self.setting_list(host))),
             Command::Clip => Ok(if self.clipboard.is_empty() {
@@ -2925,6 +3034,20 @@ impl<'a> Shell<'a> {
         let sup = k.modifiers & modifier::SUPER != 0;
         let shift = k.modifiers & modifier::SHIFT != 0;
         let is_super = matches!(k.usage, usage::LEFT_SUPER | usage::RIGHT_SUPER);
+        if self.welcoming && k.pressed && !is_super {
+            // Seen: not shown at the next start. Enter (which would start
+            // the first app of the list underneath) only puts them away.
+            self.welcoming = false;
+            self.settings.welcomed = true;
+            host.save_settings(&self.settings.to_toml());
+            if k.usage == usage::ENTER && !sup && self.panel == Panel::Command {
+                self.keep(k.usage);
+                self.answer = None;
+                let _ = self.draw_panel(p);
+                self.unsettled = true;
+                return;
+            }
+        }
         let peeking = self.lens.as_ref().is_some_and(|l| !l.latched);
         if is_super && k.pressed {
             if !k.repeat {
@@ -3028,11 +3151,15 @@ impl<'a> Shell<'a> {
         }
     }
 
-    /// A `Super` combination.
+    /// A `Super` combination: what the key table ([`keys`]) says it does.
     fn command_key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, u: u16, shift: bool) {
+        use keys::Action;
+        let Some(action) = keys::action(u, shift) else {
+            return;
+        };
         let mut changed = false;
-        match u {
-            usage::SPACE => {
+        match action {
+            Action::Command => {
                 let next = if self.panel == Panel::Command {
                     Panel::Closed
                 } else {
@@ -3040,58 +3167,63 @@ impl<'a> Shell<'a> {
                 };
                 self.set_panel(p, next);
             }
-            usage::TAB => {
+            Action::Terminal => {
+                let run = Command::Run {
+                    app: String::from("term"),
+                    task: Some(self.model.current as u32 + 1),
+                    args: Vec::new(),
+                };
+                if let Err((_, why)) = self.execute(p, host, &run) {
+                    self.notify(p, "term", &why);
+                }
+            }
+            Action::Switcher => {
                 let list = self.model.mru.clone();
                 if !list.is_empty() {
                     self.set_panel(p, Panel::Switcher(list));
                 }
             }
-            usage::N => {
+            Action::NewTask => {
                 let _ = self.execute(p, host, &Command::TaskNew);
             }
-            usage::O => {
+            Action::NextOutput => {
                 // The next output (docs/plans/M12.md).
                 if self.screens.len() > 1 {
                     let next = (self.focus + 1) % self.screens.len();
                     self.focus_screen(p, host, next);
                 }
             }
-            usage::ONE..=usage::NINE => {
-                let n = usize::from(u - usage::ONE);
-                if shift {
-                    changed = self.model.move_to_task(n).is_some();
-                } else if n < self.model.tasks.len() && n != self.model.current {
+            Action::ToTask(n) => changed = self.model.move_to_task(n).is_some(),
+            Action::Task(n) => {
+                if n < self.model.tasks.len() && n != self.model.current {
                     let _ = self.execute(p, host, &Command::TaskSwitch(n as u32 + 1));
                 }
             }
-            usage::H | usage::LEFT if shift => changed = self.model.move_window(Dir::Left),
-            usage::L | usage::RIGHT if shift => changed = self.model.move_window(Dir::Right),
-            usage::H | usage::LEFT => changed = self.model.move_focus(Dir::Left),
-            usage::L | usage::RIGHT => changed = self.model.move_focus(Dir::Right),
-            usage::LEFT_BRACKET => changed = self.model.resize(-1),
-            usage::RIGHT_BRACKET => changed = self.model.resize(1),
-            usage::W => {
+            Action::Move(dir) => changed = self.model.move_window(dir),
+            Action::Focus(dir) => changed = self.model.move_focus(dir),
+            Action::Narrow => changed = self.model.resize(-1),
+            Action::Widen => changed = self.model.resize(1),
+            Action::Close => {
                 if let Some(win) = self.model.focused() {
                     host.close(win);
                     changed = self.model.close(win);
                 }
             }
-            usage::I => {
+            Action::Inspect => {
                 self.set_panel(p, Panel::Closed);
                 self.open_lens(p, true);
             }
             // Lock (DESIGN.md §6); without a password it says why not.
-            usage::ESCAPE => {
+            Action::Lock => {
                 if let Err((_, why)) = self.execute(p, host, &Command::Lock) {
                     self.notify(p, "lock", &why);
                 }
             }
-            usage::GRAVE => match (&self.drawer, self.model.focused()) {
+            Action::Log => match (&self.drawer, self.model.focused()) {
                 (Some(_), _) => self.close_drawer(p),
                 (None, Some(win)) => self.open_drawer(p, host, LogOf::Window(win)),
                 (None, None) => {}
             },
-            _ => {}
         }
         if changed {
             self.changed(p, host, true);
@@ -3155,6 +3287,15 @@ impl<'a> Shell<'a> {
             }
         } else {
             self.setting_rows.clear();
+        }
+        // Plain text finds the home folder's files by name once two
+        // characters are typed: one listing per search.
+        let finding = matches!(mode, command::Mode::Search(q)
+            if q.trim().chars().count() >= command::FIND_MIN);
+        if !finding {
+            self.home = None;
+        } else if self.home.is_none() {
+            self.home = Some(host.list_dir(HOME));
         }
         match mode {
             command::Mode::Files(q) => {
@@ -3244,6 +3385,100 @@ impl<'a> Shell<'a> {
                     return;
                 }
                 Some(Command::parse(line).map_err(|e| alloc::format!("{e}")))
+            }
+            Item::Action(i) => {
+                let a = &command::ACTIONS[i];
+                match a.line {
+                    // The settings scope, or the keys as lines.
+                    ":" => {
+                        self.query = String::from(":");
+                        self.selected = 0;
+                        self.refresh_lists(host);
+                    }
+                    "keys" => {
+                        // The peek, as when Super is held: it has room for
+                        // every key, and goes at the next key.
+                        self.set_panel(p, Panel::Closed);
+                        self.open_lens(p, false);
+                        return;
+                    }
+                    line => {
+                        let said = match Command::parse(line) {
+                            Ok(cmd) => match self.execute(p, host, &cmd) {
+                                // Done with nothing to say (a lock, a
+                                // closed window): the panel goes.
+                                Ok(text) if text.is_empty() => {
+                                    if self.panel == Panel::Command {
+                                        self.set_panel(p, Panel::Closed);
+                                    }
+                                    return;
+                                }
+                                Ok(text) => text,
+                                Err((_, why)) => alloc::format!("{line}: {why}"),
+                            },
+                            Err(e) => alloc::format!("{line}: {e}"),
+                        };
+                        // A command that opened its own panel (the
+                        // password prompt) keeps it.
+                        if self.panel != Panel::Command {
+                            return;
+                        }
+                        self.answer = Some(said.lines().map(String::from).collect());
+                    }
+                }
+                let _ = self.draw_panel(p);
+                self.unsettled = true;
+                return;
+            }
+            Item::Named(i) => {
+                // The settings scope, narrowed to it, with its value.
+                self.query = alloc::format!(":{}", command::SETTINGS[i].0);
+                self.selected = 0;
+                self.refresh_lists(host);
+                let _ = self.draw_panel(p);
+                self.unsettled = true;
+                return;
+            }
+            Item::Home(i) => {
+                let Some(e) = self.home.as_ref().and_then(|h| h.get(i)).cloned() else {
+                    return;
+                };
+                if e.dir {
+                    // Into the folder: the files scope shows it.
+                    self.query = alloc::format!("{HOME}{}/", e.name);
+                    self.selected = 0;
+                    self.refresh_lists(host);
+                    let _ = self.draw_panel(p);
+                    self.unsettled = true;
+                    return;
+                }
+                // The app that opens it has to be there: a name that is no
+                // app would run as a package's command, without the file.
+                let app = command::opener(&e.name);
+                if !self.apps.iter().any(|a| a.name == app) {
+                    self.answer = Some(alloc::vec![alloc::format!(
+                        "{} opens in {app}, which is not installed: vros install {app}",
+                        e.name
+                    )]);
+                    let _ = self.draw_panel(p);
+                    self.unsettled = true;
+                    return;
+                }
+                // The app sees the home folder as its root.
+                let run = Command::Run {
+                    app: String::from(app),
+                    task: Some(self.model.current as u32 + 1),
+                    args: alloc::vec![alloc::format!("/{}", e.name)],
+                };
+                match self.execute(p, host, &run) {
+                    Ok(_) => self.set_panel(p, Panel::Closed),
+                    Err((_, why)) => {
+                        self.answer = Some(alloc::vec![alloc::format!("{run}: {why}")]);
+                        let _ = self.draw_panel(p);
+                        self.unsettled = true;
+                    }
+                }
+                return;
             }
             Item::Setting(i) => {
                 // Its command goes in the input: edit the value, Enter runs it.

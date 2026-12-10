@@ -26,6 +26,7 @@ mod m14;
 mod m15;
 mod m16;
 mod m17;
+mod m18;
 mod m7;
 mod m8;
 mod m9;
@@ -1860,6 +1861,12 @@ pub fn run_m15() -> Result<()> {
 /// golden images.
 pub fn run_m17(bless: bool) -> Result<()> {
     m17::run(bless)
+}
+
+/// `cargo xtask test --m18` (docs/plans/M18.md step 8). `bless` replaces
+/// the golden image.
+pub fn run_m18(bless: bool) -> Result<()> {
+    m18::run(bless)
 }
 
 /// `cargo xtask test --m16` (docs/plans/M16.md step 7).

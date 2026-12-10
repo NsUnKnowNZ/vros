@@ -511,6 +511,9 @@ pub mod topic {
     /// What the bootloader started, on any process handle (M15): one
     /// [`BootRecord`](super::BootRecord).
     pub const BOOT: u32 = 14;
+    /// The last times a limit of an account or of one below it refused
+    /// something (M18): [`Refusal`](super::Refusal)s, oldest first.
+    pub const REFUSALS: u32 = 15;
 }
 
 /// Clocks of `clock_get`.
@@ -1275,6 +1278,72 @@ impl ProvenanceRecord {
     pub fn reason_str(&self) -> &str {
         let len = (self.reason_len as usize).min(REASON_MAX);
         core::str::from_utf8(&self.reason[..len]).unwrap_or("?")
+    }
+}
+
+/// What an account's limit refused (`topic::REFUSALS`): which account's
+/// limit, of what, and how far past it the request would have gone. A
+/// repeat of the entry before it (same account and kind) is counted there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Refusal {
+    /// When (the last time, if `count` is more than 1), ns since the
+    /// kernel started.
+    pub time_ns: u64,
+    /// The account whose limit it was.
+    pub account: u64,
+    /// One of the [`refused`] constants.
+    pub kind: u32,
+    /// Times in a row.
+    pub count: u32,
+    /// The limit (bytes, or a count).
+    pub limit: u64,
+    /// What the use would have become.
+    pub wanted: u64,
+    /// The account's name, UTF-8, zero padded.
+    pub name: [u8; 32],
+}
+
+/// What a [`Refusal`] was about.
+pub mod refused {
+    pub const MEMORY: u32 = 1;
+    pub const HANDLES: u32 = 2;
+    pub const THREADS: u32 = 3;
+    pub const PROCESSES: u32 = 4;
+}
+
+impl Refusal {
+    /// Encoded size in bytes.
+    pub const SIZE: usize = 72;
+
+    /// Encodes into `out`.
+    pub fn encode(&self, out: &mut [u8; Self::SIZE]) {
+        Put { out, at: 0 }
+            .u64(self.time_ns)
+            .u64(self.account)
+            .u32(self.kind)
+            .u32(self.count)
+            .u64(self.limit)
+            .u64(self.wanted)
+            .bytes(&self.name);
+    }
+
+    /// Decodes from `bytes`.
+    pub fn decode(bytes: &[u8; Self::SIZE]) -> Self {
+        let mut g = Get { bytes, at: 0 };
+        Self {
+            time_ns: g.u64(),
+            account: g.u64(),
+            kind: g.u32(),
+            count: g.u32(),
+            limit: g.u64(),
+            wanted: g.u64(),
+            name: g.array(),
+        }
+    }
+
+    /// The account's name as text, without padding.
+    pub fn name_str(&self) -> &str {
+        text(&self.name)
     }
 }
 

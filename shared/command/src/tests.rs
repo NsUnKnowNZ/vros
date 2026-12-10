@@ -27,6 +27,12 @@ fn every_form_round_trips() {
         "vros proc log task2/hog",
         "vros proc limit task2/hog --cpu 10%",
         "vros proc limit pid:7 --cpu 12.5%",
+        "vros proc limit task1/web --memory 256M",
+        "vros proc limit task1/web --memory none",
+        "vros proc limit task1/web --cpu none",
+        "vros proc limit task1/web --handles 512",
+        "vros task limit 2 --processes 16",
+        "vros task limit 2 --threads none",
         "vros proc pin task2/hog --cpus 0-1,3",
         "vros proc class task2/hog background",
         "vros proc class task2/hog fair",
@@ -41,6 +47,7 @@ fn every_form_round_trips() {
         "vros audio volume player/music 0%",
         "vros copy /media/stick/data.bin /volume/home/data.bin",
         "vros clip",
+        "vros welcome",
         "vros clip clear",
         "vros clock",
         "vros clock offset +02:00",
@@ -66,7 +73,7 @@ fn values_are_parsed() {
                 name: "hog".into(),
                 nth: 1
             },
-            cpu_permille: 100
+            limit: Limit::Cpu(100)
         }
     );
     assert_eq!(
@@ -210,4 +217,14 @@ fn errors_say_where() {
     assert_eq!(e("vros proc pin task2/hog --cpus 9-2").word, 5);
     assert!(e("vros proc limit task2/hog").message.contains("--cpu"));
     assert_eq!(e("vros proc limit task2/hog --cpu 1.25%").word, 5);
+    assert_eq!(e("vros proc limit task2/hog --memory 256").word, 5);
+    assert_eq!(e("vros proc limit task2/hog --memory 0M").word, 5);
+    assert_eq!(e("vros proc limit task2/hog --handles 0").word, 5);
+    assert_eq!(e("vros proc limit task2/hog --speed 3").word, 4);
+    assert_eq!(
+        Command::parse("vros proc limit task2/hog --memory 2G")
+            .unwrap()
+            .to_string(),
+        "vros proc limit task2/hog --memory 2048M"
+    );
 }

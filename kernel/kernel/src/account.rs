@@ -92,6 +92,52 @@ pub struct Account {
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
+/// How many refusals are remembered.
+const REFUSALS_KEPT: usize = 16;
+
+/// The last things a limit refused (`topic::REFUSALS`): a fixed ring, so
+/// noting one allocates nothing (memory may be what ran out).
+struct Refusals {
+    ring: [vros_abi::Refusal; REFUSALS_KEPT],
+    /// For each entry: its account's id and its ancestors' (0 where there
+    /// are fewer), so a view of part of the tree is shown only its own.
+    chains: [[u64; CHAIN_KEPT]; REFUSALS_KEPT],
+    /// Entries ever added; the newest is at `(added - 1) % REFUSALS_KEPT`.
+    added: usize,
+}
+
+/// How deep an account may be for a view above it to see its refusals
+/// (root, system, a service, a task, an app: five today).
+const CHAIN_KEPT: usize = 8;
+
+const NO_REFUSAL: vros_abi::Refusal = vros_abi::Refusal {
+    time_ns: 0,
+    account: 0,
+    kind: 0,
+    count: 0,
+    limit: 0,
+    wanted: 0,
+    name: [0; 32],
+};
+
+static REFUSALS: SpinLock<Refusals> = SpinLock::new(Refusals {
+    ring: [NO_REFUSAL; REFUSALS_KEPT],
+    chains: [[0; CHAIN_KEPT]; REFUSALS_KEPT],
+    added: 0,
+});
+
+/// The remembered refusals by limits of `within` and the accounts below
+/// it, oldest first.
+pub fn refusals(within: &Account) -> alloc::vec::Vec<vros_abi::Refusal> {
+    let r = REFUSALS.lock();
+    let n = r.added.min(REFUSALS_KEPT);
+    (r.added - n..r.added)
+        .map(|i| i % REFUSALS_KEPT)
+        .filter(|&i| r.chains[i].contains(&within.id))
+        .map(|i| r.ring[i])
+        .collect()
+}
+
 impl Account {
     /// The root account (created on first use, at boot).
     pub fn root() -> Arc<Self> {
@@ -323,6 +369,41 @@ impl Account {
         }
     }
 
+    /// Notes that this account's limit of `kind` (a `vros_abi::refused`
+    /// constant) refused a request that would have made its use `wanted`.
+    /// The same thing again is counted in the entry it made.
+    fn refused(&self, kind: u32, limit: u64, wanted: u64) {
+        let now = vros_keel::clock::now_ns();
+        let mut r = REFUSALS.lock();
+        if r.added > 0 {
+            let last = (r.added - 1) % REFUSALS_KEPT;
+            let e = &mut r.ring[last];
+            if e.account == self.id && e.kind == kind {
+                e.time_ns = now;
+                e.count = e.count.saturating_add(1);
+                e.limit = limit;
+                e.wanted = wanted;
+                return;
+            }
+        }
+        let at = r.added % REFUSALS_KEPT;
+        let mut chain = [0; CHAIN_KEPT];
+        for (slot, a) in chain.iter_mut().zip(self.chain()) {
+            *slot = a.id;
+        }
+        r.chains[at] = chain;
+        r.ring[at] = vros_abi::Refusal {
+            time_ns: now,
+            account: self.id,
+            kind,
+            count: 1,
+            limit,
+            wanted,
+            name: self.name,
+        };
+        r.added += 1;
+    }
+
     fn limit(&self, kind: Count) -> u64 {
         let l = self.limits.lock();
         match kind {
@@ -342,6 +423,12 @@ impl Account {
                 for b in self.chain().take(i + 1) {
                     b.counter(kind).fetch_sub(n, Ordering::AcqRel);
                 }
+                let what = match kind {
+                    Count::Threads => vros_abi::refused::THREADS,
+                    Count::Processes => vros_abi::refused::PROCESSES,
+                    Count::Handles => vros_abi::refused::HANDLES,
+                };
+                a.refused(what, limit, after);
                 return Err(Error::LimitReached);
             }
         }
@@ -373,6 +460,7 @@ impl Account {
                 for b in self.chain().take(i + 1) {
                     b.committed.fetch_sub(bytes, Ordering::AcqRel);
                 }
+                a.refused(vros_abi::refused::MEMORY, limit, after);
                 return Err(Error::OutOfMemory);
             }
         }

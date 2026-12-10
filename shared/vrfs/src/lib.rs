@@ -79,5 +79,24 @@ pub type Id = u64;
 /// The root directory.
 pub const ROOT: Id = 1;
 
+/// For the fuzzer (`cargo xtask fuzz`): gives one block's bytes to every
+/// decoder that normally sits behind a checksum (superblock, tree node
+/// and its items, space map). Whatever the bytes, it only returns.
+#[doc(hidden)]
+pub fn decode_block(block: u64, bytes: &[u8]) {
+    if bytes.len() != BLOCK {
+        return;
+    }
+    let _ = format::Super::decode(bytes);
+    let _ = format::decode_space(block, bytes);
+    if let Ok((_, format::Stored::Leaf(items))) = format::decode_node(block, bytes) {
+        for (_, value) in items {
+            let _ = fs::Stat::decode(&value);
+            let _ = fs::decode_names(&value);
+            let _ = fs::Extent::decode(&value);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

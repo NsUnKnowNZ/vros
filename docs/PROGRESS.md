@@ -830,6 +830,43 @@ has no internet). Not done: scripts (R3), CSS
 beyond hiding, cookies on disk, tabs, file uploads, a drop-down list for
 `<select>` (it steps through its options), a relative mouse.
 
+### Milestone 18: friendly and tested (in progress)
+
+Plan docs/plans/M18.md, branch `m18-friendly`. Steps 1 to 5 are built and
+on main; the random-use test (step 6) and the key-consistency test (step
+7) are not. CI was not waited for (Andre, 2026-12-10: he tests by hand);
+the results below are local, under TCG.
+
+| Check (`cargo xtask test --m18`, two boots) | Result (local TCG) |
+|---|---|
+| A fresh volume's first start shows the welcome lines in Command | PASS: `shell: first start: the welcome lines are shown` |
+| Holding `Super` shows every key and leaves the welcome up | PASS: golden `m18-keys` (the keys card; the rest of the screen is live and blanked) matches exactly |
+| A letter puts the welcome away for good and searches | PASS: `open "lo", settings ["lock after"], actions ["lock", "password"]`; `welcomed = true` kept |
+| `vros welcome` shows the lines again | PASS |
+| The action "keys" shows the peek; the next key puts it away | PASS |
+| `vros task limit 2 --processes 1` answers the counts beside the limit | PASS: `memory 0 KiB · handles 0 · threads 0 · processes 0 of 1` |
+| A second `term` in task 2 does not start; the notice names the limit and its command | PASS: `task 2 refused: its limit of processes is 1. More: vros task limit 2 --processes 2` |
+| `vros proc limit task2/term --memory 64M` answers the app's counts | PASS: `memory 4.0 MiB of 64.0 MiB · handles 13 · threads 1 · processes 1` |
+| `vros notifications` keeps the refusal | PASS |
+| The second start on the same volume shows no welcome | PASS |
+
+Built: `cargo xtask fuzz` (targets html, tls, fat, vrfs, pkg; found and
+fixed a URL host with a colon; about 1.9 million inputs over nine seeds
+found nothing further); one key table used by key matching and by the
+keys card in the peek, `Super+Enter` for a terminal; Command finds apps,
+actions with their keys, settings by name, tasks and the home folder's
+files; the welcome lines and `vros welcome`; limits of memory, handles,
+threads and processes by command and in the Lens; the kernel's list of
+what limits refused (`topic::REFUSALS`) and the shell's notice for each.
+Host tests: `vros-shell` 39, `vros-command`, `vros-abi` 18, `vros-tls`
+10. Also run locally on this code: `--m7`, `--apps` and the base test
+(see the merge note in the thread for their results).
+
+Not done: the random-use test and the fix of the M12 scale-change timing
+check (it fails on most Linux KVM runs in CI: a re-layout at a new scale
+takes 24 to 36 ms there); the key-consistency test; services' own limits
+that are not account limits (display memory per client).
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`

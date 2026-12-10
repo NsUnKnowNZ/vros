@@ -402,3 +402,23 @@ fn usb_endpoints_are_found_per_interface() {
         (0x83, kind::INTERRUPT, 10)
     );
 }
+
+#[test]
+fn a_refusal_reads_back_the_same() {
+    let mut name = [0u8; 32];
+    name[..6].copy_from_slice(b"devmgr");
+    use crate::{Refusal, refused};
+    let r = Refusal {
+        time_ns: 9_000_000_123,
+        account: 7,
+        kind: refused::PROCESSES,
+        count: 3,
+        limit: 32,
+        wanted: 33,
+        name,
+    };
+    let mut bytes = [0u8; Refusal::SIZE];
+    r.encode(&mut bytes);
+    assert_eq!(Refusal::decode(&bytes), r);
+    assert_eq!(r.name_str(), "devmgr");
+}

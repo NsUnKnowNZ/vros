@@ -20,6 +20,10 @@ struct Args {
     scale: f32,
     size: (u32, u32),
     headless: Option<String>,
+    /// With `--headless`: `Super` held, so the frame shows the peek.
+    peek: bool,
+    /// With `--headless`: a first start, so the frame shows the welcome lines.
+    welcome: bool,
 }
 
 fn args() -> Result<Args, String> {
@@ -27,6 +31,8 @@ fn args() -> Result<Args, String> {
         scale: 1.0,
         size: (1920, 1080),
         headless: None,
+        peek: false,
+        welcome: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -47,6 +53,8 @@ fn args() -> Result<Args, String> {
                 );
             }
             "--headless" => a.headless = Some(value()?),
+            "--peek" => a.peek = true,
+            "--welcome" => a.welcome = true,
             other => return Err(format!("unknown argument {other}")),
         }
     }
@@ -55,12 +63,44 @@ fn args() -> Result<Args, String> {
 
 /// The shell's frame at `size` and `scale`, composed without a window.
 pub fn headless_frame(size: (u32, u32), scale: f32) -> Result<Vec<u32>, String> {
+    frame(size, scale, false, false)
+}
+
+/// The frame at start, or (`peek`) with Command closed and `Super` held
+/// long enough for the peek: the spine, the ground strip and the keys.
+fn frame(size: (u32, u32), scale: f32, peek: bool, welcome: bool) -> Result<Vec<u32>, String> {
     let tokens = Tokens::base();
     let background = Paint::from(&tokens.surface.sunken);
     let mut p = HostPlatform::headless(size.0, size.1, scale, background);
     let fonts = fonts()?;
-    let _shell =
+    let mut shell =
         Shell::start(&mut p, tokens, fonts, Vec::new(), true).map_err(|e| format!("{e:?}"))?;
+    if welcome {
+        shell.first_start(&mut p);
+    }
+    if peek {
+        use vros_shell::usage;
+        use vros_ui::platform::modifier;
+        let key = |usage, modifiers, pressed| {
+            Event::Key(vros_ui::platform::Key {
+                usage,
+                modifiers,
+                ch: None,
+                pressed,
+                repeat: false,
+                time_ns: 0,
+            })
+        };
+        shell.handle(&mut p, &mut NoApps, key(usage::ESCAPE, 0, true));
+        shell.handle(&mut p, &mut NoApps, key(usage::ESCAPE, 0, false));
+        shell.handle(
+            &mut p,
+            &mut NoApps,
+            key(usage::LEFT_SUPER, modifier::SUPER, true),
+        );
+        let later = p.now_ns() + 2 * vros_shell::lens::PEEK_NS;
+        shell.tick(&mut p, later);
+    }
     p.request_frame();
     p.next_event(Some(0));
     Ok(p.frame().to_vec())
@@ -91,7 +131,7 @@ fn save_png(path: &str, size: (u32, u32), frame: &[u32]) -> Result<(), String> {
 fn run() -> Result<(), String> {
     let a = args()?;
     if let Some(path) = a.headless {
-        let frame = headless_frame(a.size, a.scale)?;
+        let frame = frame(a.size, a.scale, a.peek, a.welcome)?;
         return save_png(&path, a.size, &frame);
     }
     let tokens = Tokens::base();

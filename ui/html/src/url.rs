@@ -33,11 +33,21 @@ impl Url {
             None => (rest, "/"),
         };
         let authority = authority.rsplit('@').next().unwrap_or(authority);
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((h, p)) if !h.contains(']') || p.is_empty() => (h, p.parse().ok()?),
-            _ => (authority, default),
+        let (host, port) = if authority.starts_with('[') {
+            // An IPv6 address in brackets, then perhaps a port.
+            let end = authority.find(']')?;
+            let port = match &authority[end + 1..] {
+                "" => default,
+                after => after.strip_prefix(':')?.parse().ok()?,
+            };
+            (&authority[..=end], port)
+        } else {
+            match authority.rsplit_once(':') {
+                Some((h, p)) => (h, p.parse().ok()?),
+                None => (authority, default),
+            }
         };
-        if host.is_empty() {
+        if !valid_host(host) {
             return None;
         }
         let path = if path.starts_with('?') {
@@ -80,6 +90,25 @@ impl Url {
             path: normalize(&path),
             ..self.clone()
         })
+    }
+}
+
+/// A host name or address: `[` hex digits, colons and dots `]`, or a
+/// name with none of the characters that separate a URL's parts.
+fn valid_host(host: &str) -> bool {
+    match host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        Some(inside) => {
+            !inside.is_empty()
+                && inside
+                    .chars()
+                    .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+        }
+        None => {
+            !host.is_empty()
+                && !host
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || ":[]@/?#\\".contains(c))
+        }
     }
 }
 

@@ -66,7 +66,7 @@ use vros_rt::{
     AccountLimits, Error, MESSAGE_BYTES_MAX, class, clock_ns, controlproto, env, perm, println,
     rights, signal, storeproto, superproto, topic,
 };
-use vros_shell::lens::{Annotation, Facts, Ground, Usage};
+use vros_shell::lens::{Annotation, Facts, Ground, Raise, Usage};
 use vros_shell::model::{Model, WinId};
 use vros_shell::{
     Answer, App, Arrange, Command, Fail, Fonts, Host, LogOf, PointerAt, Service, Shell, Target,
@@ -201,6 +201,10 @@ struct Apps {
     /// id and by pid, and when that was.
     last_account_cpu: BTreeMap<u64, u64>,
     last_pid_cpu: BTreeMap<u64, u64>,
+    /// The newest limit refusal already looked at (kernel time), and when
+    /// each (account, kind) last got a notice (M18).
+    refusals_seen: u64,
+    refusal_noted: BTreeMap<(u64, u32), u64>,
     last_facts_ns: u64,
     /// The theme's package as a memory object and its length (`None`:
     /// the base theme), sent to every app.
@@ -1212,6 +1216,7 @@ impl Apps {
                 },
                 limit: (l.cpu_budget_ns != 0)
                     .then(|| (l.cpu_budget_ns * 1000 / l.cpu_period_ns.max(1)) as u32),
+                limits: limits_of(&st),
                 paused: st.suspended != 0,
                 background: l.class == class::BACKGROUND,
                 children: Vec::new(),
@@ -1257,6 +1262,10 @@ impl Apps {
         if let Some(view) = self.inspect
             && let Ok(all) = vros_inspect::processes(view)
         {
+            // Every account's counts and limits, to show a service's own.
+            let mut accounts = alloc::vec![vros_rt::AccountStats::default(); 64];
+            let n = sys::account_list(view, &mut accounts).unwrap_or(0);
+            accounts.truncate(n.min(64));
             for r in all
                 .iter()
                 .filter(|r| r.state == vros_rt::state::RUNNING && !in_tasks.contains(&r.pid))
@@ -1270,12 +1279,82 @@ impl Apps {
                     },
                     name,
                     pid: r.pid,
+                    limits: accounts.iter().find(|a| a.id == r.account).map(limits_of),
                 });
             }
         }
         self.last_account_cpu = account_cpu;
         self.last_pid_cpu = pid_cpu;
         facts
+    }
+
+    /// What accounts' limits refused since the last look, as notifications:
+    /// who it is from and the text. One for an account and kind a minute.
+    fn refusals(&mut self, model: &Model) -> Vec<(String, String)> {
+        const AGAIN_NS: u64 = 60_000_000_000;
+        let Some(view) = self.inspect else {
+            return Vec::new();
+        };
+        let mut records = [vros_rt::Refusal::default(); 16];
+        let n = match sys::account_refusals(view, &mut records) {
+            Ok(n) => n,
+            Err(e) => {
+                // Said once: without this, limits refuse in silence.
+                if self.refusals_seen != u64::MAX {
+                    self.refusals_seen = u64::MAX;
+                    println!("shell: refusals by limits cannot be read: {e:?}");
+                }
+                return Vec::new();
+            }
+        };
+        let mut out = Vec::new();
+        let seen = self.refusals_seen;
+        for r in records[..n].iter().filter(|r| r.time_ns > seen) {
+            self.refusals_seen = self.refusals_seen.max(r.time_ns);
+            let key = (r.account, r.kind);
+            if self
+                .refusal_noted
+                .get(&key)
+                .is_some_and(|&at| r.time_ns < at + AGAIN_NS)
+            {
+                continue;
+            }
+            self.refusal_noted
+                .retain(|_, at| r.time_ns < *at + AGAIN_NS);
+            self.refusal_noted.insert(key, r.time_ns);
+            let is =
+                |account: Handle| sys::account_stats(account).is_ok_and(|st| st.id == r.account);
+            let window = self
+                .windows
+                .iter()
+                .find(|(_, w)| is(w.account))
+                .and_then(|(&id, _)| vros_shell::lens::target(model, id));
+            let task = self.accounts.iter().position(|a| a.is_some_and(is));
+            let name = String::from(r.name_str());
+            let (from, line) = match (window, task) {
+                (Some(t), _) => (format!("{t}"), Some(format!("vros proc limit {t}"))),
+                (None, Some(i)) => (
+                    format!("task {}", i + 1),
+                    Some(format!("vros task limit {}", i + 1)),
+                ),
+                (None, None) => (name.clone(), None),
+            };
+            let raise = match &line {
+                Some(l) => Raise::Line(l),
+                None if self
+                    .ask_supervisor(superproto::SERVICES, "")
+                    .is_ok_and(|list| list.lines().any(|l| l.split(' ').next() == Some(&name))) =>
+                {
+                    Raise::Manifest
+                }
+                None => Raise::Unknown,
+            };
+            out.push((
+                from,
+                vros_shell::lens::refusal_text(r.kind, r.limit, r.wanted, r.count, raise),
+            ));
+        }
+        out
     }
 
     /// `vros ps`: the apps the shell started, by task.
@@ -1726,11 +1805,25 @@ impl Host for Apps {
 
     fn system(&mut self, cmd: &Command, model: &Model) -> Answer {
         let failed = |e: Error| (Fail::Failed, format!("{e:?}"));
-        let cpu = |permille: u32| {
-            move |l: &mut AccountLimits| {
-                l.cpu_period_ns = LIMIT_PERIOD_NS;
-                l.cpu_budget_ns = u64::from(permille) * LIMIT_PERIOD_NS / 1000;
-            }
+        use vros_command::Limit;
+        // Sets one limit of an account. A CPU limit answers nothing (as
+        // since M7); the others answer the account's counts beside its
+        // limits, so what is used against the new number shows at once.
+        let set = |account: Handle, limit: Limit| -> Answer {
+            Self::limit(account, |l: &mut AccountLimits| match limit {
+                Limit::Cpu(permille) => {
+                    l.cpu_period_ns = LIMIT_PERIOD_NS;
+                    l.cpu_budget_ns = u64::from(permille) * LIMIT_PERIOD_NS / 1000;
+                }
+                Limit::Memory(mib) => l.memory_commit = mib << 20,
+                Limit::Handles(n) => l.handles = n,
+                Limit::Threads(n) => l.threads = n,
+                Limit::Processes(n) => l.processes = n,
+            })?;
+            Ok(match (limit, sys::account_stats(account)) {
+                (Limit::Cpu(_), _) | (_, Err(_)) => String::new(),
+                (_, Ok(st)) => limits_of(&st).line(),
+            })
         };
         match cmd {
             Command::TaskStop(n) => {
@@ -1752,17 +1845,14 @@ impl Host for Apps {
                 };
                 Ok(format!("task {n}: {ended} process(es) ended, {left} left"))
             }
-            Command::TaskLimit { task, cpu_permille } => {
+            Command::TaskLimit { task, limit } => {
                 let account = self.task_account(*task, model)?;
-                Self::limit(account, cpu(*cpu_permille))
+                set(account, *limit)
             }
             Command::Proc(verb, target) => self.proc(*verb, target, model),
-            Command::Limit {
-                target,
-                cpu_permille,
-            } => {
+            Command::Limit { target, limit } => {
                 let win = self.window_of(target, model)?;
-                Self::limit(self.windows[&win].account, cpu(*cpu_permille))
+                set(self.windows[&win].account, *limit)
             }
             Command::Pin { target, cpus } => {
                 let all = (1u64 << vros_rt::thread::cpus().min(64)).wrapping_sub(1);
@@ -2017,6 +2107,17 @@ fn write_file(path: &str, data: &[u8]) -> Result<(), Error> {
     synced
 }
 
+/// An account's counts beside its limits, for the Lens.
+fn limits_of(st: &vros_rt::AccountStats) -> vros_shell::lens::Limits {
+    let l = st.limits;
+    vros_shell::lens::Limits {
+        memory: (st.committed, l.memory_commit),
+        handles: (st.handles, l.handles),
+        threads: (st.threads, l.threads),
+        processes: (st.processes, l.processes),
+    }
+}
+
 /// Settings from [`vros_shell::settings::FILE`], once the root volume is
 /// there: run again at start (the theme, scales, volume and services last
 /// set). Returns false while the volume is not there yet.
@@ -2251,6 +2352,8 @@ fn run() -> Result<(), &'static str> {
         scratch: alloc::vec![0; MESSAGE_BYTES_MAX],
         last_account_cpu: BTreeMap::new(),
         last_pid_cpu: BTreeMap::new(),
+        refusals_seen: 0,
+        refusal_noted: BTreeMap::new(),
         last_facts_ns: clock_ns(),
         theme: None,
         theme_name: String::from(THEME),
@@ -2321,6 +2424,10 @@ fn run() -> Result<(), &'static str> {
                     if shell.locked() {
                         println!("shell: a password is set: locked");
                     }
+                }
+                // A volume that has not seen a key yet: the welcome lines.
+                if shell.first_start(&mut p) {
+                    println!("shell: first start: the welcome lines are shown");
                 }
                 None
             } else if now >= until {
@@ -2492,6 +2599,11 @@ fn run() -> Result<(), &'static str> {
             if matches!(shell.drawer(), Some(LogOf::Service(_))) {
                 shell.refresh_drawer(&mut p, &mut apps);
             }
+            // What a limit refused since the last look becomes a notice.
+            for (from, text) in apps.refusals(shell.model()) {
+                println!("shell: limit: {from} {text}");
+                shell.notify(&mut p, &from, &text);
+            }
             next_stats = now + STATS_NS;
         }
         if shell.idle_lock_due(now) {
@@ -2538,6 +2650,22 @@ fn run() -> Result<(), &'static str> {
                 drawer
             } else {
                 format!("{drawer}, settings {found:?}")
+            };
+            let actions = shell.action_results();
+            let drawer = if actions.is_empty() {
+                drawer
+            } else {
+                format!("{drawer}, actions {actions:?}")
+            };
+            let drawer = if shell.welcoming() {
+                format!("{drawer}, welcome")
+            } else {
+                drawer
+            };
+            let drawer = match shell.lens() {
+                Some(l) if l.latched => format!("{drawer}, lens"),
+                Some(_) => format!("{drawer}, peek"),
+                None => drawer,
             };
             let drawer = match shell.lock_state() {
                 Some((typed, wrong)) => {

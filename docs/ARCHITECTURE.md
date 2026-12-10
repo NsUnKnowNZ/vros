@@ -355,6 +355,12 @@ a small per-process ring of recent denials, readable with `INSPECT`. That's how
 the UI can say "this app tried to reach the network but has no network
 capability" instead of a silent failure.
 
+What an account's limit refuses (memory, handles, threads, processes) is
+also kept system-wide: the last 16 refusals, each with the account whose
+limit it was, the limit and what the use would have become, readable through
+a view of that account or one above it (`topic::REFUSALS`, M18). The shell turns each into a
+notification that names the limit and the command that raises it.
+
 ### 6.3 IPC
 
 **Channels** carry messages of up to 64 KiB of bytes plus up to 64 handles.

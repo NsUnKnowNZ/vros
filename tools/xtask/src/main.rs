@@ -25,6 +25,7 @@
 mod build;
 mod crates;
 mod disk;
+mod fuzz;
 mod image;
 mod lint;
 mod package;
@@ -205,6 +206,7 @@ fn main() -> ExitCode {
         Some("test") if flag("--apps") => test::run_apps(),
         Some("test") if flag("--browser") => test::run_browser(flag("--bless")),
         Some("test") if flag("--m17") => test::run_m17(flag("--bless")),
+        Some("test") if flag("--m18") => test::run_m18(flag("--bless")),
         Some("test") => test::run(flag("--bless")),
         Some("repro") => build::repro(),
         Some("lint") => lint::run(),
@@ -213,12 +215,13 @@ fn main() -> ExitCode {
         Some("sign-index") => package::sign_index_cmd(&args[1..]),
         Some("serve") => package::serve_cmd(&args[1..]),
         Some("roots") => roots::run(&args[1..]),
+        Some("fuzz") => fuzz::run(&args[1..]),
         Some("shell-host") => shell_host(),
         Some("theme-check") => theme_check(std::env::args().nth(2)),
         Some("sysroot") => sysroot::prepare().map(|_| ()),
         _ => {
             println!(
-                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m8-crash | --m9 | --m10] | run | mkfs <file> [--size MiB] | fsck <file> | test [--bless | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m9 | --m10] | repro | lint | sysroot | theme-check [DIR] | package <dir>... | sign-index <dir> [--key F] | serve <dir> [--port N] | shell-host [--scale S] [--size WxH]>"
+                "usage: cargo xtask <build [--test | --suite | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m8-crash | --m9 | --m10] | run | mkfs <file> [--size MiB] | fsck <file> | test [--bless | --std | --m3 | --m4 | --m5 | --m6 | --m7 | --m8 | --m9 | --m10] | repro | lint | sysroot | theme-check [DIR] | package <dir>... | sign-index <dir> [--key F] | serve <dir> [--port N] | fuzz [TARGET...] [--seconds N] [--seed S] [--replay FILE] [--list] | shell-host [--scale S] [--size WxH]>"
             );
             Ok(())
         }
