@@ -55,7 +55,7 @@ jobs:
       - name: Rebuild the test image for comparison
         run: cargo xtask build --test
       - name: Build the M14 test packages for comparison
-        run: cargo xtask package packages/hello packages/notes packages/edit packages/files packages/tools packages/view && cargo xtask package-base
+        run: cargo xtask package packages/hello packages/notes packages/edit packages/files packages/tools packages/view packages/web && cargo xtask package-base
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -105,7 +105,7 @@ jobs:
           VROS_ACCEL: tcg
           VROS_TEST_TIMEOUT: "90"
       - name: Build the M14 test packages for comparison
-        run: cargo xtask package packages/hello packages/notes packages/edit packages/files packages/tools packages/view && cargo xtask package-base
+        run: cargo xtask package packages/hello packages/notes packages/edit packages/files packages/tools packages/view packages/web && cargo xtask package-base
       - uses: actions/upload-artifact@v4
         if: always()
         with:

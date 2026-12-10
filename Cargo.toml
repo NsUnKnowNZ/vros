@@ -46,6 +46,7 @@ members = [
     "packages/files",
     "packages/tools",
     "packages/view",
+    "packages/web",
     "user/net",
     "user/input",
     "user/input-virtio",

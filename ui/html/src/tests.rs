@@ -107,3 +107,27 @@ fn urls() {
     );
     assert_eq!(Url::parse("ftp://x"), None);
 }
+
+#[test]
+fn http_answers() {
+    let r = crate::http::parse(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: 5\r\n\r\nhello world",
+    )
+    .unwrap();
+    assert_eq!((r.status, r.body.as_slice()), (200, &b"hello"[..]));
+    assert_eq!(r.content_type, "text/html; charset=utf-8");
+    let r = crate::http::parse(
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n7;x=1\r\n, world\r\n0\r\n\r\n",
+    )
+    .unwrap();
+    assert_eq!(r.body, b"hello, world");
+    let r = crate::http::parse(b"HTTP/1.0 302 Found\r\nLocation: /next\r\n\r\n").unwrap();
+    assert_eq!(r.redirect(), Some("/next"));
+    assert!(crate::http::parse(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nshort").is_err());
+    assert!(crate::http::parse(b"SSH-2.0\r\n\r\n").is_err());
+    let r = crate::http::parse(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=iso-8859-1\r\n\r\ncaf\xe9",
+    )
+    .unwrap();
+    assert_eq!(r.text(), "caf\u{e9}");
+}

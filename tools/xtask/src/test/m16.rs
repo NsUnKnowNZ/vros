@@ -11,6 +11,9 @@
 //!   edit -- /hello.txt` through `control`).
 //! - `view`: shows a picture copied from the stick
 //!   (`vros run view -- /pic.png`).
+//! - `web`: loads a page from a server on the host (10.0.2.2 to the
+//!   guest), follows a link by its hint letters (a redirect to a chunked
+//!   page), goes back, and refuses an HTTPS address with the reason.
 //!
 //! Screens of each app are kept in `build/m16-<app>.png` (not compared:
 //! they are for looking at).
@@ -20,12 +23,14 @@ use super::m14::{answer, drive, has, line_steps, plug_stick};
 use super::{Check, accel_label, print_report, session_report};
 use crate::screen::Rgb;
 use crate::{Result, build, package, qemu, root, volume};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::Path;
 
 type Step = super::m13::Step;
 
 /// The M16 packages.
-const PACKAGES: [&str; 4] = ["edit", "files", "tools", "view"];
+const PACKAGES: [&str; 5] = ["edit", "files", "tools", "view", "web"];
 
 /// The repository on the stick: (path, bytes).
 fn repository() -> Result<Vec<(String, Vec<u8>)>> {
@@ -91,6 +96,62 @@ fn answered_exec(line: &str) -> Box<dyn Fn(&str) -> bool> {
     Box::new(move |l: &str| l.contains(&at) && (l.contains("answered:") || l.contains("refused:")))
 }
 
+/// The pages `web` reads: `/` links to `/moved`, which redirects to
+/// `/page2.html`, sent chunked.
+const INDEX: &str = "<!doctype html><html><head><title>VROS test page</title>\
+<style>p { color: red }</style></head><body><h1>Hello from the host</h1>\
+<p>This page came over <b>plain HTTP</b> to <code>web</code>, a browser written for VROS.</p>\
+<ul><li><a href=\"/moved\">The second page</a> (a redirect)</li>\
+<li><a href=\"https://example.com/\">A secure page</a></li>\
+<li><a href=\"page2.html\">The second page again</a></li></ul>\
+<blockquote>Pages are blocks of text and links: no scripts, no styles.</blockquote>\
+<pre>fn main() {\n    println!(\"hello\");\n}</pre><hr><p>The end.</p></body></html>";
+const PAGE2: &str = "<html><head><title>Second page</title></head><body><h2>Second page</h2>\
+<p>Sent in chunks. <a href=\"/\">Back to the start</a>.</p></body></html>";
+
+/// Serves [`INDEX`] and [`PAGE2`] on a free port of 127.0.0.1; the port.
+fn web_server() -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("cannot listen: {e}"))?;
+    let port = listener.local_addr().map_err(|e| format!("{e}"))?.port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(match stream.try_clone() {
+                Ok(s) => s,
+                Err(_) => continue,
+            });
+            let mut first = String::new();
+            let _ = reader.read_line(&mut first);
+            loop {
+                let mut h = String::new();
+                if reader.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                    break;
+                }
+            }
+            let target = first.split_whitespace().nth(1).unwrap_or("");
+            let answer = match target {
+                "/" => format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{INDEX}",
+                    INDEX.len()
+                ),
+                "/moved" => "HTTP/1.1 302 Found\r\nLocation: /page2.html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                "/page2.html" => {
+                    let mut a = String::from(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+                    );
+                    for part in PAGE2.as_bytes().chunks(40) {
+                        a.push_str(&format!("{:x}\r\n{}\r\n", part.len(), String::from_utf8_lossy(part)));
+                    }
+                    a + "0\r\n\r\n"
+                }
+                _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+            };
+            let mut s = stream;
+            let _ = s.write_all(answer.as_bytes());
+        }
+    });
+    Ok(port)
+}
+
 fn keep_png(ppm: &Path, name: &str) {
     if let Some(rgb) = std::fs::read(ppm)
         .ok()
@@ -100,7 +161,7 @@ fn keep_png(ppm: &Path, name: &str) {
     }
 }
 
-const INSTALL: &str = "vros install edit files tools view --from /media/stick/repo";
+const INSTALL: &str = "vros install edit files tools view web --from /media/stick/repo";
 const COPY: &str = "vros copy /media/stick/pic.png /volume/home/pic.png";
 /// What is typed in the terminal, and the line the shell logs for it.
 const TERM: [&str; 7] = [
@@ -127,7 +188,8 @@ pub fn run() -> Result<()> {
     qemu::set_usb(Some(qemu::Usb {
         stick: Some(stick.clone()),
     }));
-    let result = scenario(&image);
+    let port = web_server()?;
+    let result = scenario(&image, port);
     qemu::set_disks(Vec::new());
     qemu::set_usb(None);
     let (report, ok) = result?;
@@ -140,7 +202,7 @@ pub fn run() -> Result<()> {
     }
 }
 
-fn scenario(image: &build::Image) -> Result<(String, bool)> {
+fn scenario(image: &build::Image, port: u16) -> Result<(String, bool)> {
     let mut steps: Vec<Step> = vec![(
         settled("command open"),
         vec!["sleep:500".into(), plug_stick()],
@@ -235,6 +297,43 @@ fn scenario(image: &build::Image) -> Result<(String, bool)> {
         k.extend(open_command());
         k
     }));
+    // web: a page from the host, a link by its letters, back, HTTPS.
+    let site = format!("http://10.0.2.2:{port}");
+    let (web_ppm, web_dump) = dump("m16-web");
+    let (web2_ppm, web2_dump) = dump("m16-web2");
+    steps.push((
+        settled("command open \"\""),
+        command(&format!("vros run web -- {site}/")),
+    ));
+    steps.push((
+        has(&format!("web: loaded {site}/ (")),
+        vec!["sleep:1000".into(), super::qmp_keys(&["esc"], 40)],
+    ));
+    steps.push((settled("command closed"), {
+        let mut k = vec!["sleep:2000".into(), web_dump];
+        k.extend(typed("f"));
+        k.push("sleep:500".into());
+        k.push(web2_dump);
+        k.extend(typed("a"));
+        k
+    }));
+    steps.push((has(&format!("web: loaded {site}/page2.html (")), {
+        let mut k = vec!["sleep:1000".into()];
+        k.extend(typed("H"));
+        k
+    }));
+    steps.push((has(&format!("web: back to {site}/")), {
+        let mut k = vec!["sleep:1500".into()];
+        k.extend(typed("o"));
+        k.extend(typed("https://example.com"));
+        k.push(super::qmp_keys(&["ret"], 40));
+        k
+    }));
+    steps.push((has("HTTPS pages need TLS"), {
+        let mut k = vec!["sleep:500".into()];
+        k.extend(open_command());
+        k
+    }));
     steps.push((settled("command open \"\""), quit()));
     let (s, at, n) = drive(image, steps, 300)?;
     for (ppm, name) in [
@@ -242,6 +341,8 @@ fn scenario(image: &build::Image) -> Result<(String, bool)> {
         (&term_ppm, "m16-term"),
         (&files_ppm, "m16-files"),
         (&view_ppm, "m16-view"),
+        (&web_ppm, "m16-web"),
+        (&web2_ppm, "m16-web-hints"),
     ] {
         keep_png(ppm, name);
     }
@@ -256,7 +357,7 @@ fn scenario(image: &build::Image) -> Result<(String, bool)> {
     });
     let approve = answer(&s, "vros approve");
     checks.push(Check {
-        name: "approved (display, home, control)",
+        name: "approved (display, home, control, network)",
         ok: approve.contains("generation 1 is current"),
         detail: approve,
     });
@@ -333,6 +434,34 @@ fn scenario(image: &build::Image) -> Result<(String, bool)> {
         name: "view shows the picture from the stick (640x400)",
         ok: view.contains("view: /pic.png 640x400"),
         detail: view,
+    });
+    let web = lines(&s, "web: ").join(" / ");
+    let loaded = |page: &str| lines(&s, &format!("web: loaded {site}{page} (")).len();
+    checks.push(Check {
+        name: "web loads a page over HTTP from the host (title, 3 links)",
+        ok: web.contains(&format!(
+            "web: loaded {site}/ (title VROS test page, 3 links"
+        )),
+        detail: web.clone(),
+    });
+    checks.push(Check {
+        name: "f a follows the first link; the redirect leads to a chunked page",
+        ok: web.contains(&format!("web: following link 1 to {site}/moved"))
+            && web.contains(&format!(
+                "web: loaded {site}/page2.html (title Second page, 1 links"
+            )),
+        detail: String::new(),
+    });
+    checks.push(Check {
+        name: "H goes back and loads the first page again",
+        ok: web.contains(&format!("web: back to {site}/")) && loaded("/") == 2,
+        detail: format!("{} loads of /", loaded("/")),
+    });
+    checks.push(Check {
+        name: "an HTTPS address is refused with the reason",
+        ok: web
+            .contains("https://example.com/: HTTPS pages need TLS, which VROS does not have yet"),
+        detail: String::new(),
     });
     checks.push(Check {
         name: "the boot reached every step",

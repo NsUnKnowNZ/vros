@@ -9,6 +9,7 @@
 extern crate alloc;
 
 mod entities;
+pub mod http;
 pub mod url;
 
 use alloc::string::{String, ToString};

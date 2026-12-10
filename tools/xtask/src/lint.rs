@@ -227,7 +227,7 @@ fn clippy() -> Result<()> {
     let std_run: (&[&str], &str, &[&str]) = (
         &[
             "stdcheck", "fs", "m3exit", "mkfs", "m8check", "m9check", "theme", "store", "hello",
-            "notes", "vros-app", "edit", "files", "tools", "view",
+            "notes", "vros-app", "edit", "files", "tools", "view", "web",
         ],
         &user_target,
         &[
