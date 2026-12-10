@@ -500,13 +500,17 @@ fn scenario(image: &build::Image, disk: &Path) -> Result<bool> {
 
     // Boot 13: Space held at power-on; 0 in the menu.
     {
+        // From the firmware's first line on, as a held key repeats: under
+        // KVM the bootloader looks a few milliseconds after "BdsDxe:
+        // loading", sooner than presses that wait for that line arrive.
+        // Spaces in the menu itself are ignored.
         let mut spaces = Vec::new();
-        for _ in 0..40 {
-            spaces.push(super::qmp_keys(&["spc"], 30));
-            spaces.push("sleep:50".to_string());
+        for _ in 0..150 {
+            spaces.push(super::qmp_keys(&["spc"], 15));
+            spaces.push("sleep:15".to_string());
         }
         let steps: Vec<Step> = vec![
-            (has("BdsDxe: loading"), spaces),
+            (has("BdsDxe"), spaces),
             (
                 has("VROS boot menu"),
                 vec![
