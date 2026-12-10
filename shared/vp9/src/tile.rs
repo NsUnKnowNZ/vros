@@ -967,9 +967,15 @@ impl<'a> TileDecoder<'a> {
         if joint == MV_JOINT_HNZVZ || joint == MV_JOINT_HNZVNZ {
             diff[1] = self.read_mv_component(d, 1, use_hp);
         }
+        let sum = [i32::from(best.row) + diff[0], i32::from(best.col) + diff[1]];
+        // The format requires these to stay inside 15 bits.
+        #[cfg(feature = "generate")]
+        if sum.iter().any(|v| !(-(1 << 14) < *v && *v < (1 << 14) - 1)) {
+            recon::OUT_OF_RANGE.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
         Mv {
-            row: (i32::from(best.row) + diff[0]) as i16,
-            col: (i32::from(best.col) + diff[1]) as i16,
+            row: sum[0] as i16,
+            col: sum[1] as i16,
         }
     }
 
@@ -1293,6 +1299,8 @@ impl<'a> TileDecoder<'a> {
         tx_sz: usize,
         block_idx: usize,
     ) -> bool {
+        #[cfg(feature = "generate")]
+        d.calm(true);
         let b = &self.b;
         let seg_eob = 16usize << (tx_sz << 1);
         // get_scan
@@ -1428,7 +1436,7 @@ impl<'a> TileDecoder<'a> {
                 coef += i32::from(bit) << (usize::from(num_extra) - 1 - e);
             }
             let q = if pos == 0 { dc_q } else { ac_q };
-            let value = (coef.wrapping_mul(q)) >> dq_shift;
+            let value = recon::fits((coef.wrapping_mul(q)) >> dq_shift);
             coefs[pos] = if d.read(128) { -value } else { value };
             last_row = last_row.max(pos / n);
             check_eob = true;
@@ -1450,6 +1458,8 @@ impl<'a> TileDecoder<'a> {
             );
             recon::add_residual(&mut self.cur.planes[plane], start_x, start_y, n, &coefs[..n * n]);
         }
+        #[cfg(feature = "generate")]
+        d.calm(false);
         nonzero
     }
 

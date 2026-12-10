@@ -435,9 +435,7 @@ fn update_mv_prob(d: &mut BoolDecoder, prob: &mut u8) {
 
 /// Reads the compressed header: the transform mode, the reference mode,
 /// and the changes to `probs`.
-pub fn compressed(data: &[u8], h: &mut Header, probs: &mut Probs) -> Result<(), Error> {
-    let mut d = BoolDecoder::new(data).ok_or(Error::Invalid("compressed header marker"))?;
-    let d = &mut d;
+pub fn compressed(d: &mut BoolDecoder, h: &mut Header, probs: &mut Probs) -> Result<(), Error> {
     // read_tx_mode
     if h.lossless {
         h.tx_mode = ONLY_4X4;

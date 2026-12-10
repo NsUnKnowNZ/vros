@@ -28,6 +28,8 @@ extern crate alloc;
 mod bits;
 mod consts;
 mod frame;
+#[cfg(feature = "generate")]
+mod generate;
 mod header;
 mod loopfilter;
 mod probs;
@@ -47,6 +49,8 @@ use header::{Kept, LoopFilter, Segmentation};
 use probs::{Counts, Probs};
 use tile::{Reference, Setup, TileDecoder};
 
+#[cfg(feature = "generate")]
+pub use bits::Rng;
 pub use frame::{Frame, Plane};
 
 /// Why a chunk could not be decoded.
@@ -153,7 +157,38 @@ pub mod seen {
 /// 8192 x 4320.
 pub const PIXELS_MAX: usize = 8192 * 4320;
 
+/// What a frame being written (the `generate` feature) is made from, and
+/// its coded parts as they come to be. Without the feature there is no
+/// such thing.
+#[cfg(feature = "generate")]
+use generate::Made;
+#[cfg(not(feature = "generate"))]
+type Made = core::convert::Infallible;
+
+/// The decoder of one coded part: of `data`, or one that makes its bits
+/// up when a frame is being written.
+fn open<'d>(data: &'d [u8], made: &mut Option<&mut Made>) -> Option<BoolDecoder<'d>> {
+    #[cfg(feature = "generate")]
+    if let Some(made) = made {
+        return Some(BoolDecoder::scripted(made.script()));
+    }
+    let _ = made;
+    BoolDecoder::new(data)
+}
+
+/// Ends a coded part: when a frame is being written, keeps the part's
+/// data.
+fn close(d: BoolDecoder, made: &mut Option<&mut Made>) {
+    #[cfg(feature = "generate")]
+    if let Some(made) = made {
+        made.parts.push(d.written());
+        return;
+    }
+    let _ = (d, made);
+}
+
 /// A VP9 decoder: everything the format keeps from one frame to the next.
+#[derive(Clone)]
 pub struct Decoder {
     pixels_max: usize,
     /// The eight reference slots.
@@ -261,13 +296,13 @@ impl Decoder {
                     rest = after;
                     // A frame of no bytes is a skipped frame.
                     if !frame.is_empty() {
-                        self.frame(frame, shown)?;
+                        self.frame(frame, shown, None)?;
                     }
                 }
                 return Ok(());
             }
         }
-        self.frame(chunk, shown)
+        self.frame(chunk, shown, None)
     }
 
     /// The parts of the format a frame's headers show.
@@ -297,8 +332,14 @@ impl Decoder {
         flags.iter().filter(|f| f.0).fold(0, |all, f| all | f.1)
     }
 
-    /// Section 6.1: one frame.
-    fn frame(&mut self, data: &[u8], shown: &mut Vec<Arc<Frame>>) -> Result<(), Error> {
+    /// Section 6.1: one frame. When a frame is being written (`made`),
+    /// `data` is its uncompressed header alone.
+    fn frame(
+        &mut self,
+        data: &[u8],
+        shown: &mut Vec<Arc<Frame>>,
+        mut made: Option<&mut Made>,
+    ) -> Result<(), Error> {
         let mut reset = false;
         // The header changes the kept loop filter and segmentation
         // settings as it reads, so a header that fails half way must not
@@ -326,9 +367,14 @@ impl Decoder {
             return Err(Error::TooLarge);
         }
         let after_headers = h.uncompressed_size + h.header_size;
-        if after_headers > data.len() {
+        if made.is_none() && after_headers > data.len() {
             return Err(Error::Truncated);
         }
+        let (compressed, tile_data) = if made.is_none() {
+            (&data[h.uncompressed_size..after_headers], &data[after_headers..])
+        } else {
+            (&data[..0], &data[..0])
+        };
 
         // The references of an inter frame.
         let mut refs: [Option<Reference>; 3] = [None, None, None];
@@ -392,7 +438,9 @@ impl Decoder {
 
         // The compressed header: changes to the probabilities.
         let mut probs = self.saved[h.frame_context_idx].clone();
-        header::compressed(&data[h.uncompressed_size..after_headers], &mut h, &mut probs)?;
+        let mut d = open(compressed, &mut made).ok_or(Error::Invalid("compressed header start"))?;
+        header::compressed(&mut d, &mut h, &mut probs)?;
+        close(d, &mut made);
 
         // Section 8.6.1: the quantiser steps of each segment.
         let mut quant = [[0i32; 4]; 8];
@@ -445,11 +493,11 @@ impl Decoder {
                 (((n * sbs) >> log2) << 3).min(mis)
             };
             let seen = &mut self.seen;
-            let mut rest = &data[after_headers..];
+            let mut rest = tile_data;
             for tile_row in 0..tile_rows {
                 for tile_col in 0..tile_cols {
                     let last = tile_row == tile_rows - 1 && tile_col == tile_cols - 1;
-                    let tile = if last {
+                    let tile = if last || made.is_some() {
                         rest
                     } else {
                         let Some((size, after)) = rest.split_first_chunk::<4>() else {
@@ -463,7 +511,7 @@ impl Decoder {
                         rest = after;
                         tile
                     };
-                    let mut d = BoolDecoder::new(tile).ok_or(Error::Invalid("tile start"))?;
+                    let mut d = open(tile, &mut made).ok_or(Error::Invalid("tile start"))?;
                     tiles.decode_tile(
                         &mut d,
                         offset(tile_row, mi_rows, h.tile_rows_log2),
@@ -472,6 +520,7 @@ impl Decoder {
                         offset(tile_col + 1, mi_cols, h.tile_cols_log2),
                     )?;
                     *seen |= tiles.seen;
+                    close(d, &mut made);
                 }
             }
         }

@@ -6,7 +6,18 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Lets the decoder write streams as well as read them: it decodes from
+# made-up choices and records them as the data that says the same. Used
+# only to make test streams that reach every part of the format (see
+# tests/README.md); never part of VROS itself.
+generate = []
+
 [dependencies]
 
 [lints]
 workspace = true
+
+[[example]]
+name = "generate"
+required-features = ["generate"]

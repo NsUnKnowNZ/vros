@@ -6,6 +6,23 @@ use crate::consts::*;
 use crate::frame::Plane;
 use crate::tables::{COS64_LOOKUP, SUBPEL_FILTERS};
 
+/// Set when a value left the range the format requires of a stream (16
+/// bits in the transforms, 15 in motion vectors): the generator then
+/// throws the frame away, because decoders may differ on such streams.
+#[cfg(feature = "generate")]
+pub static OUT_OF_RANGE: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Where the specification requires a value to fit in 16 bits.
+#[inline(always)]
+pub fn fits(v: i32) -> i32 {
+    #[cfg(feature = "generate")]
+    if i32::from(v as i16) != v {
+        OUT_OF_RANGE.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+    v
+}
+
 #[inline]
 fn round2(x: i32, n: u32) -> i32 {
     x.wrapping_add(1 << (n - 1)) >> n
@@ -46,8 +63,8 @@ fn bfly(t: &mut [i32], a: usize, b: usize, angle: i32, flip: bool) {
     let (ta, tb) = (i64::from(t[a]), i64::from(t[b]));
     let x = ta * cos64(angle) - tb * sin64(angle);
     let y = ta * sin64(angle) + tb * cos64(angle);
-    t[a] = round2_64(x, 14);
-    t[b] = round2_64(y, 14);
+    t[a] = fits(round2_64(x, 14));
+    t[b] = fits(round2_64(y, 14));
     if flip {
         t.swap(a, b);
     }
@@ -57,8 +74,8 @@ fn bfly(t: &mut [i32], a: usize, b: usize, angle: i32, flip: bool) {
 fn had(t: &mut [i32], a: usize, b: usize, flip: bool) {
     let (a, b) = if flip { (b, a) } else { (a, b) };
     let (x, y) = (t[a], t[b]);
-    t[a] = x.wrapping_add(y);
-    t[b] = x.wrapping_sub(y);
+    t[a] = fits(x.wrapping_add(y));
+    t[b] = fits(x.wrapping_sub(y));
 }
 
 /// Section 8.7.1.3 on the already permuted `t` of length `1 << n`.
@@ -159,15 +176,16 @@ fn iadst4(t: &mut [i32]) {
     let s5 = SINPI_2_9 * t3;
     let s6 = SINPI_4_9 * t3;
     let v = t0 - t2 + t3;
+    fits(v as i32);
     let s7 = SINPI_3_9 * v;
     let x0 = s0 + s3 + s5;
     let x1 = s1 - s4 - s6;
     let x2 = s7;
     let x3 = s2;
-    t[0] = round2_64(x0 + x3, 14);
-    t[1] = round2_64(x1 + x3, 14);
-    t[2] = round2_64(x2, 14);
-    t[3] = round2_64(x0 + x1 - x3, 14);
+    t[0] = fits(round2_64(x0 + x3, 14));
+    t[1] = fits(round2_64(x1 + x3, 14));
+    t[2] = fits(round2_64(x2, 14));
+    t[3] = fits(round2_64(x0 + x1 - x3, 14));
 }
 
 /// `SB( a, b, angle, 1 )`: a rotation into the wider array, flipped.
@@ -179,8 +197,8 @@ fn sb(t: &[i32], s: &mut [i64], a: usize, b: usize, angle: i32) {
 
 /// `SH( a, b )`.
 fn sh(t: &mut [i32], s: &[i64], a: usize, b: usize) {
-    t[a] = round2_64(s[a] + s[b], 14);
-    t[b] = round2_64(s[a] - s[b], 14);
+    t[a] = fits(round2_64(s[a] + s[b], 14));
+    t[b] = fits(round2_64(s[a] - s[b], 14));
 }
 
 /// Section 8.7.1.4.
@@ -307,10 +325,10 @@ fn iwht(t: &mut [i32], shift: u32) {
     c = e.wrapping_sub(c);
     a = a.wrapping_sub(b);
     d = d.wrapping_add(c);
-    t[0] = a;
-    t[1] = b;
-    t[2] = c;
-    t[3] = d;
+    t[0] = fits(a);
+    t[1] = fits(b);
+    t[2] = fits(c);
+    t[3] = fits(d);
 }
 
 /// Section 8.7.2: the 2D inverse transform of the `1 << n` square block
