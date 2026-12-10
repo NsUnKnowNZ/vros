@@ -1,6 +1,8 @@
 # VROS Roadmap
 
-Status: **proposal, awaiting approval** (2026-12-08).
+Status: M0 to M16 approved 2026-12-08; the daily driver plan (M17 to M21,
+H0, release 0.2, self-hosting S1 to S4) approved 2026-12-10 with decisions
+R1 to R9 as recommended (listed at the end).
 
 Milestones run from first boot to a complete desktop in QEMU, then on real
 hardware. Each has a scope, an **exit criterion that is a test**, and the targets
@@ -275,6 +277,49 @@ page over HTTP, follows a link by its letters through a redirect to a
 chunked page, goes back, and refuses HTTPS with the reason; the default
 image's metrics stay within their targets.
 
+### M17: Everyday basics (M)
+**Scope:** copy and paste between apps (one clipboard owned by the shell,
+read only on a key press); clock and notifications in the rail; login and
+screen lock with a password; keyboard layouts and fonts for Latin and
+Cyrillic text (R4: English, Romanian, Russian).
+**Exit criterion:** copy in `edit` and paste into `web`'s address line; lock
+and unlock with the password, and a wrong password does not unlock; switch
+layout and type text in each chosen layout, golden screenshots match.
+
+### M18: Trust and speed (M)
+**Scope:** encrypted home folder with a key from the login password, using
+the CPU's AES instructions (R9; the system store stays signed and
+unencrypted); the IPC speed-up (PCID and a direct call path, first pass
+parked on branch `ipc-fast`); the postponed soak run.
+**Exit criterion:** IPC round trip at most 2 µs on KVM; the M8 crash test
+passes on the encrypted home; a wrong password reads nothing; a 3 hour soak
+with no crash and RAM growth under 1% after the first hour.
+
+### M19: Software supply (M)
+**Scope:** an online package repository over HTTPS with the M14 signed index,
+hosted on GitHub Releases (R7); `vros update` moves to a new generation;
+a WebAssembly runtime package, wasmi with WASI preview 1 (R6), so programs
+in other languages run sandboxed with package permissions.
+**Exit criterion:** update from the online repository and roll back across
+reboots; a tampered package is refused; a Wasm program can read only the
+folder it was granted.
+
+### M20: Documents and media (M)
+**Scope:** a PDF viewer (text and images), a music player, more picture
+formats in `view`; own decoders for WAV, FLAC, MP3, PNG, baseline JPEG and
+a PDF subset (R5). No AAC or video.
+**Exit criterion:** a fixed set of PDFs renders to golden images; a music
+file plays to QEMU's audio capture with no gaps; each picture format matches
+its golden image.
+
+### M21: Better web (L)
+**Scope:** a CSS subset (colours, fonts, spacing, block and inline layout,
+simple flex), images, forms (GET and POST), cookies, downloads, compressed
+responses, AES-GCM in TLS. No JavaScript (R3; revisited after M21).
+**Exit criterion:** saved copies of a fixed list of reading sites render to
+golden images; a login form on a local test server sets and sends its
+cookie; a download lands in home and matches its checksum.
+
 ---
 
 ## Phase 2: Real hardware
@@ -283,6 +328,14 @@ These depend on the **reference machine** (open decision in ARCHITECTURE.md
 §15). Each milestone reuses the QEMU tests where possible; the harness gets a
 hardware runner that boots over USB or network and collects logs over serial
 or the network.
+
+### H0: Machine and test rig (S)
+**Scope:** the reference machine is Andre's Ryzen 7 8700G desktop (R1),
+booting VROS from a USB stick or a spare SSD so Windows is never touched;
+logs leave the machine over the network to the Windows PC, so a try costs
+one reboot. No firmware blobs before H5 (R2).
+**Exit criterion:** the M1 image boots on the machine from USB and its log
+arrives on the Windows PC.
 
 ### H1: Boots on the reference machine (M)
 **Scope:** real UEFI quirks, ACPI tables, APIC routing, TSC calibration, IOMMU
@@ -324,9 +377,74 @@ filesystems marked clean on next boot.
 
 ---
 
-## After H6
+## Release 0.2: daily driver
+
+0.2 ships when HTTPS, M17 to M21, H0 to H4 and S1 are merged and their exit
+tests pass, then the full acceptance suite runs on the reference machine and
+Andre uses it for one normal day. It covers browsing reading-type sites over
+HTTPS, writing, files, pictures, PDFs, music, copy and paste, screen lock,
+online updates and rollback. Recommended order: HTTPS, M17, M18, H0 to H4,
+M19 with S1, M20, M21. H5 and H6 follow 0.2.
+
+---
+
+## Phase 3: Self-hosting
+
+All-Rust path (R8): no LLVM or other C/C++ on VROS. Release images keep
+coming from CI; builds made on VROS are for development and are not
+byte-identical to CI's LLVM builds.
+
+### S1: Develop on VROS (S), part of 0.2
+**Scope:** a `git` package built on gitoxide (`gix`), with an own push over
+HTTPS until gitoxide has one; CI publishes each green build of main as
+signed packages in the M19 repository.
+**Exit criterion:** on VROS, edit a file in the VROS repository, commit,
+push, and boot the CI build of that commit with `vros update`.
+
+### S2: rustc runs on VROS (L)
+**Scope:** first, confirm rustc builds with LLVM left out and list every gap.
+Then: an unwinder in Rust (std is panic=abort today), a loader in `vros-rt`
+for proc-macro shared libraries, std additions (stack growth, file locks,
+memory-mapped files), the Wild linker ported, and a small ELF-to-PE tool for
+the bootloader. rustc is cross-built on the host with LLVM and uses the
+Cranelift backend for its output.
+**Exit criterion:** on VROS, build and run `packages/hello` and
+`packages/edit` (which needs a proc macro).
+
+### S3: VROS builds VROS (L)
+**Scope:** cargo with vendored crates and its network parts patched out
+(kept like `tools/std-patches`), `cargo xtask build` on VROS.
+**Exit criterion:** VROS builds its own image from a clean checkout,
+installs it as a generation, reboots into it, and the M13 acceptance suite
+passes there.
+
+### S4: rustc builds rustc (XL), optional, not planned
+A full compiler bootstrap on VROS. Not planned unless Andre asks.
+
+---
+
+## Decisions R1 to R9 (2026-12-10, all as recommended)
+
+| # | Decision |
+|---|---|
+| R1 | Reference machine: Andre's Ryzen 7 8700G desktop, VROS on USB or a spare SSD |
+| R2 | No firmware blobs for 0.2; each later blob decided when needed, in NON_RUST.md |
+| R3 | No JavaScript in 0.2; revisit after M21 (Boa as an optional package) |
+| R4 | English, Romanian and Russian text and layouts first (to be confirmed by Andre) |
+| R5 | Own decoders for WAV, FLAC, MP3, PNG, baseline JPEG, a PDF subset; no AAC or video |
+| R6 | WebAssembly runtime: wasmi with WASI preview 1 |
+| R7 | Online repository on GitHub Releases |
+| R8 | Self-hosting: S1, then S2 and S3 on the all-Rust path; no LLVM on VROS |
+| R9 | Encrypt the home folder only, key from the login password |
+
+Full reasoning: the approved roadmap document
+(https://claude.ai/artifact/9mqNWW77vp4zooHxyhtp8Z).
+
+---
+
+## After 0.2
 
 Candidates for later, each needing its own proposal: suspend/resume, Wi-Fi
-(requires vendor firmware, a NON_RUST.md decision), GPU rendering acceleration,
-input methods for non-Latin scripts, multi-user, TLS-capable apps with a
-pure-Rust crypto provider.
+(requires vendor firmware, a NON_RUST.md decision), laptops, video playback,
+JavaScript in the browser, GPU rendering acceleration, input methods for
+non-Latin scripts beyond R4, multi-user.
