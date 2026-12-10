@@ -265,6 +265,13 @@ scopes narrow it:
 | `#` | tasks |
 | `!` | run a command line in a new terminal |
 
+Plain text lists, in this order: apps, actions (lock, close window, new
+task, keys... each with the key that does the same), settings by name,
+tasks, and the files of the home folder. Actions, settings and files
+appear from the second letter. Enter starts the app, runs the action,
+shows the setting with its command, or opens the file in the editor (a
+picture in the viewer).
+
 Verbs work on whatever matches: `stop`, `limit`, `pin`, `open`, `move`,
 `log`, `why` (shows provenance: who started it, when, with what cause and
 claimed reason).

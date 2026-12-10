@@ -81,6 +81,9 @@ struct Apps {
     checked: u32,
     /// Commands may fail (tests of refusals).
     may_fail: bool,
+    /// The home folder's entries, and how often it was listed.
+    home: Vec<command::Entry>,
+    listed: u32,
 }
 
 impl Host for Apps {
@@ -137,6 +140,14 @@ impl Host for Apps {
     }
     fn save_settings(&mut self, text: &str) {
         self.saved.push(text.into());
+    }
+    fn list_dir(&mut self, path: &str) -> Vec<command::Entry> {
+        self.listed += 1;
+        if path == "/volume/home/" {
+            self.home.clone()
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -1053,4 +1064,117 @@ fn super_enter_opens_a_terminal_and_every_listed_key_is_taken() {
     ] {
         assert!(shown.contains(&k), "{k} is not shown");
     }
+}
+
+/// M18: plain text in Command finds actions (with their keys), settings
+/// by name and the home folder's files, and asks no service while typing.
+#[test]
+fn command_finds_actions_settings_and_home_files_by_name() {
+    // Every action's line is a command (or one of the two words the
+    // shell answers itself), and a key named for it is in the key table.
+    for a in command::ACTIONS {
+        assert!(
+            matches!(a.line, ":" | "keys") || Command::parse(a.line).is_ok(),
+            "{}",
+            a.line
+        );
+        assert!(
+            a.key.is_none_or(|k| keys::keys_for(k).is_some()),
+            "{}",
+            a.name
+        );
+    }
+    assert!(command::starts_word("Lock the screen", "lo sc"));
+    assert!(!command::starts_word("lock after", "ter"));
+
+    let mut p = fake();
+    let mut h = Apps {
+        home: vec![
+            command::Entry {
+                name: "letters".into(),
+                dir: true,
+                size: 0,
+            },
+            command::Entry {
+                name: "locks.txt".into(),
+                dir: false,
+                size: 12,
+            },
+            command::Entry {
+                name: "photo.PNG".into(),
+                dir: false,
+                size: 900,
+            },
+        ],
+        may_fail: true,
+        ..Apps::default()
+    };
+    let mut s = start(&mut p);
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    // One character: apps and tasks only, and nothing is listed.
+    type_text(&mut s, &mut p, &mut h, "l");
+    assert_eq!(s.results(), [Item::App(0)]);
+    assert_eq!(h.listed, 0);
+    type_text(&mut s, &mut p, &mut h, "o");
+    let names: Vec<String> = s.rows().into_iter().map(|r| r.name).collect();
+    // (`password` is found by what it does: it "locks the screen".)
+    assert_eq!(names, ["lock", "password", "lock after", "locks.txt"]);
+    assert_eq!(s.rows()[0].detail, "Lock the screen  Super+Escape");
+    assert_eq!(s.rows()[3].detail, "in home  Enter opens it in edit");
+    type_text(&mut s, &mut p, &mut h, "ck");
+    // The home folder was listed once for the whole search, and no
+    // command went to a service.
+    assert_eq!(h.listed, 1);
+    assert_eq!(h.system, Vec::<String>::new());
+    // Enter on the action runs it: no password is set, so it says why.
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(s.command_open());
+    assert!(
+        s.rows()[0].name.contains("vros password"),
+        "{:?}",
+        s.rows()[0].name
+    );
+    // The setting by name: Enter shows it in the settings scope.
+    for _ in 0..4 {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    type_text(&mut s, &mut p, &mut h, "lock");
+    tap(&mut s, &mut p, &mut h, usage::DOWN, 0, None);
+    tap(&mut s, &mut p, &mut h, usage::DOWN, 0, None);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.query(), ":lock after");
+    assert_eq!(s.setting_results(), ["lock after  never"]);
+    // "keys" lists the key table.
+    for _ in 0..11 {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    type_text(&mut s, &mut p, &mut h, "keys");
+    assert_eq!(s.results(), [Item::Action(3)]);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.rows()[0].name, "Super+Space  Command: start, find, run");
+    // A picture of the home folder opens in view; without view installed
+    // the answer says so, with it the app starts with the file's path.
+    for _ in 0..4 {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    type_text(&mut s, &mut p, &mut h, "photo");
+    assert_eq!(s.results(), [Item::Home(2)]);
+    assert_eq!(s.rows()[0].detail, "in home  Enter opens it in view");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(s.command_open() && h.launched.is_empty());
+    assert_eq!(
+        s.rows()[0].name,
+        "photo.PNG opens in view, which is not installed: vros install view"
+    );
+    s.set_store_apps(command::parse_apps("[[app]]\nname = \"view\"\nimage = \"\"\n").unwrap());
+    tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    type_text(&mut s, &mut p, &mut h, "o");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(!s.command_open());
+    assert_eq!(h.launched, [("view".into(), 0, WinId(1))]);
+    // A folder opens in the files scope.
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    type_text(&mut s, &mut p, &mut h, "lett");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.query(), "/volume/home/letters/");
 }

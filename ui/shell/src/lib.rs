@@ -85,6 +85,8 @@ const Z_DRAWER: i32 = 1200;
 const Z_LENS: i32 = 1500;
 const Z_COMMAND: i32 = 2000;
 const Z_POINTER: i32 = 3000;
+/// The home folder as the shell lists it (apps with `home` see it as `/`).
+const HOME: &str = "/volume/home/";
 
 /// HID usages (keyboard page) the shell acts on.
 pub mod usage {
@@ -836,6 +838,9 @@ pub struct Shell<'a> {
     /// The files scope's directory and its entries (listed once per
     /// directory typed).
     files: Option<(String, Vec<command::Entry>)>,
+    /// The home folder's entries, listed once two characters are typed
+    /// (plain text finds files by name; M18).
+    home: Option<Vec<command::Entry>>,
     /// What the last command run from the Command surface answered.
     answer: Option<Vec<String>>,
     /// The log drawer: whose log, its surface, and the text shown.
@@ -920,6 +925,7 @@ impl<'a> Shell<'a> {
             settings: settings::Settings::default(),
             setting_rows: Vec::new(),
             files: None,
+            home: None,
             answer: None,
             drawer: None,
             drawer_surface: None,
@@ -1530,6 +1536,51 @@ impl<'a> Shell<'a> {
                             icon: e.map(|e| if e.dir { "folder" } else { "file" }.into()),
                         }
                     }
+                    Item::Action(i) => {
+                        let a = &command::ACTIONS[i];
+                        let key = a.key.and_then(keys::keys_for);
+                        Row {
+                            group: Some(Group::Action),
+                            name: String::from(a.name),
+                            detail: match key {
+                                Some(k) => alloc::format!("{}  {k}", a.what),
+                                None => String::from(a.what),
+                            },
+                            hue: None,
+                            icon: Some("action".into()),
+                        }
+                    }
+                    Item::Named(i) => {
+                        let (name, what) = command::SETTINGS[i];
+                        Row {
+                            group: Some(Group::Setting),
+                            name: String::from(name),
+                            detail: alloc::format!("{what}  Enter shows it"),
+                            hue: None,
+                            icon: Some("setting".into()),
+                        }
+                    }
+                    Item::Home(i) => {
+                        let e = self.home.as_ref().and_then(|h| h.get(i));
+                        Row {
+                            group: Some(Group::File),
+                            name: e.map_or(String::new(), |e| {
+                                alloc::format!("{}{}", e.name, if e.dir { "/" } else { "" })
+                            }),
+                            detail: e.map_or(String::new(), |e| {
+                                if e.dir {
+                                    "folder in home  Enter opens it".into()
+                                } else {
+                                    alloc::format!(
+                                        "in home  Enter opens it in {}",
+                                        command::opener(&e.name)
+                                    )
+                                }
+                            }),
+                            hue: None,
+                            icon: e.map(|e| if e.dir { "folder" } else { "file" }.into()),
+                        }
+                    }
                     Item::App(i) => Row {
                         group: Some(Group::App),
                         name: self.apps[i].name.clone(),
@@ -1609,7 +1660,8 @@ impl<'a> Shell<'a> {
             },
             command::Mode::Search(q) => {
                 let names: Vec<&str> = self.model.tasks.iter().map(|t| t.name.as_str()).collect();
-                command::results(q, &self.apps, &names)
+                let home = self.home.as_deref().unwrap_or(&[]);
+                command::find(q, &self.apps, &names, home)
             }
         }
     }
@@ -3036,6 +3088,15 @@ impl<'a> Shell<'a> {
         } else {
             self.setting_rows.clear();
         }
+        // Plain text finds the home folder's files by name once two
+        // characters are typed: one listing per search.
+        let finding = matches!(mode, command::Mode::Search(q)
+            if q.trim().chars().count() >= command::FIND_MIN);
+        if !finding {
+            self.home = None;
+        } else if self.home.is_none() {
+            self.home = Some(host.list_dir(HOME));
+        }
         match mode {
             command::Mode::Files(q) => {
                 let dir = command::split_path(q).0;
@@ -3124,6 +3185,100 @@ impl<'a> Shell<'a> {
                     return;
                 }
                 Some(Command::parse(line).map_err(|e| alloc::format!("{e}")))
+            }
+            Item::Action(i) => {
+                let a = &command::ACTIONS[i];
+                match a.line {
+                    // The settings scope, or the keys as lines.
+                    ":" => {
+                        self.query = String::from(":");
+                        self.selected = 0;
+                        self.refresh_lists(host);
+                    }
+                    "keys" => {
+                        self.answer = Some(
+                            keys::lines()
+                                .map(|(_, keys, what)| alloc::format!("{keys}  {what}"))
+                                .collect(),
+                        );
+                    }
+                    line => {
+                        let said = match Command::parse(line) {
+                            Ok(cmd) => match self.execute(p, host, &cmd) {
+                                // Done with nothing to say (a lock, a
+                                // closed window): the panel goes.
+                                Ok(text) if text.is_empty() => {
+                                    if self.panel == Panel::Command {
+                                        self.set_panel(p, Panel::Closed);
+                                    }
+                                    return;
+                                }
+                                Ok(text) => text,
+                                Err((_, why)) => alloc::format!("{line}: {why}"),
+                            },
+                            Err(e) => alloc::format!("{line}: {e}"),
+                        };
+                        // A command that opened its own panel (the
+                        // password prompt) keeps it.
+                        if self.panel != Panel::Command {
+                            return;
+                        }
+                        self.answer = Some(said.lines().map(String::from).collect());
+                    }
+                }
+                let _ = self.draw_panel(p);
+                self.unsettled = true;
+                return;
+            }
+            Item::Named(i) => {
+                // The settings scope, narrowed to it, with its value.
+                self.query = alloc::format!(":{}", command::SETTINGS[i].0);
+                self.selected = 0;
+                self.refresh_lists(host);
+                let _ = self.draw_panel(p);
+                self.unsettled = true;
+                return;
+            }
+            Item::Home(i) => {
+                let Some(e) = self.home.as_ref().and_then(|h| h.get(i)).cloned() else {
+                    return;
+                };
+                if e.dir {
+                    // Into the folder: the files scope shows it.
+                    self.query = alloc::format!("{HOME}{}/", e.name);
+                    self.selected = 0;
+                    self.refresh_lists(host);
+                    let _ = self.draw_panel(p);
+                    self.unsettled = true;
+                    return;
+                }
+                // The app that opens it has to be there: a name that is no
+                // app would run as a package's command, without the file.
+                let app = command::opener(&e.name);
+                if !self.apps.iter().any(|a| a.name == app) {
+                    self.answer = Some(alloc::vec![alloc::format!(
+                        "{} opens in {app}, which is not installed: vros install {app}",
+                        e.name
+                    )]);
+                    let _ = self.draw_panel(p);
+                    self.unsettled = true;
+                    return;
+                }
+                // The app sees the home folder as its root.
+                let run = Command::Run {
+                    app: String::from(app),
+                    task: Some(self.model.current as u32 + 1),
+                    args: alloc::vec![alloc::format!("/{}", e.name)],
+                };
+                match self.execute(p, host, &run) {
+                    Ok(_) => self.set_panel(p, Panel::Closed),
+                    Err((_, why)) => {
+                        self.answer = Some(alloc::vec![alloc::format!("{run}: {why}")]);
+                        let _ = self.draw_panel(p);
+                        self.unsettled = true;
+                    }
+                }
+                return;
             }
             Item::Setting(i) => {
                 // Its command goes in the input: edit the value, Enter runs it.

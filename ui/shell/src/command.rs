@@ -57,6 +57,7 @@ pub enum Group {
     File,
     Panel,
     Setting,
+    Action,
 }
 
 impl Group {
@@ -70,6 +71,7 @@ impl Group {
             Group::File => "FILE",
             Group::Panel => "PANEL",
             Group::Setting => "SETTING",
+            Group::Action => "ACTION",
         }
     }
 }
@@ -90,6 +92,14 @@ pub enum Item {
     Setting(usize),
     /// A panel (index in [`PANELS`]).
     Panel(usize),
+    /// An action (index in [`ACTIONS`]).
+    Action(usize),
+    /// A file or folder of the home folder, found by name (index in the
+    /// listing the shell holds).
+    Home(usize),
+    /// A setting found by name (index in [`SETTINGS`]); Enter shows it in
+    /// the settings scope with its value.
+    Named(usize),
 }
 
 impl Item {
@@ -103,6 +113,9 @@ impl Item {
             Item::File(_) => Group::File,
             Item::Setting(_) => Group::Setting,
             Item::Panel(_) => Group::Panel,
+            Item::Action(_) => Group::Action,
+            Item::Home(_) => Group::File,
+            Item::Named(_) => Group::Setting,
         }
     }
 }
@@ -207,26 +220,21 @@ pub fn matches(name: &str, query: &str) -> bool {
         .all(|w| name.contains(&w.to_ascii_lowercase()))
 }
 
-/// The results for `query` (none while it is empty): apps whose name or
-/// description match, then tasks whose name matches; names that start
-/// with the query come first in each group.
+/// Whether every query word starts a word of `text`, ignoring ASCII case
+/// (`lo` finds "lock" and "set lock"; `ter` does not find "after").
+pub fn starts_word(text: &str, query: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let words = text.split(|c: char| !c.is_alphanumeric());
+    query.split_whitespace().all(|w| {
+        let w = w.to_ascii_lowercase();
+        words.clone().any(|t| t.starts_with(&w))
+    })
+}
+
+/// The results for `query` with no home folder known
+/// (see [`find`]).
 pub fn results(query: &str, apps: &[App], tasks: &[&str]) -> Vec<Item> {
-    let q = query.trim();
-    if q.is_empty() {
-        return Vec::new();
-    }
-    let lower = q.to_ascii_lowercase();
-    let starts = |n: &str| !n.to_ascii_lowercase().starts_with(&lower);
-    let mut a: Vec<usize> = (0..apps.len())
-        .filter(|&i| matches(&apps[i].name, q) || matches(&apps[i].description, q))
-        .collect();
-    a.sort_by_key(|&i| starts(&apps[i].name));
-    let mut t: Vec<usize> = (0..tasks.len()).filter(|&i| matches(tasks[i], q)).collect();
-    t.sort_by_key(|&i| starts(tasks[i]));
-    a.into_iter()
-        .map(Item::App)
-        .chain(t.into_iter().map(Item::Task))
-        .collect()
+    find(query, apps, tasks, &[])
 }
 
 /// The panels `:` offers (DESIGN.md §6.5): name, what it shows, and the
@@ -257,4 +265,170 @@ pub fn panel_results(query: &str) -> Vec<Item> {
         .filter(|&i| PANELS[i].0.starts_with(&q))
         .map(Item::Panel)
         .collect()
+}
+
+/// Something the system does, findable by name in Command (M18): what to
+/// type to find it, what it does, the line that does it, and the key that
+/// does the same (shown beside it, from the key table).
+pub struct Act {
+    pub name: &'static str,
+    pub what: &'static str,
+    /// A `vros` command line; `:` opens the settings; `keys` lists the
+    /// keys.
+    pub line: &'static str,
+    pub key: Option<crate::keys::Action>,
+}
+
+/// The actions Command finds by name.
+pub const ACTIONS: &[Act] = &[
+    Act {
+        name: "lock",
+        what: "Lock the screen",
+        line: "vros lock",
+        key: Some(crate::keys::Action::Lock),
+    },
+    Act {
+        name: "close window",
+        what: "Close the focused window",
+        line: "vros close",
+        key: Some(crate::keys::Action::Close),
+    },
+    Act {
+        name: "new task",
+        what: "A new, empty task",
+        line: "vros task new",
+        key: Some(crate::keys::Action::NewTask),
+    },
+    Act {
+        name: "keys",
+        what: "Every key the system takes",
+        line: "keys",
+        key: None,
+    },
+    Act {
+        name: "settings",
+        what: "Every setting; Enter on one edits it",
+        line: ":",
+        key: None,
+    },
+    Act {
+        name: "notifications",
+        what: "What apps and the system last told you",
+        line: "vros notifications",
+        key: None,
+    },
+    Act {
+        name: "clock",
+        what: "The time and the date",
+        line: "vros clock",
+        key: None,
+    },
+    Act {
+        name: "password",
+        what: "Set or change the password that locks the screen",
+        line: "vros password",
+        key: None,
+    },
+    Act {
+        name: "generations",
+        what: "What is installed, and what was before",
+        line: "vros generations",
+        key: None,
+    },
+];
+
+/// The settings plain text finds by name: the name (what `:` and this
+/// name then list, with values) and what it is. Their values are asked
+/// only in the settings scope, so typing in Command asks no service.
+pub const SETTINGS: &[(&str, &str)] = &[
+    ("theme", "Colours, wallpaper and icons"),
+    ("display scale", "The size of everything on a display"),
+    ("volume", "How loud"),
+    ("clock offset", "Local time's distance from UTC"),
+    (
+        "lock after",
+        "Minutes without a key before the screen locks",
+    ),
+    ("service", "What runs on this machine, on or off"),
+];
+
+/// Actions by what they do, panels, settings and the home folder's files
+/// are found once this many characters are typed.
+pub const FIND_MIN: usize = 2;
+
+/// Everything Command finds for plain text (M18, DESIGN.md §6.3): apps,
+/// then actions, panels, settings by name, tasks, and the home folder's
+/// files by name; in each group the names that start with the query
+/// first.
+pub fn find(query: &str, apps: &[App], tasks: &[&str], home: &[Entry]) -> Vec<Item> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let lower = q.to_ascii_lowercase();
+    let late = |n: &str| !n.to_ascii_lowercase().starts_with(&lower);
+    // Apps, tasks and files match anywhere in the name; actions, panels
+    // and settings where a word starts (their words are ours, and "ter"
+    // should not find "after").
+    let ranked = |names: &[&str], hit: &dyn Fn(usize) -> bool| -> Vec<usize> {
+        let mut v: Vec<usize> = (0..names.len()).filter(|&i| hit(i)).collect();
+        v.sort_by_key(|&i| late(names[i]));
+        v
+    };
+    let app_names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
+    let action_names: Vec<&str> = ACTIONS.iter().map(|a| a.name).collect();
+    let panel_names: Vec<&str> = PANELS.iter().map(|p| p.0).collect();
+    let setting_names: Vec<&str> = SETTINGS.iter().map(|s| s.0).collect();
+    let home_names: Vec<&str> = home.iter().map(|e| e.name.as_str()).collect();
+    let long = q.chars().count() >= FIND_MIN;
+    let mut out: Vec<Item> = Vec::new();
+    out.extend(
+        ranked(&app_names, &|i| {
+            matches(&apps[i].name, q) || matches(&apps[i].description, q)
+        })
+        .into_iter()
+        .map(Item::App),
+    );
+    if long {
+        out.extend(
+            ranked(&action_names, &|i| {
+                starts_word(ACTIONS[i].name, q) || starts_word(ACTIONS[i].what, q)
+            })
+            .into_iter()
+            .map(Item::Action),
+        );
+        out.extend(
+            ranked(&panel_names, &|i| starts_word(PANELS[i].0, q))
+                .into_iter()
+                .map(Item::Panel),
+        );
+        out.extend(
+            ranked(&setting_names, &|i| starts_word(SETTINGS[i].0, q))
+                .into_iter()
+                .map(Item::Named),
+        );
+    }
+    out.extend(
+        ranked(tasks, &|i| matches(tasks[i], q))
+            .into_iter()
+            .map(Item::Task),
+    );
+    if long {
+        out.extend(
+            ranked(&home_names, &|i| matches(home_names[i], q))
+                .into_iter()
+                .map(Item::Home),
+        );
+    }
+    out
+}
+
+/// The app that opens a file of the home folder, by its name's ending:
+/// pictures in `view`, everything else in `edit`.
+pub fn opener(name: &str) -> &'static str {
+    let ending = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ending.as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "qoi" => "view",
+        _ => "edit",
+    }
 }

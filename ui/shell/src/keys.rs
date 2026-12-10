@@ -240,6 +240,14 @@ pub fn action(u: u16, shift: bool) -> Option<Action> {
     find(shift).or_else(|| find(false)).map(|b| (b.make)(u))
 }
 
+/// The keys that do `action`, as shown (the first line that names it).
+pub fn keys_for(action: Action) -> Option<&'static str> {
+    BINDINGS
+        .iter()
+        .find(|b| b.usages.first().is_some_and(|&u| (b.make)(u) == action))
+        .map(|b| b.keys)
+}
+
 /// The table as shown: a heading where the group changes, then the keys
 /// and what they do.
 pub fn lines() -> impl Iterator<Item = (Option<&'static str>, &'static str, &'static str)> {
