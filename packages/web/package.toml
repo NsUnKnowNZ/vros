@@ -1,12 +1,12 @@
 [package]
 name = "web"
-version = "1.0.0"
-description = "A web browser for plain HTTP pages and HTML files"
+version = "1.1.0"
+description = "A web browser: HTTP and HTTPS pages, pictures, forms, no scripts"
 license = "MIT OR Apache-2.0"
 source = "https://github.com/NsUnKnowNZ/vros/tree/main/packages/web"
 
 [[app]]
 name = "web"
-description = "Read web pages (o address, f follow a link, H back, L forward)"
+description = "Browse the web (click links, type in the address bar, F1 keys)"
 image = "bin/web"
 permissions = ["display", "network", "home"]

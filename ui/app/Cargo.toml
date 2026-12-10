@@ -11,6 +11,13 @@ vros-ui = { path = "../ui" }
 vros-archive = { path = "../../shared/archive" }
 platform-vros = { path = "../platform-vros", default-features = false, features = ["std"] }
 libm = "0.2"
+vros-qoi = { path = "../../shared/qoi", optional = true }
+png = { version = "0.18", optional = true }
+zune-jpeg = { version = "0.5.15", optional = true }
+
+[features]
+# Decoders for PNG, JPEG, QOI and GIF pictures (`view`, `web`).
+pictures = ["dep:vros-qoi", "dep:png", "dep:zune-jpeg"]
 
 [lints]
 workspace = true

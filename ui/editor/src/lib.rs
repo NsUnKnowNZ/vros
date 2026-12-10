@@ -8,6 +8,13 @@
 //! Page Up/Down, `x`, `dd`, `dw`, `D`, `yy`, `p P`, `o O`, `i a I A`,
 //! `J`, `u` and Ctrl+R, `/text` then `n N`, `:` commands (`w [file]`,
 //! `q`, `q!`, `wq`, `x`, `e file`, `N`), counts (`3dd`, `5j`).
+//!
+//! In every mode, for people who do not know Vim: Ctrl+S writes (asking
+//! for a name if there is none), Ctrl+Q quits (twice to leave unsaved
+//! changes), Ctrl+Z and Ctrl+Y undo and redo, Ctrl+F searches, Ctrl+O
+//! asks for a file to open, Ctrl+C copies the line, Ctrl+X cuts it,
+//! Ctrl+V pastes. [`Editor::click`] and [`Editor::wheel`] are the
+//! mouse.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -70,6 +77,10 @@ pub enum Action {
     /// ask for the clipboard, give its text to [`Editor::take_text`] if
     /// there is any, then call [`Editor::put`].
     Paste(bool),
+    /// Ctrl+V: ask for the clipboard and give its text to
+    /// [`Editor::insert_text`] (or call [`Editor::insert_register`] if
+    /// there is none).
+    PasteHere,
 }
 
 #[derive(Clone)]
@@ -77,6 +88,9 @@ struct Snapshot {
     lines: Vec<String>,
     row: usize,
     col: usize,
+    /// Taken in the middle of typing (at a new line): `u` goes past it
+    /// to where the typing began, Ctrl+Z stops at it.
+    soft: bool,
 }
 
 /// One buffer and its view.
@@ -110,6 +124,11 @@ pub struct Editor {
     search: String,
     /// Lines a page moves (the app sets it from the window height).
     pub page: usize,
+    /// Ctrl+Q was pressed with unsaved changes: once more quits.
+    quit_asked: bool,
+    /// In insert mode after an undo: the next change is kept for `u`
+    /// first.
+    fresh: bool,
 }
 
 #[derive(Clone, Default)]
@@ -162,6 +181,8 @@ impl Editor {
             count: 0,
             search: String::new(),
             page: 20,
+            quit_asked: false,
+            fresh: false,
         }
     }
 
@@ -231,10 +252,15 @@ impl Editor {
     /// Keeps the buffer as it is for `u` (before insert mode: what is
     /// typed there is one change).
     fn snapshot(&mut self) {
+        self.keep(false);
+    }
+
+    fn keep(&mut self, soft: bool) {
         self.undo.push(Snapshot {
             lines: self.lines.clone(),
             row: self.row,
             col: self.col,
+            soft,
         });
         if self.undo.len() > UNDO_MAX {
             self.undo.remove(0);
@@ -242,36 +268,50 @@ impl Editor {
         self.redo.clear();
     }
 
-    fn restore(&mut self, from_undo: bool) {
+    /// Undoes (or redoes) one change. `whole` (`u`) undoes everything
+    /// typed in one stay in insert mode; without it (Ctrl+Z) what was
+    /// typed goes line by line.
+    fn restore(&mut self, from_undo: bool, whole: bool) {
         let (from, to) = if from_undo {
             (&mut self.undo, &mut self.redo)
         } else {
             (&mut self.redo, &mut self.undo)
         };
-        match from.pop() {
-            Some(s) => {
-                to.push(Snapshot {
-                    lines: core::mem::replace(&mut self.lines, s.lines),
-                    row: self.row,
-                    col: self.col,
-                });
-                self.row = s.row;
-                self.col = s.col;
-                self.modified = true;
-                self.clamp();
-            }
-            None => {
-                self.message = if from_undo {
-                    "already at the oldest change".into()
-                } else {
-                    "already at the newest change".into()
-                }
+        let Some(mut s) = from.pop() else {
+            self.message = if from_undo {
+                "already at the oldest change".into()
+            } else {
+                "already at the newest change".into()
+            };
+            return;
+        };
+        while whole && from_undo && s.soft {
+            match from.pop() {
+                Some(older) => s = older,
+                None => break,
             }
         }
+        to.push(Snapshot {
+            lines: core::mem::replace(&mut self.lines, s.lines),
+            row: self.row,
+            col: self.col,
+            soft: s.soft && !whole,
+        });
+        self.row = s.row;
+        self.col = s.col;
+        self.modified = true;
+        self.clamp();
     }
 
     /// One key.
     pub fn key(&mut self, k: Key) -> Action {
+        let asked = core::mem::take(&mut self.quit_asked);
+        if let Key::Ctrl(c) = k
+            && let Some(action) = self.shortcut(c, asked)
+        {
+            self.clamp();
+            return action;
+        }
         let action = match self.mode.clone() {
             Mode::Insert => {
                 self.insert_key(k);
@@ -285,7 +325,175 @@ impl Editor {
         action
     }
 
+    /// The keys that work in every mode (Ctrl and a letter); `None` if
+    /// `c` is not one of them here.
+    fn shortcut(&mut self, c: char, quit_asked: bool) -> Option<Action> {
+        let typing = self.mode == Mode::Insert;
+        // A `:` or `/` line being typed is dropped.
+        let leave_line = |e: &mut Editor| {
+            if matches!(e.mode, Mode::Command(_) | Mode::Search(_)) {
+                e.mode = Mode::Normal;
+            }
+        };
+        match c {
+            's' => {
+                leave_line(self);
+                match self.file.clone() {
+                    Some(f) => return Some(Action::Write(f)),
+                    None => {
+                        // Ask for the name: `:w ` waits for it.
+                        self.leave_insert();
+                        self.mode = Mode::Command("w ".into());
+                        self.message.clear();
+                    }
+                }
+            }
+            'q' => {
+                leave_line(self);
+                if self.modified && !quit_asked {
+                    self.quit_asked = true;
+                    self.message =
+                        "unsaved changes: Ctrl+S saves them, Ctrl+Q again leaves them".into();
+                } else {
+                    return Some(Action::Quit);
+                }
+            }
+            'z' | 'y' => {
+                leave_line(self);
+                self.restore(c == 'z', false);
+                self.fresh = typing;
+            }
+            'f' => {
+                self.leave_insert();
+                self.mode = Mode::Search(String::new());
+            }
+            'o' => {
+                self.leave_insert();
+                if self.modified {
+                    self.message = "unsaved changes: Ctrl+S first".into();
+                    self.mode = Mode::Normal;
+                } else {
+                    self.mode = Mode::Command("e ".into());
+                    self.message.clear();
+                }
+            }
+            'c' | 'x' => {
+                leave_line(self);
+                if c == 'x' {
+                    self.save_undo();
+                    let line = self.lines.remove(self.row);
+                    if self.lines.is_empty() {
+                        self.lines.push(String::new());
+                    }
+                    self.yank(Register::Lines(vec![line]));
+                    self.message = "line cut (Ctrl+V puts it back)".into();
+                    self.fresh = typing;
+                } else {
+                    self.yank(Register::Lines(vec![self.lines[self.row].clone()]));
+                    self.message = "line copied".into();
+                }
+            }
+            'v' => {
+                leave_line(self);
+                return Some(Action::PasteHere);
+            }
+            _ => return None,
+        }
+        Some(Action::None)
+    }
+
+    /// Insert mode back to normal mode (the cursor steps back, as Escape
+    /// does).
+    fn leave_insert(&mut self) {
+        if self.mode == Mode::Insert {
+            self.mode = Mode::Normal;
+            self.col = self.col.saturating_sub(1);
+        }
+    }
+
+    /// Puts `text` in at the cursor (line breaks make lines), as one
+    /// change; the cursor ends after it.
+    pub fn insert_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.save_undo();
+        self.fresh = self.mode == Mode::Insert;
+        self.col = self.col.min(self.line_len());
+        for c in text.chars() {
+            match c {
+                '\r' => {}
+                '\n' => {
+                    let line = &mut self.lines[self.row];
+                    let at = byte_at(line, self.col);
+                    let rest = line.split_off(at);
+                    self.row += 1;
+                    self.col = 0;
+                    self.lines.insert(self.row, rest);
+                }
+                '\t' => {
+                    for _ in 0..4 {
+                        self.insert_char(' ');
+                    }
+                }
+                c if c.is_control() => {}
+                c => self.insert_char(c),
+            }
+        }
+        self.clamp();
+    }
+
+    /// Ctrl+V without a clipboard: what was last copied or cut here.
+    pub fn insert_register(&mut self) {
+        match self.register.clone() {
+            Register::Empty => self.message = "nothing to paste".into(),
+            Register::Text(t) => self.insert_text(&t),
+            Register::Lines(lines) => {
+                let mut text = lines.join("\n");
+                text.push('\n');
+                self.col = 0;
+                self.insert_text(&text);
+            }
+        }
+    }
+
+    /// A click on line `row` (from 0), character `col`: the cursor goes
+    /// there (to the end of the text when the click is past it).
+    pub fn click(&mut self, row: usize, col: usize) {
+        if matches!(self.mode, Mode::Command(_) | Mode::Search(_)) {
+            self.mode = Mode::Normal;
+        }
+        self.pending = None;
+        self.count = 0;
+        self.row = row.min(self.lines.len() - 1);
+        self.col = col;
+        self.clamp();
+    }
+
+    /// The wheel: the view moves `lines` down (negative: up) in a window
+    /// of `rows` lines, and the cursor stays in sight.
+    pub fn wheel(&mut self, lines: isize, rows: usize) {
+        let rows = rows.max(1);
+        let last = self.lines.len().saturating_sub(1);
+        self.top = self.top.saturating_add_signed(lines).min(last);
+        self.row = self.row.clamp(self.top, (self.top + rows - 1).min(last));
+        self.clamp();
+    }
+
     fn insert_key(&mut self, k: Key) {
+        // After an undo, or at each new line, what is typed next is a
+        // change of its own for `u`.
+        let changes = matches!(
+            k,
+            Key::Char(_) | Key::Tab | Key::Enter | Key::Backspace | Key::Delete
+        );
+        if changes {
+            if core::mem::take(&mut self.fresh) {
+                self.snapshot();
+            } else if k == Key::Enter {
+                self.keep(true);
+            }
+        }
         match k {
             Key::Escape => {
                 self.mode = Mode::Normal;
@@ -601,8 +809,8 @@ impl Editor {
             }
             Key::Char(c @ ('p' | 'P')) if self.clipboard => return Action::Paste(c == 'p'),
             Key::Char(c @ ('p' | 'P')) => self.put(c == 'p'),
-            Key::Char('u') => self.restore(true),
-            Key::Ctrl('r') => self.restore(false),
+            Key::Char('u') => self.restore(true, true),
+            Key::Ctrl('r') => self.restore(false, true),
             Key::Char(':') => self.mode = Mode::Command(String::new()),
             Key::Char('/') => self.mode = Mode::Search(String::new()),
             Key::Char('n') => self.find(true),

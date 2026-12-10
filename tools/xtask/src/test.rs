@@ -15,6 +15,7 @@
 //! 4. the framebuffer region showing the process table matches the golden image;
 //! 5. QEMU exits through `isa-debug-exit` with the success status.
 
+mod apps;
 mod default;
 mod m10;
 mod m11;
@@ -1870,6 +1871,11 @@ pub fn run_m18(bless: bool) -> Result<()> {
 /// `cargo xtask test --m16` (docs/plans/M16.md step 7).
 pub fn run_m16() -> Result<()> {
     m16::run()
+}
+
+/// `cargo xtask test --apps` (docs/plans/apps-friendly.md).
+pub fn run_apps() -> Result<()> {
+    apps::run()
 }
 
 /// `cargo xtask test --m11` (docs/plans/M11.md step 7). `bless`

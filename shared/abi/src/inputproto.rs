@@ -2,7 +2,8 @@
 //! channel a client gets with capability `connect:input`.
 //!
 //! The service sends each client one [`Record`] per message: a key or
-//! button going down or up, an auto-repeat, or the pointer moving. A press
+//! button going down or up, an auto-repeat, the pointer moving, or the
+//! wheel turning. A press
 //! (not a repeat) carries one handle, a fresh `Intent` (ARCHITECTURE.md
 //! §7.2) the client may pass to `process_spawn` within
 //! [`INTENT_LIFETIME_NS`](crate::INTENT_LIFETIME_NS). A client may call the
@@ -13,6 +14,10 @@
 pub const PAGE_KEYBOARD: u16 = 0x07;
 /// Pointer position (Generic Desktop page).
 pub const PAGE_DESKTOP: u16 = 0x01;
+/// Usage of a pointer move on [`PAGE_DESKTOP`].
+pub const USAGE_POINTER: u16 = 0x01;
+/// Usage of a wheel step on [`PAGE_DESKTOP`]: [`Record::delta`] notches.
+pub const USAGE_WHEEL: u16 = 0x38;
 /// Pointer buttons.
 pub const PAGE_BUTTON: u16 = 0x09;
 
@@ -48,6 +53,8 @@ pub struct Record {
     /// Pointer events: the position, `0..=32767` on each axis.
     pub x: u16,
     pub y: u16,
+    /// Wheel events: notches turned, positive away from the user.
+    pub delta: i8,
     /// The character the keymap gives this key with these modifiers
     /// (`'\0'`: none, as with Ctrl, Alt or Super held).
     pub ch: char,
@@ -66,7 +73,8 @@ impl Record {
         out[13] = self.modifiers;
         out[14..16].copy_from_slice(&self.x.to_le_bytes());
         out[16..18].copy_from_slice(&self.y.to_le_bytes());
-        out[18..20].fill(0);
+        out[18] = self.delta as u8;
+        out[19] = 0;
         out[20..24].copy_from_slice(&u32::from(self.ch).to_le_bytes());
     }
 
@@ -83,6 +91,7 @@ impl Record {
             modifiers: b[13],
             x: u16_at(14),
             y: u16_at(16),
+            delta: b[18] as i8,
             ch: char::from_u32(u32::from_le_bytes([b[20], b[21], b[22], b[23]])).unwrap_or('\0'),
         }
     }

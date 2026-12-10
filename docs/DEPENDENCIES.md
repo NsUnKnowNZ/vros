@@ -19,6 +19,25 @@ has been copied from other projects.
 | `argon2` 0.6 (+ `blake2` 0.11, `base64ct`, `ctutils`, `cmov`; shares `digest`, `block-buffer`, `crypto-common`, `hybrid-array`, `typenum`, `cpufeatures` with the row above) | `vros-password` (the shell, M17) | MIT OR Apache-2.0 | yes (`argon2`: block casts and AVX2 behind runtime CPU detection; `blake2`: SIMD compression; `cmov`: inline assembly for constant-time moves; `base64ct`: one unchecked UTF-8 conversion) | Argon2id for the lock password (M17 decision L1, Andre's choice over a PBKDF2 written here). Built `no_std` with default features off and `alloc` only, so `password-hash`, `getrandom` and `rayon` are not built (`password-hash` still appears in `Cargo.lock`); the record on the volume is VROS's own text file. Checked against the reference implementation's Argon2id vector. |
 | `noto-sans-mono-bitmap` 0.4 | kernel console | crate MIT; glyph data from Noto Sans Mono, SIL Open Font License 1.1 | no | Pre-rasterized 16 px glyphs for the boot console. |
 
+## In the app packages (on the volume, not in the boot image)
+
+The apps in `packages/` are std programs built by `cargo xtask package`.
+Beside the crates above (text shaping, TOML, `sha2` and
+`curve25519-dalek` for `vros-tls`), the ones that show pictures (`view`,
+`web`, through `vros-app`'s `pictures` feature) build these. They are the
+same crates and versions `vros-theme` uses for wallpapers, so nothing was
+added to `Cargo.lock` for the apps.
+
+| Crate | Used by | License | Contains `unsafe` | Why |
+|---|---|---|---|---|
+| `png` 0.18 (+ `fdeflate`, `flate2`, `miniz_oxide` 0.8 and 0.9, `adler2`, `simd-adler32`, `crc32fast`, `bitflags`) | `vros-app` (`view`, `web`) | MIT OR Apache-2.0 (`miniz_oxide`: MIT OR Zlib OR Apache-2.0; `adler2`: 0BSD OR MIT OR Apache-2.0; `simd-adler32`: MIT) | `png`, `fdeflate`, `miniz_oxide`, `adler2`: none (`forbid(unsafe_code)`); `simd-adler32`, `crc32fast`, `flate2`: yes (SIMD checksums, buffer handling) | PNG pictures. A deflate decoder is the larger part of it; writing one here was weighed and left, since the theme tool already builds this one. |
+| `zune-jpeg` 0.5 (+ `zune-core`) | `vros-app` (`view`, `web`) | MIT OR Apache-2.0 OR Zlib | yes (SIMD colour conversion and IDCT behind CPU detection) | JPEG pictures (baseline and progressive). |
+| `miniz_oxide` 0.8 (direct use; the copy `png` builds) | `web` | MIT OR Zlib OR Apache-2.0 | none | Inflates `Content-Encoding: gzip` answers, with a size limit. The gzip wrapper is read by `web` itself (header and length; its CRC-32 is not checked). |
+
+QOI and GIF pictures are decoded by VROS's own code (`vros-qoi`,
+`vros-app`'s `picture.rs`). HTML, HTTP, cookies, forms and TLS are VROS's
+own (`vros-html`, `vros-tls`).
+
 ## Fonts (data, not code)
 
 | Font | Files | License | Source | Why |

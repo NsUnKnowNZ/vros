@@ -102,6 +102,9 @@ pub enum Event {
     Pointer { x: i32, y: i32 },
     /// A pointer button (1 left, 2 right, 3 middle) went down or up.
     Button { button: u8, pressed: bool },
+    /// The wheel turned `dy` notches where the pointer is; positive is
+    /// away from the user (the view moves up).
+    Scroll { dy: i32 },
     /// The output changed (size or scale).
     Output(Output),
     /// Something the component asked the platform to watch is ready

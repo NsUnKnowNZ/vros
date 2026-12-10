@@ -202,6 +202,11 @@ impl Store {
                 Err(e) => println!("store: {e}"),
             }
         }
+        match adopt_bundled() {
+            Ok(Some(line)) => println!("store: {line}"),
+            Ok(None) => {}
+            Err(e) => println!("store: the system's own packages were left as they are: {e}"),
+        }
         match state::current() {
             Ok(Some(n)) => println!("store: generation {n} is current"),
             Ok(None) => println!("store: no generation yet"),
@@ -557,6 +562,105 @@ impl Store {
     }
 }
 
+/// Installs the packages that came with the system
+/// (`/volume/system/bundled`, docs/plans/apps-friendly.md): a name not
+/// offered before joins the configuration, and one installed in an
+/// older version (or another build of the same one, or the same one
+/// installed unsigned) moves to the system's. Only the store and whoever made the disk
+/// write under `/volume/system`, so these are the system's own: they
+/// need no signature and no key press, and are not marked unsigned. A
+/// package the user removed is not offered again. What was done, as one
+/// line (`None`: nothing to do).
+fn adopt_bundled() -> Result<Option<String>, String> {
+    let source = Source::Folder(state::BUNDLED.into());
+    let Ok(text) = source.read("index.toml") else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(text).map_err(|_| "index.toml: not UTF-8")?;
+    let index = Index::parse(&text).map_err(state::problems)?;
+    let offered_file = format!("{}/offered", state::BUNDLED);
+    let offered: BTreeSet<String> = std::fs::read_to_string(&offered_file)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let mut config = state::config()?;
+    let current = state::current_lock()?;
+    let mut all = offered.clone();
+    for e in &index.package {
+        if all.insert(e.name.clone()) {
+            config
+                .packages
+                .entry(e.name.clone())
+                .or_insert_with(|| "*".into());
+        }
+    }
+    let note = |all: &BTreeSet<String>| {
+        if *all != offered {
+            let text: String = all.iter().map(|n| format!("{n}\n")).collect();
+            state::write_file(&offered_file, text.as_bytes())?;
+        }
+        Ok::<(), String>(())
+    };
+    // An installed one that is older than the system's is let go of, so
+    // the resolver takes the system's.
+    let mut pins = current.clone();
+    for e in &index.package {
+        let wanted = config
+            .packages
+            .get(&e.name)
+            .and_then(|r| vros_pkg::Requirement::parse(r))
+            .is_some_and(|r| r.matches(e.version()));
+        // Older, or another build of the same version (a new system
+        // image brings its apps along), or the same bytes installed by
+        // hand without a signature: the system vouches for them now.
+        let behind = current.get(&e.name).is_some_and(|p| {
+            p.version() < e.version()
+                || (p.version() == e.version() && (p.blake3 != e.blake3 || p.unsigned))
+        });
+        if wanted && behind {
+            pins.package.retain(|p| p.name != e.name);
+        }
+    }
+    let mut plan = vros_pkg::resolve(&config, &index, &pins, false, &state::in_store)
+        .map_err(state::problems)?;
+    for c in &mut plan.changed {
+        c.1 = current.get(&c.0).map(vros_pkg::Locked::version);
+    }
+    plan.removed
+        .retain(|n| !index.package.iter().any(|e| &e.name == n));
+    if !plan.removed.is_empty() {
+        // A change of the user's was cut short: theirs to finish.
+        return Err(format!(
+            "an earlier change is unfinished ({} to remove); run vros apply",
+            plan.removed.join(", ")
+        ));
+    }
+    if plan.changed.is_empty() {
+        note(&all)?;
+        return Ok(None);
+    }
+    for e in &plan.fetch {
+        fetch(&source, e, None).map_err(|e| e.1)?;
+    }
+    // The system vouches for its own: nothing to approve.
+    plan.to_approve.clear();
+    let summary = describe(&plan, &current);
+    let next = state::generations().last().copied().unwrap_or(0) + 1;
+    let pending = Pending {
+        config,
+        plan,
+        summary,
+    };
+    commit(&pending, next).map_err(|e| e.1)?;
+    note(&all)?;
+    Ok(Some(format!(
+        "the system's own packages: {}",
+        pending.summary.replace('\n', "; ")
+    )))
+}
+
 /// Every `*.vpkg` in a folder, as an index (D5), and their hashes.
 /// The index of an unsigned folder source: every `*.vpkg` in it, read
 /// and parsed. Also the packages' hashes and the files read (by name).
@@ -667,6 +771,8 @@ fn describe(plan: &Plan, current: &Lock) -> String {
         };
         lines.push(match from {
             None => format!("+ {name} {to}{unsigned}"),
+            // The same version from another place (the system's own).
+            Some(f) if f == to => format!("= {name} {to}{unsigned}"),
             Some(f) => format!("~ {name} {f} -> {to}{unsigned}"),
         });
     }

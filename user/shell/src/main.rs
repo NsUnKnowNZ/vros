@@ -68,7 +68,9 @@ use vros_rt::{
 };
 use vros_shell::lens::{Annotation, Facts, Ground, Raise, Usage};
 use vros_shell::model::{Model, WinId};
-use vros_shell::{Answer, App, Arrange, Command, Fail, Fonts, Host, LogOf, Service, Shell, Target};
+use vros_shell::{
+    Answer, App, Arrange, Command, Fail, Fonts, Host, LogOf, PointerAt, Service, Shell, Target,
+};
 use vros_ui::Rect;
 use vros_ui::platform::{Event, Key, Placement, Platform};
 use vros_ui::text::Font;
@@ -1746,10 +1748,25 @@ impl Host for Apps {
             x: 0,
             y: 0,
             ch: k.ch.unwrap_or('\0'),
+            delta: 0,
         };
         let mut b = [0u8; Record::SIZE];
         r.encode(&mut b);
         send(w.channel, appproto::KEY, &b);
+    }
+
+    fn pointer(&mut self, win: WinId, at: &PointerAt) {
+        let Some(w) = self.windows.get(&win) else {
+            return;
+        };
+        let mut b = [0u8; appproto::pointer::SIZE];
+        b[0] = at.kind;
+        b[1] = at.button;
+        b[2] = at.modifiers;
+        b[4..8].copy_from_slice(&at.x.to_le_bytes());
+        b[8..12].copy_from_slice(&at.y.to_le_bytes());
+        b[12..16].copy_from_slice(&at.dy.to_le_bytes());
+        send(w.channel, appproto::POINTER, &b);
     }
 
     fn close(&mut self, win: WinId) {

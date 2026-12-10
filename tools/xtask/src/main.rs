@@ -140,7 +140,16 @@ fn main() -> ExitCode {
             build::image(kind, None).map(|img| println!("{}", img.summary()))
         }
         Some("run") => build::image(build::Kind::Normal, None).and_then(|img| {
-            qemu::set_disks(vec![volume::interactive()?]);
+            let disk = volume::interactive()?;
+            // The everyday apps come with the system: the store installs
+            // them at its start (docs/plans/apps-friendly.md).
+            if !flag("--no-apps") && volume::bundle(&disk, &package::bundled()?)? {
+                println!(
+                    "apps: {} are on the volume; VROS installs them as it starts",
+                    package::APPS.join(", ")
+                );
+            }
+            qemu::set_disks(vec![disk]);
             if flag("--apps") {
                 let stick = package::apps_stick()?;
                 qemu::set_usb(Some(qemu::Usb { stick: Some(stick) }));
@@ -194,6 +203,7 @@ fn main() -> ExitCode {
         Some("test") if flag("--m14") => test::run_m14(),
         Some("test") if flag("--m15") => test::run_m15(),
         Some("test") if flag("--m16") => test::run_m16(),
+        Some("test") if flag("--apps") => test::run_apps(),
         Some("test") if flag("--m17") => test::run_m17(flag("--bless")),
         Some("test") if flag("--m18") => test::run_m18(flag("--bless")),
         Some("test") => test::run(flag("--bless")),

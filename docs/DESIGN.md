@@ -250,6 +250,14 @@ pause/resume, `m` limit (CPU, memory, network), `c` pin to CPUs, `` ` `` log,
 Every binding is in a keymap file the user can edit, and the Command surface
 lists all bindings when you type `keys`.
 
+The pointer is never needed and always works. Over the shell's own
+surfaces it is the shell's. Over a window's content it goes to that app
+(position in the window, buttons, the wheel): a click also focuses the
+window, a button held keeps reporting to the window it went down in, and
+nothing reaches an app while the screen is locked or the Lens or Command
+is open. Apps use it the plain way: click to choose, double click to
+open, wheel to scroll, drag a scroll bar.
+
 ### 6.3 The Command surface
 
 One input, one list of results, grouped by kind, for apps, settings, processes,
@@ -356,15 +364,20 @@ clock plus the setting `vros clock offset +02:00`; `vros clock` prints it.
   status lines or Command (`:network`, `:audio`, `:display`). The display panel
   shows each output's mode, refresh rate, scale, and the compositor's measured
   frame-time histogram for that output.
-- **Everyday apps (packages, M16):** `edit` (a modal, Vim-style editor:
-  Normal/Insert/Command/Search modes, undo, syntax colours for Rust, TOML
-  and Markdown), `files` (list and preview; Enter opens folders, text in
-  `edit`, pictures in `view`), `tools` (ls, cat, head, tail, wc, grep,
-  find, cp, mv, rm, mkdir, touch, du, run from `term` by name), `view`
-  (PNG, JPEG, QOI) and `web` (HTTP and HTTPS pages as text, headings, lists,
-  quotes and links; `f` labels the links on screen with letters, as the
-  Lens labels windows). Each is installed from the store, runs only while
-  open and waits on its channel when idle.
+- **Everyday apps (packages, M16; friendlier in
+  docs/plans/apps-friendly.md):** `edit` (a Vim-style editor that also
+  takes the keys people try first: click to place the cursor, `Ctrl+S`,
+  `Ctrl+Z`, `Ctrl+F`, `Ctrl+C/X/V`), `files` (list and preview; a double
+  click or Enter opens folders, text in `edit`, pictures in `view`, pages
+  in `web`), `tools` (ls, cat, head, tail, wc, grep, find, cp, mv, rm,
+  mkdir, touch, du, run from `term` by name), `view` (PNG, JPEG, GIF, QOI;
+  the wheel zooms, a drag moves) and `web` (HTTP and HTTPS pages: text,
+  tables, pictures, forms and links, no scripts; an address field that
+  also searches, a start page with bookmarks; `f` labels the links on
+  screen with letters, as the Lens labels windows). Every app has a row of
+  buttons for its main actions and shows its keys on `F1`. They come with
+  the system (installed by the store at the first start, removable with
+  `vros remove`), run only while open and wait on their channel when idle.
 - **"What runs on this machine":** the supervisor's manifest, shown as a
   dependency graph with an on/off control per service (the only way to add a
   background service).

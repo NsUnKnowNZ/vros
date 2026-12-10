@@ -27,7 +27,13 @@ vros_rt::entry!(main);
 const QUEUE_SIZE: u16 = 64;
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
+const EV_REL: u16 = 2;
 const EV_ABS: u16 = 3;
+/// The wheel axis of `EV_REL`.
+const REL_WHEEL: u16 = 8;
+/// What QEMU sends for a wheel step without a wheel axis.
+const BTN_GEAR_DOWN: u16 = 0x150;
+const BTN_GEAR_UP: u16 = 0x151;
 /// virtio-input configuration selectors.
 const CFG_ID_NAME: u8 = 0x01;
 const CFG_EV_BITS: u8 = 0x11;
@@ -193,6 +199,20 @@ impl Pointer {
     fn feed(&mut self, kind: u16, code: u16, value: u32, events: &mut Vec<Event>) {
         match kind {
             // value 2 is auto-repeat: not a new key change.
+            EV_KEY if matches!(code, BTN_GEAR_DOWN | BTN_GEAR_UP) => {
+                if value == 1 {
+                    self.flush(events);
+                    let delta = if code == BTN_GEAR_UP { 1 } else { -1 };
+                    events.push(Event::wheel(delta, self.x, self.y));
+                }
+            }
+            EV_REL if code == REL_WHEEL => {
+                self.flush(events);
+                let delta = (value as i32).clamp(-127, 127) as i8;
+                if delta != 0 {
+                    events.push(Event::wheel(delta, self.x, self.y));
+                }
+            }
             EV_KEY if value < 2 => {
                 if let Some(usage) = usage_from_linux(code) {
                     events.push(Event::key(usage, value == 1));

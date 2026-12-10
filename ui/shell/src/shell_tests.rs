@@ -69,6 +69,7 @@ impl Platform for Fake {
 struct Apps {
     launched: Vec<(String, usize, WinId)>,
     keys: Vec<(WinId, u16)>,
+    pointers: Vec<(WinId, PointerAt)>,
     closed: Vec<WinId>,
     arranged: BTreeMap<WinId, Arrange>,
     ran: Vec<String>,
@@ -95,6 +96,9 @@ impl Host for Apps {
         if key.pressed {
             self.keys.push((win, key.usage));
         }
+    }
+    fn pointer(&mut self, win: WinId, at: &PointerAt) {
+        self.pointers.push((win, *at));
     }
     fn close(&mut self, win: WinId) {
         self.closed.push(win);
@@ -996,6 +1000,28 @@ fn a_locked_screen_shows_no_window_and_passes_no_key_until_the_password() {
     assert!(!s.lens_open());
     assert_eq!(h.keys.len(), 1, "no key reached the app");
     assert!(s.paste(win, p.now).is_err(), "nor the clipboard");
+    // Nor the pointer: a move, a click and a wheel step over where the
+    // window was.
+    let hidden = h.arranged[&win].content;
+    let before = h.pointers.len();
+    for e in [
+        Event::Pointer {
+            x: hidden.x + 9,
+            y: hidden.y + 9,
+        },
+        Event::Button {
+            button: 1,
+            pressed: true,
+        },
+        Event::Button {
+            button: 1,
+            pressed: false,
+        },
+        Event::Scroll { dy: 1 },
+    ] {
+        s.handle(&mut p, &mut h, e);
+    }
+    assert_eq!(h.pointers.len(), before, "no pointer event reached the app");
     // Space and i were typed into the line too (7 characters).
     tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
     assert_eq!(s.lock_state(), Some((0, 1)));
@@ -1310,5 +1336,83 @@ fn limits_are_shown_beside_their_use_and_refusals_say_how_to_raise_them() {
     assert_eq!(
         alloc::format!("{}", Command::parse(line).unwrap()),
         "vros proc limit task1/web --threads 16"
+    );
+}
+
+#[test]
+fn the_pointer_reaches_the_app_under_it() {
+    use vros_abi::appproto::pointer;
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    let (a, b) = (WinId(1), WinId(2));
+    let (ca, cb) = (h.arranged[&a].content, h.arranged[&b].content);
+    fn send(s: &mut Shell<'static>, p: &mut Fake, h: &mut Apps, e: Event) {
+        s.handle(p, h, e);
+    }
+    let at = |x: i32, y: i32| Event::Pointer { x, y };
+    let button = |pressed: bool| Event::Button { button: 1, pressed };
+    // A move over a's content: a hears where, from its own corner.
+    send(&mut s, &mut p, &mut h, at(ca.x + 7, ca.y + 11));
+    let last = |h: &Apps| *h.pointers.last().unwrap();
+    assert_eq!(h.pointers.len(), 1);
+    assert_eq!(last(&h).0, a);
+    assert_eq!(
+        (last(&h).1.kind, last(&h).1.x, last(&h).1.y),
+        (pointer::MOVE, 7, 11)
+    );
+    // A press there focuses a and reaches it; the wheel too.
+    send(&mut s, &mut p, &mut h, button(true));
+    assert_eq!(s.model().focused(), Some(a));
+    assert_eq!(
+        (last(&h).0, last(&h).1.kind, last(&h).1.button),
+        (a, pointer::DOWN, 1)
+    );
+    // While the button is held, moves go to a even over b.
+    send(&mut s, &mut p, &mut h, at(cb.x + 3, cb.y + 5));
+    assert_eq!((last(&h).0, last(&h).1.kind), (a, pointer::MOVE));
+    assert_eq!(last(&h).1.x, cb.x + 3 - ca.x);
+    // The release goes to a; then a hears the pointer left, b that it came.
+    send(&mut s, &mut p, &mut h, button(false));
+    let n = h.pointers.len();
+    assert_eq!(
+        (h.pointers[n - 3].0, h.pointers[n - 3].1.kind),
+        (a, pointer::UP)
+    );
+    assert_eq!(
+        (h.pointers[n - 2].0, h.pointers[n - 2].1.kind),
+        (a, pointer::LEAVE)
+    );
+    assert_eq!(
+        (h.pointers[n - 1].0, h.pointers[n - 1].1.kind),
+        (b, pointer::MOVE)
+    );
+    send(&mut s, &mut p, &mut h, Event::Scroll { dy: -2 });
+    assert_eq!(
+        (last(&h).0, last(&h).1.kind, last(&h).1.dy),
+        (b, pointer::WHEEL, -2)
+    );
+    // Over the title strip (not the content) nobody hears a wheel step.
+    let before = h.pointers.len();
+    send(&mut s, &mut p, &mut h, at(cb.x + 3, cb.y - 2));
+    assert_eq!((last(&h).0, last(&h).1.kind), (b, pointer::LEAVE));
+    send(&mut s, &mut p, &mut h, Event::Scroll { dy: 1 });
+    assert_eq!(h.pointers.len(), before + 1);
+    // With Command open the pointer reaches no app.
+    send(&mut s, &mut p, &mut h, at(cb.x + 3, cb.y + 5));
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    assert!(s.command_open());
+    let before = h.pointers.len();
+    send(&mut s, &mut p, &mut h, Event::Scroll { dy: 1 });
+    send(&mut s, &mut p, &mut h, button(true));
+    send(&mut s, &mut p, &mut h, button(false));
+    assert_eq!(
+        h.pointers[before..]
+            .iter()
+            .filter(|(_, e)| e.kind != pointer::LEAVE)
+            .count(),
+        0
     );
 }

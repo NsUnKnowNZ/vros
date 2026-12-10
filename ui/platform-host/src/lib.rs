@@ -147,6 +147,15 @@ impl ApplicationHandler for App {
                     pressed: state.is_pressed(),
                 });
             }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let dy = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y as i32,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => (p.y / 40.0) as i32,
+                };
+                if dy != 0 {
+                    self.events.push_back(Event::Scroll { dy });
+                }
+            }
             _ => {}
         }
     }

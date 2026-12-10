@@ -212,3 +212,92 @@ fn yanks_are_text_for_a_clipboard_and_clipboard_text_is_put() {
     assert_eq!(e.lines.last().unwrap(), "three");
     assert_eq!(e.lines.len(), 5);
 }
+
+#[test]
+fn the_ordinary_keys_work_in_every_mode() {
+    // Ctrl+S with a name writes; without one it asks for it.
+    let mut e = file("one");
+    typed(&mut e, "ix");
+    assert_eq!(e.key(Key::Ctrl('s')), Action::Write("a.txt".into()));
+    assert_eq!(e.mode, Mode::Insert, "typing goes on after a save");
+    let mut e = Editor::new();
+    typed(&mut e, "ihello");
+    assert_eq!(e.key(Key::Ctrl('s')), Action::None);
+    assert_eq!(e.mode, Mode::Command("w ".into()));
+    typed(&mut e, "notes.txt");
+    assert_eq!(e.key(Key::Enter), Action::Write("notes.txt".into()));
+    // Ctrl+Q: asks once when there are unsaved changes.
+    assert_eq!(e.key(Key::Ctrl('q')), Action::None);
+    assert!(e.message.contains("unsaved"), "{}", e.message);
+    assert_eq!(e.key(Key::Ctrl('q')), Action::Quit);
+    e.key(Key::Ctrl('q'));
+    typed(&mut e, "j");
+    assert_eq!(
+        e.key(Key::Ctrl('q')),
+        Action::None,
+        "another key in between asks again"
+    );
+    e.written("notes.txt", 6);
+    assert_eq!(e.key(Key::Ctrl('q')), Action::Quit);
+    // Ctrl+Z goes back a line at a time while typing; u the whole stay.
+    let mut e = Editor::new();
+    typed(&mut e, "ione\ntwo\nthree");
+    e.key(Key::Ctrl('z'));
+    assert_eq!(e.lines, ["one", "two"]);
+    assert_eq!(e.mode, Mode::Insert);
+    typed(&mut e, "!");
+    assert_eq!(e.lines, ["one", "two!"]);
+    e.key(Key::Ctrl('z'));
+    assert_eq!(e.lines, ["one", "two"]);
+    e.key(Key::Ctrl('y'));
+    assert_eq!(e.lines, ["one", "two!"]);
+    typed(&mut e, "\u{1b}u");
+    assert_eq!(e.lines, ["one", "two"]);
+    typed(&mut e, "u");
+    assert_eq!(e.lines, [""], "u undoes the whole stay in insert mode");
+    // Ctrl+F searches, Ctrl+C / Ctrl+X take the line, Ctrl+V asks for
+    // the clipboard; without one the line comes back.
+    let mut e = file("alpha\nbeta\ngamma");
+    e.key(Key::Ctrl('f'));
+    typed(&mut e, "gam\n");
+    assert_eq!((e.row, e.col), (2, 0));
+    e.key(Key::Ctrl('x'));
+    assert_eq!(e.lines, ["alpha", "beta"]);
+    assert_eq!(e.copied().as_deref(), Some("gamma\n"));
+    assert_eq!(e.key(Key::Ctrl('v')), Action::PasteHere);
+    e.insert_register();
+    assert_eq!(e.lines, ["alpha", "gamma", "beta"]);
+    // Clipboard text goes in at the cursor, lines and all.
+    let mut e = file("ab");
+    typed(&mut e, "a");
+    e.insert_text("1\r\n2");
+    assert_eq!(e.lines, ["a1", "2b"]);
+    assert_eq!((e.row, e.col), (1, 1));
+    typed(&mut e, "\u{1b}u");
+    assert_eq!(e.lines, ["ab"]);
+}
+
+#[test]
+fn the_mouse_places_the_cursor_and_the_wheel_moves_the_view() {
+    let text: Vec<String> = (1..=100).map(|n| format!("line {n}")).collect();
+    let mut e = file(&text.join("\n"));
+    e.click(4, 2);
+    assert_eq!((e.row, e.col), (4, 2));
+    e.click(4, 99);
+    assert_eq!((e.row, e.col), (4, 5), "past the end: the last character");
+    e.click(500, 0);
+    assert_eq!(e.row, 99);
+    e.click(0, 0);
+    e.scroll(20);
+    e.wheel(30, 20);
+    assert_eq!(e.top, 30);
+    assert_eq!(e.row, 30, "the cursor came along");
+    e.wheel(-500, 20);
+    assert_eq!((e.top, e.row), (0, 19));
+    e.wheel(500, 20);
+    assert_eq!(e.top, 99);
+    // A click while a : line is typed drops the line.
+    typed(&mut e, ":w");
+    e.click(3, 0);
+    assert_eq!(e.mode, Mode::Normal);
+}
