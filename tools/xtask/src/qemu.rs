@@ -249,6 +249,24 @@ fn usb() -> Option<Usb> {
     USB.lock().ok().and_then(|u| u.clone())
 }
 
+/// The output's preferred size (EDID), when not 1920x1080.
+static RESOLUTION: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+
+/// Makes the next machines' output `size` (`None`: 1920x1080).
+pub fn set_resolution(size: Option<(u32, u32)>) {
+    if let Ok(mut r) = RESOLUTION.lock() {
+        *r = size;
+    }
+}
+
+fn resolution() -> (u32, u32) {
+    RESOLUTION
+        .lock()
+        .ok()
+        .and_then(|r| *r)
+        .unwrap_or((1920, 1080))
+}
+
 /// Two outputs (docs/plans/M12.md): virtio-gpu with `max_outputs=2`, and
 /// QEMU's VNC server on head 1 at this TCP port for `crate::vnc::resize`.
 static OUTPUTS: std::sync::Mutex<Option<u16>> = std::sync::Mutex::new(None);
@@ -320,10 +338,10 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
             .arg(format!("127.0.0.1:{},display=video0,head=1", port - 5900));
         }
         _ => {
-            cmd.args([
-                "-device",
-                "virtio-vga,xres=1920,yres=1080,disable-legacy=on,iommu_platform=on",
-            ]);
+            let (w, h) = resolution();
+            cmd.args(["-device"]).arg(format!(
+                "virtio-vga,xres={w},yres={h},disable-legacy=on,iommu_platform=on"
+            ));
         }
     }
     let smp = match mode {
@@ -421,6 +439,14 @@ pub fn spawn(image: &Path, mode: &Mode) -> Result<(Child, String)> {
                     "if=none,id=stick,format=raw,file={}",
                     stick.display()
                 ));
+                // Tests plug it in later (QMP `device_add`); a person's
+                // run has it in from the start.
+                if matches!(mode, Mode::Interactive) {
+                    cmd.args([
+                        "-device",
+                        "usb-storage,bus=xhci.0,port=2,drive=stick,id=stick",
+                    ]);
+                }
             }
         }
     }

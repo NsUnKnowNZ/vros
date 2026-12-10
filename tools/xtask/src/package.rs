@@ -411,3 +411,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// The everyday app packages (docs/plans/M16.md).
+pub const APPS: [&str; 5] = ["edit", "files", "tools", "view", "web"];
+
+/// Builds the [`APPS`] and writes `build/apps-stick.img`, a FAT stick with
+/// them in `repo/` (for `cargo xtask run --apps`; installed with
+/// `--unsigned`, as the default image trusts no repository key).
+pub fn apps_stick() -> Result<std::path::PathBuf> {
+    let out = root().join("build").join("apps");
+    let mut files = Vec::new();
+    for p in APPS {
+        let built = build_in(&Path::new("packages").join(p), &out, &|t: &str| {
+            t.to_string()
+        })?;
+        let name = built
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        files.push((format!("repo/{name}"), read(&built.path)?));
+    }
+    // FAT32 (what `fs` reads) wants at least 64 MiB; the label names the
+    // folder, /media/stick.
+    let size: u64 = files.iter().map(|(_, d)| d.len() as u64).sum();
+    let mib = ((size >> 20) + 16).max(64);
+    let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, d)| (p.as_str(), d.clone())).collect();
+    let stick = root().join("build").join("apps-stick.img");
+    crate::volume::fat_media(&stick, mib, b"STICK      ", &refs)?;
+    Ok(stick)
+}

@@ -135,7 +135,11 @@ name = "display"
 image = "bin/display"
 pci = { vendor = 0x1af4, device = 0x1050 }
 provides = "display"
-memory_mib = 96
+# Every window's surfaces (two buffers each) are the display's memory: an
+# output of 2560x1600 takes 31 MiB per full-screen surface, so 96 MiB ran
+# out after the wallpaper and two windows (2026-12-10). A ceiling, not a
+# reservation: only surfaces in use take memory.
+memory_mib = 512
 reserve = { budget_us = 4000, period_us = 16667 }
 
 # Intel High Definition Audio (M10): the controller QEMU's `intel-hda` is.

@@ -1891,19 +1891,13 @@ impl<'a> Shell<'a> {
         self.unsettled = true;
     }
 
+    /// Closes the Lens and gives its surface back: it is as large as the
+    /// output, and the display's memory is better spent on windows.
     fn close_lens(&mut self, p: &mut dyn Platform) {
         if self.lens.take().is_some()
-            && let Some(id) = self.lens_surface
+            && let Some(id) = self.lens_surface.take()
         {
-            let _ = p.place(
-                id,
-                Placement {
-                    x: self.origin.0,
-                    y: self.origin.1,
-                    opacity: 0,
-                    z: Z_LENS,
-                },
-            );
+            let _ = p.destroy_surface(id);
             self.unsettled = true;
         }
     }

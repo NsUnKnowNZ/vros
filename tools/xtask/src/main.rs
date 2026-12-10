@@ -140,6 +140,16 @@ fn main() -> ExitCode {
         }
         Some("run") => build::image(build::Kind::Normal, None).and_then(|img| {
             qemu::set_disks(vec![volume::interactive()?]);
+            if flag("--apps") {
+                let stick = package::apps_stick()?;
+                qemu::set_usb(Some(qemu::Usb { stick: Some(stick) }));
+                println!(
+                    "apps: a USB stick with them is attached; in VROS run\n  \
+                     vros install {} --from /media/stick/repo --unsigned\n  \
+                     vros approve\n(once: they stay on the volume, build/volume.img)",
+                    package::APPS.join(" ")
+                );
+            }
             qemu::run_interactive(&img.path)
         }),
         Some("soak") => test::soak(&args),

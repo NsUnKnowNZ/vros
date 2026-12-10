@@ -706,6 +706,23 @@ byte, and every root in `roots.bin` (116 of 117 usable; all with SHA-2
 self-signatures verify). By hand: the client against `openssl s_server`
 with ECDSA P-256, P-384 and RSA-3072 (PSS) servers.
 
+#### Fixes after M16 (2026-12-10, branch `run-apps`)
+
+- **term would not open** (Andre's PC): `term: cannot make a surface`.
+  The display service's memory ceiling (96 MiB) held every surface:
+  at 2560x1440 the wallpaper, the Lens (kept after closing), the drawer
+  and two windows used it up. Ceiling 512 MiB (only surfaces in use take
+  memory); the Lens gives its surface back when it closes; term says
+  what the display answered. `cargo xtask test --default` now runs at
+  2560x1440, opens the Lens and the drawer, then three terms and the
+  monitor in one task (PASS locally, TCG; failed before the fix).
+- **Everyday apps on a person's run**: `cargo xtask run --apps` attaches
+  a stick with the five app packages (`vros install ... --unsigned`,
+  then `vros approve`). Checked by hand under TCG: the install answers
+  after about a minute, during which the shell waits for the store, so a
+  `vros approve` typed meanwhile comes too late for its key press.
+  Not done: asking the store without making the shell wait.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`

@@ -6,6 +6,8 @@
 //! settles. The milestone images each run a few services; this is the one
 //! check that the whole system fits together (the shell's start-up handles
 //! in M8, `devmgr`'s process limit in M10 were found by people instead).
+//! The output is 2560x1440, and the Lens, the drawer and four windows are
+//! opened (the display's memory ran out on a large output, 2026-12-10).
 
 use super::{Check, Session, accel_label, boot_with, print_report, session_report};
 use crate::{Result, build, qemu, root, volume};
@@ -14,6 +16,9 @@ use std::time::Duration;
 /// How long after the shell settles the harness waits for late drivers and
 /// services (restarts after a failed start come within this).
 const SETTLE_MS: u32 = 8000;
+
+/// The apps the scenario opens in task 1.
+const APPS: [&str; 4] = ["term", "term", "term", "monitor"];
 
 fn lines<'a>(session: &'a Session, text: &str) -> Vec<&'a str> {
     session
@@ -33,19 +38,55 @@ pub fn run(smp: u32) -> Result<bool> {
     let wav = build_dir.join("default.wav");
     qemu::set_disks(vec![disk]);
     qemu::set_audio_wav(Some(&wav));
+    qemu::set_resolution(Some((2560, 1440)));
     let mut settled = false;
     let session = boot_with(
         &image.path,
         smp,
         false,
-        Duration::from_secs(180),
+        Duration::from_secs(300),
         &mut |line: &str| {
             if !settled && line.contains("shell: settled") {
                 settled = true;
-                vec![
+                // The Lens, the drawer, then three terms and the monitor
+                // in one task: the display's memory must hold them at
+                // 2560x1440 (in 2026-12-10's report it held one).
+                let mut c = vec!["sleep:3000".to_string()];
+                for keys in [
+                    &["meta_l", "i"][..],
+                    &["esc"],
+                    &["meta_l", "grave_accent"],
+                    &["meta_l", "grave_accent"],
+                ] {
+                    c.push(super::qmp_keys(keys, 80));
+                    c.push("sleep:2500".into());
+                }
+                for app in APPS {
+                    c.push(super::qmp_keys(&["meta_l", "spc"], 80));
+                    c.push("sleep:1500".into());
+                    for ch in format!("vros run {app} --task 1").chars() {
+                        let q = match ch {
+                            ' ' => "spc".to_string(),
+                            '-' => "minus".to_string(),
+                            ch => super::qcode(ch),
+                        };
+                        c.push(super::qmp_keys(&[q.as_str()], 40));
+                        c.push("sleep:120".into());
+                    }
+                    c.push(super::qmp_keys(&["ret"], 40));
+                    c.push("sleep:6000".into());
+                    // Command closed whether the line left it open or not
+                    // (Escape then reaches the new window, which ignores it).
+                    for keys in [&["meta_l", "spc"][..], &["meta_l", "spc"], &["esc"]] {
+                        c.push(super::qmp_keys(keys, 80));
+                        c.push("sleep:400".into());
+                    }
+                }
+                c.extend([
                     format!("sleep:{SETTLE_MS}"),
                     "{\"execute\":\"quit\"}".into(),
-                ]
+                ]);
+                c
             } else {
                 Vec::new()
             }
@@ -53,6 +94,7 @@ pub fn run(smp: u32) -> Result<bool> {
     );
     qemu::set_disks(Vec::new());
     qemu::set_audio_wav(None);
+    qemu::set_resolution(None);
     let _ = std::fs::remove_file(&wav);
     let session = session?;
     let mut checks = Vec::new();
@@ -128,6 +170,30 @@ pub fn run(smp: u32) -> Result<bool> {
                 .collect::<Vec<_>>()
                 .join(" | ")
         },
+    });
+    // Windows: each app started and stayed (none refused a surface).
+    let started = lines(&session, "shell: started ").len();
+    let refused = lines(&session, "the display refused");
+    let ended: Vec<&str> = lines(&session, ") exited (code")
+        .into_iter()
+        .filter(|l| {
+            APPS.iter()
+                .any(|a| l.contains(&format!("kernel: {a} (pid")))
+        })
+        .collect();
+    checks.push(Check {
+        name: "at 2560x1440, after the Lens and the drawer, three terms and the monitor open in one task and stay",
+        ok: started == APPS.len() && refused.is_empty() && ended.is_empty(),
+        detail: format!(
+            "{started} of {} started; {}",
+            APPS.len(),
+            refused
+                .iter()
+                .chain(&ended)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ),
     });
     checks.push(Check {
         name: "the shell settles; the session ends (QMP quit) within the timeout",

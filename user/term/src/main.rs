@@ -225,7 +225,10 @@ impl App<'_> {
         let surface = self
             .p
             .create_surface(width, height, true)
-            .map_err(|_| "cannot make a surface")?;
+            .map_err(|e| {
+                println!("term: the display refused a {width}x{height} surface: {e:?}");
+                "cannot make a surface"
+            })?;
         let grid = Grid::new(&self.tokens, &self.font, scale, width, height);
         self.window = Some(Window {
             surface,
