@@ -10,6 +10,7 @@ members = [
     "shared/acpi",
     "shared/blake3",
     "shared/chacha20",
+    "shared/tls",
     "shared/archive",
     "shared/command",
     "shared/vrfs",
