@@ -458,6 +458,8 @@ pub fn run() -> Result<()> {
     println!("dependency tree: OK");
     clippy()?;
     println!("clippy: OK");
+    crate::keys::check()?;
+    println!("app keys: OK");
     host_tests()?;
     println!("host tests: OK");
     Ok(())

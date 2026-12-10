@@ -17,12 +17,17 @@
 //!
 //! A second boot on the same volume shows no welcome and sets the kept
 //! mode again.
+//!
+//! A third boot, on a new volume as `cargo xtask run` makes it (the
+//! everyday apps come with it): every app is started by its name typed
+//! into Command, and closed with the key that closes it everywhere:
+//! `Ctrl+Q` in the everyday apps, `Super+W` for the system's tools.
 
 use super::m13::{Step, answered, command, lines, open_command, quit, settled, typed};
 use super::m14::{answer, drive, has, line_steps};
 use super::m16::{dump, keep_png};
 use super::{Check, golden, live_regions, print_report, qmp_keys, session_report};
-use crate::{Result, build, qemu, root, volume};
+use crate::{Result, build, package, qemu, root, volume};
 
 const TASK_LIMIT: &str = "vros task limit 2 --processes 1";
 const TERM: &str = "vros run term --task 2";
@@ -46,6 +51,14 @@ pub fn run(bless: bool) -> Result<()> {
     let result = first_boot(&image, bless).and_then(|(report, ok)| {
         let (again, ok2) = second_boot(&image)?;
         Ok((format!("{report}\n{again}"), ok && ok2))
+    });
+    let result = result.and_then(|(report, ok)| {
+        let disk = root().join("build").join("m18-apps-volume.img");
+        volume::mkfs(&disk, Some(128))?;
+        volume::bundle(&disk, &package::bundled()?)?;
+        qemu::set_disks(vec![disk]);
+        let (apps, ok3) = apps_boot(&image)?;
+        Ok((format!("{report}\n{apps}"), ok && ok3))
     });
     qemu::set_disks(Vec::new());
     let (report, ok) = result?;
@@ -276,6 +289,97 @@ fn second_boot(image: &build::Image) -> Result<(String, bool)> {
     let ok = checks.iter().all(|c| c.ok);
     Ok((
         session_report("M18 boot 2: no welcome, the mode kept", &s, &checks),
+        ok,
+    ))
+}
+
+/// The apps with the keys that close them: `Ctrl+Q` in the everyday apps
+/// (it is in each one's `F1` card; `cargo xtask lint` checks that), and
+/// `Super+W`, the system's, for the tools that come in the boot archive.
+const APPS: [(&str, [&str; 2]); 7] = [
+    ("term", ["meta_l", "w"]),
+    ("settings", ["meta_l", "w"]),
+    ("monitor", ["meta_l", "w"]),
+    ("edit", ["ctrl", "q"]),
+    ("files", ["ctrl", "q"]),
+    ("view", ["ctrl", "q"]),
+    ("web", ["ctrl", "q"]),
+];
+
+fn apps_boot(image: &build::Image) -> Result<(String, bool)> {
+    // The store has installed the apps and told the shell; then Esc puts
+    // the welcome lines and Command away.
+    let mut steps: Vec<Step> = vec![
+        (
+            has("shell: apps from the store:"),
+            vec!["sleep:2000".into(), qmp_keys(&["esc"], 40)],
+        ),
+        (settled("command closed"), open_command()),
+    ];
+    for (app, close) in APPS {
+        steps.push((settled("command open \"\""), command(app)));
+        steps.push((
+            has(&format!("shell: started {app} as window")),
+            vec!["sleep:3000".into(), qmp_keys(&close, 60)],
+        ));
+        steps.push((
+            settled("0 window(s), command closed"),
+            if app == "web" { quit() } else { open_command() },
+        ));
+    }
+    let (s, reached, n) = drive(image, steps, 300)?;
+    let text = lines(&s, "");
+    let started: Vec<&str> = APPS
+        .iter()
+        .map(|(app, _)| *app)
+        .filter(|app| {
+            text.iter()
+                .any(|l| l.contains(&format!("shell: started {app} as window")))
+        })
+        .collect();
+    let ended: Vec<&str> = APPS
+        .iter()
+        .map(|(app, _)| *app)
+        .filter(|app| {
+            text.iter().any(|l| {
+                l.contains(&format!("kernel: {app} (pid")) && l.contains("exited (code 0)")
+            })
+        })
+        .collect();
+    let faults = text
+        .iter()
+        .filter(|l| l.contains("fault") || l.contains("panicked"))
+        .count();
+    let checks = vec![
+        Check {
+            name: "on a new volume every app starts by its name typed into Command",
+            ok: started.len() == APPS.len(),
+            detail: format!("started: {}", started.join(" ")),
+        },
+        Check {
+            name: "Ctrl+Q closes each everyday app and Super+W each tool; all end with code 0",
+            ok: ended.len() == APPS.len(),
+            detail: format!("ended: {}", ended.join(" ")),
+        },
+        Check {
+            name: "boot 3 ends (QMP quit), every step reached, no fault or panic",
+            ok: s.failure.is_none() && reached == n && faults == 0,
+            detail: format!(
+                "{:.1} s, {reached} of {n} steps, {faults} fault line(s){}",
+                s.elapsed,
+                s.failure
+                    .as_ref()
+                    .map_or(String::new(), |f| format!("; {f}"))
+            ),
+        },
+    ];
+    let ok = checks.iter().all(|c| c.ok);
+    Ok((
+        session_report(
+            "M18 boot 3: every app by name, closed by its key",
+            &s,
+            &checks,
+        ),
         ok,
     ))
 }

@@ -62,7 +62,7 @@ const HELP: &[(&str, &str)] = &[
     ("Backspace  H  Alt+Left", "back"),
     ("L  Alt+Right", "forward"),
     ("r  F5", "load the page again"),
-    ("Escape", "stop loading, leave a field"),
+    ("Esc", "stop loading, leave a field"),
     ("", "Reading"),
     ("wheel  Up Down  j k", "scroll"),
     ("Space  b  Page Down  Page Up", "a screen down, up"),
@@ -72,7 +72,8 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl+D", "bookmark this page (shown on the start page)"),
     ("y  Ctrl+C", "copy this page's address"),
     ("Ctrl+V", "paste into the address or a field"),
-    ("Ctrl+Q", "quit"),
+    ("F1", "this card"),
+    ("Ctrl+Q", "close web"),
 ];
 
 fn main() {
