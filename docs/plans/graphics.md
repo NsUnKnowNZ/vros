@@ -4,8 +4,8 @@ Plan for making VROS draw fast, started 2026-12-10 at Andre's request
 ("work on graphics acceleration from the start"), ahead of the place the
 roadmap gave it (ROADMAP.md "After 0.3": GPU rendering acceleration, video
 playback). Decision B was answered on 2026-12-10 (own drivers for both the
-AMD and the Nvidia chip, their makers' firmware allowed); A and C are open
-(§6). Stages G1 and G2 need no decision and are being built.
+AMD and the Nvidia chip, their makers' firmware allowed), and so was A
+(no GPU path inside QEMU for now); C is open (§6). Stages G1 and G2 need no decision and are being built.
 
 Status of every stage is kept in PROGRESS.md (verified against planned).
 
@@ -133,7 +133,7 @@ About 3 times on blending with no source change, and it helps the video
 decoders and the crypto as much. It sets a minimum CPU for VROS, hence a
 decision; the kernel work belongs to the milestones thread.
 
-### G5: GPU composing in QEMU (L) — decision A, not recommended now
+### G5: GPU composing in QEMU (L) — not built (decision A)
 **Scope:** `display` drives virtio-gpu in 3D mode: surfaces become
 textures, composing, scaling and video conversion run on the host's GPU.
 Nothing of the driver carries to the laptop; golden-screen tests keep the
@@ -178,7 +178,7 @@ unsafe code in the drawing crates.
 
 | # | Decision | Recommendation |
 |---|---|---|
-| A | Build GPU composing inside QEMU (G5) now? | No. Get hardware virtualization working on the PC first (G3); revisit only if that fails |
+| A | Build GPU composing inside QEMU (G5) now? | **Decided 2026-12-10: no**, speed up the PC first (G3); revisited only if that fails |
 | B | May the laptop use the makers' closed firmware files for its graphics chips (recorded in NON_RUST.md)? | **Decided 2026-12-10: yes, for AMD and Nvidia**, with our own drivers for both, AMD first ("Lets do that for both then", project chat) |
 | C | Make AVX2 the minimum CPU for VROS (G4)? | Yes, later: asked again with numbers once G1 and G2 are in |
 
