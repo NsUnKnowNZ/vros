@@ -626,6 +626,43 @@ signing key (Andre's; `system/store-keys` is empty, so a normal image
 trusts no repository), installed apps in the Command list, services
 from packages.
 
+### Milestone 15: whole-system generations
+
+Exit criterion run by `cargo xtask test --m15` on CI with KVM (run
+48437735909, commit `35a869e`, AMD EPYC), 4 vCPUs, branch
+`m15-rollback`; Windows CI (TCG) passes the same checks with 10 kills.
+The base system (kernel, init, boot archive) is the package `vros-base`
+in the store; the bootloader reads the volume read-only through UEFI
+block I/O, checks the base against the lock (BLAKE3) and starts it.
+
+| Exit criterion (docs/plans/M15.md) | Result |
+|---|---|
+| Upgrade `vros-base` from a USB repository; after a restart the kernel reports it and a bundled app runs | PASS: `vros install vros-base@0.2` makes generation 2 at once (nothing new to approve); after the restart `kernel: vros-base 0.2.0, generation 2`; `vros exec hello` runs from the store under it |
+| `vros rollback` and a restart bring back 0.1.0, surviving one more restart | PASS: `generation 1 is current (was 2); restart to start it (vros-base 0.2.0 -> 0.1.0)`, 0.1.0 starts twice; `vros rollback 2` goes forward again |
+| A base whose init fails: after two failed starts the bootloader starts the last good generation, the store reports it | PASS: 0.3.0 (broken init) counted as start 1 and 2, then `boot: generation 3 did not start twice; starting generation 2` and `store: ... back to generation 2` |
+| A base whose shell never reports a good start falls back the same way | PASS: 0.3.1 counted twice, then generation 2 again |
+| Space held at power-on shows the menu; 0 starts the boot partition's system for one boot | PASS: the menu lists every generation and 0; `vros generations` then says `running now: the boot partition's system`; the next boot starts generation 2 again |
+| One changed byte in the stored base: generation 0 starts, saying why | PASS: `vros-base 0.2.0 does not match its lock (blake3 d9fff275..., expected e69ca52c...); starting the boot partition's system (generation 0)` |
+| 30 kills during a base upgrade each leave the old or the new generation, and the next boot starts it | PASS: 30 of 30 on Linux (QMP `quit` 27-2351 ms after Enter), 10 of 10 on Windows |
+| Boot to first frame within 1 s on KVM with the base from the store | PASS: 0.413 s (the bootloader reads and checks 26 MiB in 206-242 ms) |
+| `vros-base` packages from Windows and Linux CI are byte-identical | PASS (same-image job compares `cargo xtask package-base` output) |
+
+The first KVM runs missed the boot-menu check: the harness started
+pressing Space after the firmware had already looked for it. It now
+presses from the firmware's first line. The Windows M10 audio-gap flake
+showed again in this run (QEMU dropped frames itself); its re-run is
+separate from M15.
+
+Built (steps of `docs/plans/M15.md`): the bootloader reads VRFS
+read-only and unpacks `vros-base` from the current generation, counts
+starts in the UEFI variable `VrosBootTries` and falls back after two;
+`BootInfo` carries generation, fall-back and base (ABI 15, topic BOOT);
+`cargo xtask package-base`; the boot menu (Space held); the store reads
+the bootloader's record instead of counting itself; firmware variables
+kept across the boots of one test. Departures in `docs/plans/M15.md`.
+Not done: upgrading the bootloader itself, signature checks at boot
+(H1), splitting the base.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
