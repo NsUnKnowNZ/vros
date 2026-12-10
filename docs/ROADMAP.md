@@ -3,7 +3,9 @@
 Status: M0 to M16 approved 2026-12-08. The daily driver plan (release 0.2:
 M17 to M25, H0 to H4, S1) and the developer plan (release 0.3: M26 to M28,
 S2, S3, H5, H6) approved 2026-12-10 with decisions R1 to R19 as recommended
-(listed at the end). Version 2 renumbered M18 to M21 of the first version:
+(listed at the end). Order set by Andre 2026-12-10: every software
+milestone (M17 to M28, S1 to S3) first, then the 3 hour soak run, then the
+laptop (H0 to H6). Version 2 renumbered M18 to M21 of the first version:
 Trust and speed is M19, Software supply M22, Documents and media M24,
 Better web M25.
 
@@ -283,11 +285,10 @@ image's metrics stay within their targets.
 ### M17: Everyday basics (M)
 **Scope:** copy and paste between apps (one clipboard owned by the shell,
 read only on a key press); clock and notifications in the rail; login and
-screen lock with a password; keyboard layouts and fonts for Latin and
-Cyrillic text (R4: English, Romanian, Russian).
+screen lock with a password; the English (US) keyboard layout only (R4).
 **Exit criterion:** copy in `edit` and paste into `web`'s address line; lock
-and unlock with the password, and a wrong password does not unlock; switch
-layout and type text in each chosen layout, golden screenshots match.
+and unlock with the password, and a wrong password does not unlock; golden
+screenshots match.
 
 ### M18: Friendly and tested (M)
 **Scope:** random-use testing: the harness presses random keys and clicks
@@ -316,12 +317,12 @@ password, using the CPU's AES instructions (R9; the system store stays
 signed and unencrypted); crash-proof services: display, network, audio and
 filesystem keep their state in a memory object the supervisor holds, so a
 restarted service resumes and apps reconnect without noticing (R16, an
-addition to ARCHITECTURE.md §8 and §10); the postponed soak run.
+addition to ARCHITECTURE.md §8 and §10). The soak run moves to the end,
+after all software.
 **Exit criterion:** IPC round trip at most 2 µs on KVM; killing each of those
 four services during use leaves every app running with its windows and
 connections; the M8 crash test passes on the encrypted home; a wrong
-password reads nothing; a 3 hour soak with no crash and RAM growth under 1%
-after the first hour.
+password reads nothing.
 
 ### M20: Undo for everything (L)
 **Scope:** copy-on-write snapshots of home every 10 minutes, kept for a day,
@@ -389,7 +390,87 @@ cookie; a download lands in home and matches its checksum.
 
 ---
 
-## Phase 2: Real hardware
+## Phase 2: Self-hosting (before the laptop)
+
+All-Rust path (R8): no LLVM or other C/C++ on VROS. Release images keep
+coming from CI; builds made on VROS are for development and are not
+byte-identical to CI's LLVM builds.
+
+S2 and S3 are built and proven in CI on KVM before the laptop. On the
+development desktop QEMU runs under software emulation, so compiling there
+works but is slow; everyday use of it starts on the laptop.
+
+### S1: Develop on VROS (S)
+**Scope:** a `git` package built on gitoxide (`gix`), with an own push over
+HTTPS until gitoxide has one; CI publishes each green build of main as
+signed packages in the M22 repository.
+**Exit criterion:** on VROS, edit a file in the VROS repository, commit,
+push, and boot the CI build of that commit with `vros update`.
+
+### S2: rustc runs on VROS (L)
+**Scope:** first, confirm rustc builds with LLVM left out and list every gap.
+Then: an unwinder in Rust (std is panic=abort today), a loader in `vros-rt`
+for proc-macro shared libraries, std additions (stack growth, file locks,
+memory-mapped files), the Wild linker ported, and a small ELF-to-PE tool for
+the bootloader. rustc is cross-built on the host with LLVM and uses the
+Cranelift backend for its output.
+**Exit criterion:** on VROS, build and run `packages/hello` and
+`packages/edit` (which needs a proc macro).
+
+### S3: VROS builds VROS (L)
+**Scope:** cargo with vendored crates and its network parts patched out
+(kept like `tools/std-patches`), `cargo xtask build` on VROS.
+**Exit criterion:** VROS builds its own image from a clean checkout,
+installs it as a generation, reboots into it, and the M13 acceptance suite
+passes there.
+
+### S4: rustc builds rustc (XL), optional, not planned
+A full compiler bootstrap on VROS. Not planned unless Andre asks.
+
+---
+
+## Phase 3: Developer track (before the laptop)
+
+### M26: Code editor (L)
+**Scope:** `edit` gets syntax highlighting from our own lexers (Rust, TOML,
+Markdown, JSON, shell, HTML), several files and splits, project-wide search
+and replace, a git change gutter with diff, log and blame views, and a
+language server client.
+**Exit criterion:** golden screenshots of highlighted files; a scripted
+rename across 50 files; the client completes and jumps to a definition
+against a test server.
+
+### M27: Remote work and project environments (M)
+**Scope:** an SSH client with keys, an agent and port forwarding, on the
+crypto VROS already has (R18); `vros dev`, a shell with one project's tools
+from the store, like `nix develop`; an archive tool (tar, zip, gzip) and an
+HTTP command-line tool.
+**Exit criterion:** log in to a test server with a key, run a command,
+forward a port; `vros dev` in two projects gives each its own tool versions.
+
+### M28: Debug and profile (L)
+**Scope:** a debugger (attach, breakpoints, single step, stack traces with
+source lines, variables) using a new kernel right to inspect processes in
+accounts the user manages, every attach shown in the Lens (R19, an addition
+to ARCHITECTURE.md §6); a sampling profiler with a flame view in the Lens;
+rust-analyzer as a package, using S2's proc-macro loader.
+**Exit criterion:** stop a test program at a breakpoint, step and read a
+variable; the profiler finds a planted hot function; rust-analyzer answers
+go-to-definition in the VROS repository.
+
+S2 and S3 come between M27 and M28, since rust-analyzer needs S2. Other
+languages run through the WebAssembly runtime or over SSH; native C and C++
+toolchains stay out.
+
+### Soak run (S)
+**Scope:** once every software milestone above is merged, the soak run
+postponed from M13: 3 hours of scripted use on KVM in CI.
+**Exit criterion:** no process crashes; RAM growth under 1% after the first
+hour. It runs again on the laptop in the 0.2 release test.
+
+---
+
+## Phase 4: Real hardware (after all software and the soak run)
 
 These depend on the **reference machine** (open decision in ARCHITECTURE.md
 §15). Each milestone reuses the QEMU tests where possible; the harness gets a
@@ -451,83 +532,22 @@ filesystems marked clean on next boot.
 
 ---
 
-## Release 0.2: daily driver
+## Releases
 
-0.2 ships when M17 to M25, H0 to H4 and S1 are merged and their exit tests
-pass on the reference laptop, the full acceptance suite and 2 hours of
-random use pass there, and Andre uses it for one normal day. Recommended
-order: M17, M18, M19, H0 to H4, M20, M21, M22 with S1, M23, M24, M25.
+All software for both releases is finished before the laptop (Andre,
+2026-12-10), so each release is gated by hardware only.
 
----
+**0.2, daily driver:** ships when H0 to H4 pass on the reference laptop.
+The release test runs the full acceptance suite, 2 hours of random use and
+the 3 hour soak on the laptop, then Andre uses it for one normal day.
 
-## Phase 3: Self-hosting
+**0.3, developer's daily driver:** ships when H5 and H6 pass and Andre has
+done a day of VROS development on VROS.
 
-All-Rust path (R8): no LLVM or other C/C++ on VROS. Release images keep
-coming from CI; builds made on VROS are for development and are not
-byte-identical to CI's LLVM builds.
-
-### S1: Develop on VROS (S), part of 0.2
-**Scope:** a `git` package built on gitoxide (`gix`), with an own push over
-HTTPS until gitoxide has one; CI publishes each green build of main as
-signed packages in the M22 repository.
-**Exit criterion:** on VROS, edit a file in the VROS repository, commit,
-push, and boot the CI build of that commit with `vros update`.
-
-### S2: rustc runs on VROS (L)
-**Scope:** first, confirm rustc builds with LLVM left out and list every gap.
-Then: an unwinder in Rust (std is panic=abort today), a loader in `vros-rt`
-for proc-macro shared libraries, std additions (stack growth, file locks,
-memory-mapped files), the Wild linker ported, and a small ELF-to-PE tool for
-the bootloader. rustc is cross-built on the host with LLVM and uses the
-Cranelift backend for its output.
-**Exit criterion:** on VROS, build and run `packages/hello` and
-`packages/edit` (which needs a proc macro).
-
-### S3: VROS builds VROS (L)
-**Scope:** cargo with vendored crates and its network parts patched out
-(kept like `tools/std-patches`), `cargo xtask build` on VROS.
-**Exit criterion:** VROS builds its own image from a clean checkout,
-installs it as a generation, reboots into it, and the M13 acceptance suite
-passes there.
-
-### S4: rustc builds rustc (XL), optional, not planned
-A full compiler bootstrap on VROS. Not planned unless Andre asks.
-
----
-
-## Phase 4: Developer's daily driver, release 0.3
-
-### M26: Code editor (L)
-**Scope:** `edit` gets syntax highlighting from our own lexers (Rust, TOML,
-Markdown, JSON, shell, HTML), several files and splits, project-wide search
-and replace, a git change gutter with diff, log and blame views, and a
-language server client.
-**Exit criterion:** golden screenshots of highlighted files; a scripted
-rename across 50 files; the client completes and jumps to a definition
-against a test server.
-
-### M27: Remote work and project environments (M)
-**Scope:** an SSH client with keys, an agent and port forwarding, on the
-crypto VROS already has (R18); `vros dev`, a shell with one project's tools
-from the store, like `nix develop`; an archive tool (tar, zip, gzip) and an
-HTTP command-line tool.
-**Exit criterion:** log in to a test server with a key, run a command,
-forward a port; `vros dev` in two projects gives each its own tool versions.
-
-### M28: Debug and profile (L)
-**Scope:** a debugger (attach, breakpoints, single step, stack traces with
-source lines, variables) using a new kernel right to inspect processes in
-accounts the user manages, every attach shown in the Lens (R19, an addition
-to ARCHITECTURE.md §6); a sampling profiler with a flame view in the Lens;
-rust-analyzer as a package, using S2's proc-macro loader.
-**Exit criterion:** stop a test program at a breakpoint, step and read a
-variable; the profiler finds a planted hot function; rust-analyzer answers
-go-to-definition in the VROS repository.
-
-### Release 0.3
-Ships when M26 to M28, S2, S3, H5 and H6 pass and Andre has done a day of
-VROS development on VROS. Other languages run through the WebAssembly
-runtime or over SSH; native C and C++ toolchains stay out.
+What cannot be finished before the laptop: H0 to H6 themselves; the two
+release tests; everyday use of compiling on VROS (proven in CI, slow under
+software emulation on the desktop); and the final proof of timing,
+crash-proof services and random-use testing on real hardware (H4).
 
 ---
 
@@ -538,7 +558,7 @@ runtime or over SSH; native C and C++ toolchains stay out.
 | R1 | Reference machine: Andre's Legion 5 Pro 16ARH7H laptop, VROS on USB or a spare SSD; wired Ethernet and the firmware screen for 0.2; H5 targets the AMD integrated GPU, since Nvidia display needs firmware |
 | R2 | No firmware blobs for 0.2; each later blob decided when needed, in NON_RUST.md |
 | R3 | No JavaScript in 0.2; revisit after M25 (Boa as an optional package) |
-| R4 | English, Romanian and Russian text and layouts first (to be confirmed by Andre) |
+| R4 | English (US) keyboard layout only (Andre, 2026-12-10) |
 | R5 | Own decoders for WAV, FLAC, MP3, PNG, baseline JPEG, a PDF subset; no AAC or video |
 | R6 | WebAssembly runtime: wasmi with WASI preview 1 |
 | R7 | Online repository on GitHub Releases |
