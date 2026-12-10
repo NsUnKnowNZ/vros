@@ -17,7 +17,7 @@
 #![forbid(unsafe_code)]
 
 /// ABI version checked by `vros-rt` (bumped on any incompatible change).
-pub const ABI_VERSION: u32 = 16;
+pub const ABI_VERSION: u32 = 17;
 
 /// System call numbers.
 pub mod nr {
@@ -130,6 +130,12 @@ pub mod nr {
     pub const CHANNEL_CALL: usize = 63;
     /// `event_create() -> h`.
     pub const EVENT_CREATE: usize = 64;
+    /// `channel_orphans(h, out, cap) -> count`: the calls made from the
+    /// peer of `h` that wait for a reply although their request has been
+    /// taken (the receiver ended before answering; M19). Writes up to
+    /// `cap` call ids (`u64` each) to `out` and returns how many there are;
+    /// a restarted server answers each with `channel_send`'s `reply_to`.
+    pub const CHANNEL_ORPHANS: usize = 65;
 
     /// `timer_create() -> h`.
     pub const TIMER_CREATE: usize = 70;

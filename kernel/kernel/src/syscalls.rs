@@ -242,6 +242,7 @@ fn dispatch(call: Call) -> Result<usize, Error> {
         nr::CHANNEL_SEND => channel_send(&cx, a0, a1, a2),
         nr::CHANNEL_RECV => channel_recv(&cx, a0, a1, a2, a3),
         nr::CHANNEL_CALL => channel_call(&cx, a0, a1, a2, a3),
+        nr::CHANNEL_ORPHANS => channel_orphans(&cx, a0, a1, a2),
         nr::FUTEX_WAIT => {
             let expected = u32::try_from(a1).map_err(|_| Error::InvalidArgument)?;
             crate::futex::wait(&cx.process, a0, expected, deadline(a2)).map(|()| 0)
@@ -1129,6 +1130,21 @@ fn channel_recv(cx: &Cx, h: u64, ptr: u64, len: u64, deadline_ns: u64) -> Result
         Err(RecvError::TooSmall(b, n)) => Err(too_small(cx, ptr, args, b, n)),
         Err(RecvError::Failed(e)) => Err(e),
     }
+}
+
+/// Most call ids one `channel_orphans` writes.
+const ORPHANS_MAX: usize = 256;
+
+fn channel_orphans(cx: &Cx, h: u64, out: u64, cap: u64) -> Result<usize, Error> {
+    let ep = cx.channel(h, rights::READ | rights::WRITE)?;
+    let ids = ep.orphans();
+    let n = ids.len().min(cap as usize).min(ORPHANS_MAX);
+    let mut bytes = Vec::with_capacity(8 * n);
+    for id in &ids[..n] {
+        bytes.extend_from_slice(&id.to_le_bytes());
+    }
+    cx.process.vm().write(out, &bytes)?;
+    Ok(ids.len())
 }
 
 fn channel_call(cx: &Cx, h: u64, ptr: u64, len: u64, deadline_ns: u64) -> Result<usize, Error> {

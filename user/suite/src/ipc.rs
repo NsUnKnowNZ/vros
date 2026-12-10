@@ -263,6 +263,81 @@ extern "C" fn futex_sleeper(_: usize) -> ! {
     sys::thread_exit(0)
 }
 
+/// The channel end the orphan test's caller thread calls on, and what its
+/// call returned: 0 not yet, 1 the bytes `again`, 2 anything else.
+static ORPHAN_END: AtomicU32 = AtomicU32::new(0);
+static ORPHAN_GOT: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn orphan_caller(_: usize) -> ! {
+    let mut buf = [0u8; 16];
+    buf[0] = b'x';
+    let end = ORPHAN_END.load(Ordering::SeqCst);
+    let r = sys::channel_call(end, &mut buf, 1, &mut [], 0, ms_from_now(5000));
+    let again = r.is_ok_and(|r| &buf[..r.bytes] == b"again");
+    ORPHAN_GOT.store(if again { 1 } else { 2 }, Ordering::SeqCst);
+    sys::thread_exit(0)
+}
+
+/// M19 (docs/plans/M19.md §4): a call whose request was taken and never
+/// answered is listed by `channel_orphans` on a second handle to the
+/// receiving end (what a service's keeper holds), and answered from there.
+pub fn orphans_listed_and_answered(_: &mut Ctx) -> Outcome {
+    let (a, b) = ok_or(sys::channel_create(), "channel_create failed")?;
+    let kept = ok_or(
+        sys::handle_duplicate(b, rights::READ | rights::WRITE | rights::WAIT),
+        "duplicate failed",
+    )?;
+    ORPHAN_END.store(a, Ordering::SeqCst);
+    ORPHAN_GOT.store(0, Ordering::SeqCst);
+    let t = ok_or(
+        sys::thread_create(orphan_caller, stack()?, 0),
+        "thread_create failed",
+    )?;
+    ok_or(sys::thread_start(t), "thread_start failed")?;
+    ok_or(
+        sys::object_wait_one(b, signal::READABLE, ms_from_now(5000)),
+        "the call never arrived",
+    )?;
+    // Waiting with its request still queued: not an orphan.
+    let mut ids = [0u64; 4];
+    if sys::channel_orphans(kept, &mut ids) != Ok(0) {
+        return Err("a call whose request is still queued was listed");
+    }
+    let mut buf = [0u8; 16];
+    let r = ok_or(sys::channel_recv(b, &mut buf, &mut [], 0), "recv failed")?;
+    // The receiver "ends" without answering: its handle closes, the
+    // channel stays open through the kept one, the caller keeps waiting.
+    ok_or(sys::handle_close(b), "close failed")?;
+    if sys::channel_orphans(kept, &mut ids) != Ok(1) || ids[0] != r.call_id || r.call_id == 0 {
+        return Err("the taken, unanswered call was not listed");
+    }
+    if ORPHAN_GOT.load(Ordering::SeqCst) != 0 {
+        return Err("the caller did not keep waiting");
+    }
+    ok_or(
+        sys::channel_reply(kept, ids[0], b"again", &[]),
+        "answering the orphan failed",
+    )?;
+    ok_or(
+        sys::object_wait_one(t, signal::TERMINATED, ms_from_now(5000)),
+        "the caller did not finish",
+    )?;
+    if sys::channel_orphans(kept, &mut ids) != Ok(0) {
+        return Err("an answered call is still listed");
+    }
+    // The other end has no calls made to it.
+    if sys::channel_orphans(a, &mut ids) != Ok(0) {
+        return Err("the calling end lists orphans");
+    }
+    for h in [t, a, kept] {
+        ok_or(sys::handle_close(h), "close failed")?;
+    }
+    match ORPHAN_GOT.load(Ordering::SeqCst) {
+        1 => Ok(()),
+        _ => Err("the caller did not get the answer"),
+    }
+}
+
 pub fn futex_wait_wake(_: &mut Ctx) -> Outcome {
     if sys::futex_wait(&WORD, 5, 0).is_err() {
         return Err("futex_wait with a different value did not return at once");

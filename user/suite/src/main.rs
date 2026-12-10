@@ -132,6 +132,10 @@ const TESTS: &[Test] = &[
     ("ipc::bounded_and_charged", ipc::bounded_and_charged),
     ("ipc::recv_deadline_and_size", ipc::recv_deadline_and_size),
     ("ipc::call_billing_and_round_trip", ipc::call_and_benchmark),
+    (
+        "ipc::orphans_listed_and_answered",
+        ipc::orphans_listed_and_answered,
+    ),
     ("futex::wait_and_wake", ipc::futex_wait_wake),
     ("process::layout_is_randomised", procs::layout_is_randomised),
     ("random::random_bytes", random::random_bytes),

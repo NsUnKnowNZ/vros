@@ -23,7 +23,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 use vros_abi::Error;
-use vros_keel::sync::SpinLock;
+use vros_keel::sync::{SpinGuard, SpinLock};
 
 /// Most messages queued for one endpoint.
 pub const QUEUE_MESSAGES: usize = 64;
@@ -106,6 +106,26 @@ pub struct Endpoint {
     side: usize,
 }
 
+/// Both inboxes of a channel, locked. Side 1's guard is the first field so
+/// that it is released first: guards restore the interrupt state they
+/// found, which only works if they go in the reverse order of locking.
+struct Both<'a> {
+    one: SpinGuard<'a, Inbox>,
+    zero: SpinGuard<'a, Inbox>,
+    side: usize,
+}
+
+impl Both<'_> {
+    /// (This end's inbox, the peer's).
+    fn parts(&mut self) -> (&mut Inbox, &mut Inbox) {
+        if self.side == 0 {
+            (&mut self.zero, &mut self.one)
+        } else {
+            (&mut self.one, &mut self.zero)
+        }
+    }
+}
+
 static NEXT_CALL: AtomicU64 = AtomicU64::new(1);
 
 /// Why a receive did not return a message.
@@ -172,32 +192,42 @@ impl Endpoint {
         Arc::ptr_eq(&self.channel, &other.channel)
     }
 
-    /// Queues `msg` for the peer. Fails with `PeerClosed` or, if the peer's
-    /// inbox is full, `ShouldWait` (the message and its handles are dropped
-    /// either way). With `handoff`, a peer thread woken by it runs next here.
-    pub fn send(&self, msg: Message, handoff: bool) -> Result<(), Error> {
+    /// Both inboxes, locked in a fixed order (side 0 first, so two ends
+    /// doing this at once cannot wait for each other).
+    fn both(&self) -> Both<'_> {
+        let zero = self.channel.sides[0].inbox.lock();
+        let one = self.channel.sides[1].inbox.lock();
+        Both {
+            one,
+            zero,
+            side: self.side,
+        }
+    }
+
+    /// Puts `msg` in the peer's inbox `theirs` (locked by the caller) and
+    /// returns whether that filled it. Fails with `PeerClosed` or, if the
+    /// inbox is full, `ShouldWait`; the message is handed back so the
+    /// caller drops it (and closes its handles) outside the lock.
+    fn enqueue(&self, theirs: &mut Inbox, msg: Message) -> Result<bool, (Error, Message)> {
         let len = msg.bytes.len();
-        let full_now = {
-            let mut inbox = self.peer().inbox.lock();
-            if !inbox.open {
-                drop(inbox);
-                drop(msg);
-                return Err(Error::PeerClosed);
-            }
-            if inbox.full_for(len) {
-                // Cleared under the lock, so the next `try_recv` (which
-                // sets it after taking a message) cannot be missed, and a
-                // sender waiting for room for a large message sleeps until
-                // a message is taken instead of spinning.
-                self.me().signals.clear(signal::WRITABLE);
-                drop(inbox);
-                drop(msg);
-                return Err(Error::ShouldWait);
-            }
-            inbox.bytes += len;
-            inbox.messages.push_back(msg);
-            inbox.full_for(0)
-        };
+        if !theirs.open {
+            return Err((Error::PeerClosed, msg));
+        }
+        if theirs.full_for(len) {
+            // Cleared under the lock, so the next `try_recv` (which sets
+            // it after taking a message) cannot be missed, and a sender
+            // waiting for room for a large message sleeps until a message
+            // is taken instead of spinning.
+            self.me().signals.clear(signal::WRITABLE);
+            return Err((Error::ShouldWait, msg));
+        }
+        theirs.bytes += len;
+        theirs.messages.push_back(msg);
+        Ok(theirs.full_for(0))
+    }
+
+    /// After [`Endpoint::enqueue`], outside the lock: the signals.
+    fn announce(&self, full_now: bool, handoff: bool) {
         if full_now {
             self.me().signals.clear(signal::WRITABLE);
         }
@@ -206,7 +236,44 @@ impl Endpoint {
         } else {
             self.peer().signals.set(signal::READABLE);
         }
-        Ok(())
+    }
+
+    /// Queues `msg` for the peer. Fails with `PeerClosed` or, if the peer's
+    /// inbox is full, `ShouldWait` (the message and its handles are dropped
+    /// either way). With `handoff`, a peer thread woken by it runs next here.
+    pub fn send(&self, msg: Message, handoff: bool) -> Result<(), Error> {
+        let queued = {
+            let mut theirs = self.peer().inbox.lock();
+            self.enqueue(&mut theirs, msg)
+        };
+        match queued {
+            Ok(full_now) => {
+                self.announce(full_now, handoff);
+                Ok(())
+            }
+            Err((e, msg)) => {
+                drop(msg);
+                Err(e)
+            }
+        }
+    }
+
+    /// The calls made from the peer that still wait for a reply although
+    /// their request is no longer queued here: a receiver took each and
+    /// never answered (it ended). Whoever serves this end now answers them
+    /// ([`Endpoint::reply`]). A call's wait and its request are registered
+    /// under both inboxes' locks ([`Endpoint::call`]), and both are held
+    /// here, so a call being made at this moment is either wholly seen
+    /// (waiting, request queued: no orphan) or not at all.
+    pub fn orphans(&self) -> Vec<u64> {
+        let mut both = self.both();
+        let (mine, theirs) = both.parts();
+        theirs
+            .pending
+            .iter()
+            .map(|p| p.id)
+            .filter(|id| !mine.messages.iter().any(|m| m.call_id == *id))
+            .collect()
     }
 
     /// Delivers `msg` as the reply to call `id`, made from the peer.
@@ -280,14 +347,27 @@ impl Endpoint {
         let id = NEXT_CALL.fetch_add(1, Ordering::Relaxed);
         msg.call_id = id;
         let me = sched::current();
-        self.me().inbox.lock().pending.push(Pending {
-            id,
-            thread: me.clone(),
-            reply: None,
-        });
-        if let Err(e) = self.send(msg, true) {
-            self.forget(id);
-            return Err(e);
+        // The wait is registered and the request queued in one step (see
+        // `orphans`).
+        let queued = {
+            let mut both = self.both();
+            let (mine, theirs) = both.parts();
+            let queued = self.enqueue(theirs, msg);
+            if queued.is_ok() {
+                mine.pending.push(Pending {
+                    id,
+                    thread: me.clone(),
+                    reply: None,
+                });
+            }
+            queued
+        };
+        match queued {
+            Ok(full_now) => self.announce(full_now, true),
+            Err((e, msg)) => {
+                drop(msg);
+                return Err(e);
+            }
         }
         loop {
             {

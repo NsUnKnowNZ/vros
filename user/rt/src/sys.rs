@@ -737,6 +737,25 @@ pub fn channel_call(
     message_call(nr::CHANNEL_CALL, channel, &mut args, deadline)
 }
 
+/// The calls made from the peer of `channel` that wait for a reply
+/// although their request was taken: whoever received them ended before
+/// answering. Fills `out` with their ids and returns how many there are
+/// (which may be more than fit). A restarted server answers each with
+/// [`channel_reply`] (M19, docs/plans/M19.md §4).
+pub fn channel_orphans(channel: Handle, out: &mut [u64]) -> Result<usize, Error> {
+    const MAX: usize = 256;
+    let mut buf = [0u8; 8 * MAX];
+    let cap = out.len().min(MAX);
+    let total = call(
+        nr::CHANNEL_ORPHANS,
+        [channel as usize, buf.as_mut_ptr() as usize, cap, 0, 0],
+    )?;
+    for (id, bytes) in out.iter_mut().zip(buf.as_chunks::<8>().0).take(total) {
+        *id = u64::from_le_bytes(*bytes);
+    }
+    Ok(total)
+}
+
 /// Fills `buf` with cryptographically secure random bytes from the kernel.
 pub fn random_get(buf: &mut [u8]) -> Result<(), Error> {
     for chunk in buf.chunks_mut(vros_abi::RANDOM_MAX) {
