@@ -479,6 +479,11 @@ fn the_lens_peeks_latches_and_runs_verbs_as_commands() {
         s.lens().unwrap().said,
         Some(("vros proc limit task1/term --cpu 10%".into(), "done".into()))
     );
+    // A size after m is a memory limit.
+    lens_type(&mut s, &mut p, &mut h, "m256M");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(h.system[1], "vros proc limit task1/term --memory 256M");
+    h.system.remove(1);
     // The task's letter (after the one window), then k: stop the task.
     lens_type(&mut s, &mut p, &mut h, "sk");
     assert_eq!(h.system[1], "vros task stop 1");
@@ -1217,7 +1222,11 @@ fn the_first_start_shows_the_welcome_lines_once() {
         &mut h,
         key(usage::LEFT_SUPER, modifier::SUPER, None, true),
     );
+    let t = p.now + lens::PEEK_NS;
+    s.tick(&mut p, t);
+    assert!(s.lens().is_some_and(|l| !l.latched) && s.command_open());
     s.handle(&mut p, &mut h, key(usage::LEFT_SUPER, 0, None, false));
+    assert!(s.lens().is_none() && s.command_open());
     assert!(s.welcoming() && h.saved.is_empty());
     // Enter puts the lines away and starts nothing; it is recorded.
     tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
@@ -1242,4 +1251,64 @@ fn the_first_start_shows_the_welcome_lines_once() {
     assert_eq!(s.query(), "t");
     assert_eq!(s.rows()[0].name, "term");
     assert_eq!(h.saved.len(), 1);
+}
+
+/// The Lens lists each count beside its limit, and a refusal's notice
+/// names the limit and the command that raises it.
+#[test]
+fn limits_are_shown_beside_their_use_and_refusals_say_how_to_raise_them() {
+    use lens::{Limits, Raise, refusal_text};
+    use vros_abi::refused;
+    let l = Limits {
+        memory: (12 << 20, 64 << 20),
+        handles: (41, 0),
+        threads: (3, 0),
+        processes: (1, 8),
+    };
+    assert_eq!(
+        l.line(),
+        "memory 12.0 MiB of 64.0 MiB · handles 41 · threads 3 · processes 1 of 8"
+    );
+    // Memory: twice the limit, or what was asked if that is more.
+    assert_eq!(
+        refusal_text(
+            refused::MEMORY,
+            64 << 20,
+            65 << 20,
+            1,
+            Raise::Line("vros proc limit task1/web")
+        ),
+        "refused: its limit of memory is 64.0 MiB. More: vros proc limit task1/web --memory 128M"
+    );
+    assert!(
+        refusal_text(
+            refused::MEMORY,
+            1 << 20,
+            (5 << 20) + 1,
+            1,
+            Raise::Line("vros task limit 2")
+        )
+        .ends_with("vros task limit 2 --memory 6M")
+    );
+    assert_eq!(
+        refusal_text(refused::PROCESSES, 32, 33, 4, Raise::Manifest),
+        "refused (4 times): its limit of processes is 32, set in system/manifest.toml"
+    );
+    assert_eq!(
+        refusal_text(refused::HANDLES, 256, 257, 1, Raise::Unknown),
+        "refused: its limit of handles is 256"
+    );
+    // What the notice proposes is a command.
+    let said = refusal_text(
+        refused::THREADS,
+        8,
+        9,
+        1,
+        Raise::Line("vros proc limit task1/web"),
+    );
+    let line = said.split_once("More: ").unwrap().1;
+    assert_eq!(
+        alloc::format!("{}", Command::parse(line).unwrap()),
+        "vros proc limit task1/web --threads 16"
+    );
 }

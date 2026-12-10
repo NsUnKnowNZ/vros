@@ -312,8 +312,12 @@ above the spine; `vros notifications` lists the last 50. One source shows
 at most one a second (the rest are dropped, counted, and said in its next
 one). A locked screen shows no card.
 
-Still planned: events of the system itself (a service restarted, a limit
-was hit) as notifications, and `#journal` in Command.
+A limit that refuses something is such a line too (M18): the notice says
+whose limit it was (`task1/web`, `task 2`, a service), what and how much,
+and the command that raises it with a number filled in.
+
+Still planned: other events of the system itself (a service restarted) as
+notifications, and `#journal` in Command.
 
 The clock is at the foot of the spine (`14:05  Thu 10 Dec`): the wall
 clock plus the setting `vros clock offset +02:00`; `vros clock` prints it.

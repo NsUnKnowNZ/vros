@@ -39,6 +39,98 @@ pub struct Usage {
     pub memory: u64,
 }
 
+/// An account's counts and its limits (0: no limit), M18.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Limits {
+    /// Memory committed and its limit, bytes.
+    pub memory: (u64, u64),
+    pub handles: (u64, u64),
+    pub threads: (u64, u64),
+    pub processes: (u64, u64),
+}
+
+impl Limits {
+    /// One line: each count, "of" its limit where there is one.
+    pub fn line(&self) -> String {
+        let of = |(used, limit): (u64, u64)| {
+            if limit == 0 {
+                format!("{used}")
+            } else {
+                format!("{used} of {limit}")
+            }
+        };
+        let memory = if self.memory.1 == 0 {
+            mem(self.memory.0)
+        } else {
+            format!("{} of {}", mem(self.memory.0), mem(self.memory.1))
+        };
+        format!(
+            "memory {memory} · handles {} · threads {} · processes {}",
+            of(self.handles),
+            of(self.threads),
+            of(self.processes)
+        )
+    }
+}
+
+/// How a refused limit is raised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Raise<'a> {
+    /// By this command and an option (`vros proc limit task1/web`).
+    Line(&'a str),
+    /// A service's or driver's: a number of the system manifest.
+    Manifest,
+    /// The account is not one the shell knows (it may have ended).
+    Unknown,
+}
+
+/// What a limit refused, as a notification's text: what, the limit, and
+/// how it is raised.
+pub fn refusal_text(kind: u32, limit: u64, wanted: u64, count: u32, raise: Raise<'_>) -> String {
+    use vros_abi::refused;
+    let (what, option, is, more) = match kind {
+        refused::MEMORY => (
+            "memory",
+            "--memory",
+            mem(limit),
+            // Twice the limit, in whole MiB, at least what was asked.
+            format!("{}M", (wanted.max(limit * 2)).div_ceil(1 << 20)),
+        ),
+        refused::HANDLES => (
+            "handles",
+            "--handles",
+            format!("{limit}"),
+            format!("{}", limit * 2),
+        ),
+        refused::THREADS => (
+            "threads",
+            "--threads",
+            format!("{limit}"),
+            format!("{}", limit * 2),
+        ),
+        _ => (
+            "processes",
+            "--processes",
+            format!("{limit}"),
+            format!("{}", limit * 2),
+        ),
+    };
+    let times = if count > 1 {
+        format!(" ({count} times)")
+    } else {
+        String::new()
+    };
+    match raise {
+        Raise::Line(line) => {
+            format!("refused{times}: its limit of {what} is {is}. More: {line} {option} {more}")
+        }
+        Raise::Manifest => {
+            format!("refused{times}: its limit of {what} is {is}, set in system/manifest.toml")
+        }
+        Raise::Unknown => format!("refused{times}: its limit of {what} is {is}"),
+    }
+}
+
 /// What the Lens says about a window's app.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Annotation {
@@ -49,6 +141,8 @@ pub struct Annotation {
     pub usage: Usage,
     /// Its CPU limit, thousandths of one CPU.
     pub limit: Option<u32>,
+    /// Its account's other counts and limits.
+    pub limits: Limits,
     pub paused: bool,
     pub background: bool,
     /// Processes it started: (name, pid, CPU permille).
@@ -63,6 +157,8 @@ pub struct Ground {
     pub usage: Usage,
     /// A supervisor service (it can be turned off), not a driver.
     pub service: bool,
+    /// Its account's counts and limits, when the shell can see them.
+    pub limits: Option<Limits>,
 }
 
 /// The live facts the host measures (refreshed while the Lens is open).
@@ -89,7 +185,7 @@ pub enum Item {
 /// A verb that asks for a value first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ask {
-    /// A CPU limit, in percent.
+    /// A CPU limit in percent, or a memory limit as a size (`256M`).
     Limit,
     /// CPUs to pin to.
     Pin,
@@ -196,16 +292,21 @@ pub fn verb(item: &Item, key: char, model: &Model, facts: &Facts) -> Option<Resu
 /// and what `Enter` runs).
 pub fn asked_line(item: &Item, ask: Ask, typed: &str, model: &Model) -> Option<String> {
     let value = if typed.is_empty() { "_" } else { typed };
+    // A size (`256M`, `2G`) is memory; a bare number is CPU percent.
+    let limit = if typed.ends_with(['M', 'G', 'm', 'g']) {
+        format!("--memory {}", typed.to_ascii_uppercase())
+    } else {
+        format!("--cpu {value}%")
+    };
     match (item, ask) {
-        (Item::Window(w), Ask::Limit) => Some(format!(
-            "vros proc limit {} --cpu {value}%",
-            target(model, *w)?
-        )),
+        (Item::Window(w), Ask::Limit) => {
+            Some(format!("vros proc limit {} {limit}", target(model, *w)?))
+        }
         (Item::Window(w), Ask::Pin) => Some(format!(
             "vros proc pin {} --cpus {value}",
             target(model, *w)?
         )),
-        (Item::Task(n), Ask::Limit) => Some(format!("vros task limit {} --cpu {value}%", n + 1)),
+        (Item::Task(n), Ask::Limit) => Some(format!("vros task limit {} {limit}", n + 1)),
         _ => None,
     }
 }
@@ -213,7 +314,7 @@ pub fn asked_line(item: &Item, ask: Ask, typed: &str, model: &Model) -> Option<S
 /// Whether `c` may be typed into an asked value.
 pub fn value_char(ask: Ask, c: char) -> bool {
     match ask {
-        Ask::Limit => c.is_ascii_digit() || c == '.',
+        Ask::Limit => c.is_ascii_digit() || matches!(c, '.' | 'M' | 'G' | 'm' | 'g'),
         Ask::Pin => c.is_ascii_digit() || c == '-' || c == ',',
     }
 }
@@ -245,7 +346,7 @@ fn item_name(item: &Item, model: &Model) -> String {
 pub fn bottom_line(lens: &Lens, model: &Model, facts: &Facts) -> String {
     if let (Some(item), Some((ask, typed))) = (&lens.selected, &lens.asking) {
         let hint = match ask {
-            Ask::Limit => "type a percentage, Enter to run, Esc to cancel",
+            Ask::Limit => "type a CPU percentage, or a size such as 256M for memory; Enter runs it",
             Ask::Pin => "type CPUs such as 0-1, Enter to run, Esc to cancel",
         };
         return format!(
@@ -256,6 +357,17 @@ pub fn bottom_line(lens: &Lens, model: &Model, facts: &Facts) -> String {
     let mut out = String::new();
     if let Some(item) = &lens.selected {
         out.push_str(&item_name(item, model));
+        // A service's or driver's counts and limits (a window's are on
+        // its card).
+        if let Item::Ground(name) = item
+            && let Some(l) = facts
+                .ground
+                .iter()
+                .find(|g| &g.name == name)
+                .and_then(|g| g.limits)
+        {
+            out.push_str(&format!("   {}", l.line()));
+        }
         for (k, label) in verbs(item, facts) {
             out.push_str(&format!("   {k} {label}"));
         }
@@ -271,6 +383,21 @@ pub fn bottom_line(lens: &Lens, model: &Model, facts: &Facts) -> String {
         }
     }
     out
+}
+
+/// Where the peek's keys card is on an output of `w` by `h`: bottom right,
+/// above the ground strip.
+pub fn keys_rect(t: &Tokens, scale: f32, w: i32, h: i32, rail_w: i32) -> Rect {
+    let s = Scale(scale);
+    let line = s.px(t.scale.small.line_height);
+    let pad = s.px(t.space[3]);
+    // The ground strip of the peek is one line high.
+    let strip_y = h - pad - (line + 2 * pad);
+    let rows = crate::keys::lines().count() as i32
+        + crate::keys::lines().filter(|l| l.0.is_some()).count() as i32;
+    let card_w = s.px(KEYS_W).min(w - rail_w - 2 * pad);
+    let card_h = rows * line + 2 * pad;
+    Rect::new(w - pad - card_w, strip_y - pad - card_h, card_w, card_h)
 }
 
 /// Draws the Lens over the whole output: annotation cards over the
@@ -371,6 +498,7 @@ pub fn draw(
             state.push_str("  paused");
         }
         lines.push((state, primary));
+        lines.push((a.limits.line(), secondary));
         for (i, (name, pid, cpu)) in a.children.iter().enumerate() {
             let branch = if i + 1 == a.children.len() {
                 "└"
@@ -485,11 +613,7 @@ pub fn draw(
     // While peeking (Super held), every key the system takes, at the
     // bottom right: the table the shell matches key presses against.
     if !lens.latched {
-        let rows = crate::keys::lines().count() as i32
-            + crate::keys::lines().filter(|l| l.0.is_some()).count() as i32;
-        let card_w = s.px(KEYS_W).min(w - rail_w - 2 * pad);
-        let card_h = rows * line + 2 * pad;
-        let r = Rect::new(w - pad - card_w, strip.y - pad - card_h, card_w, card_h);
+        let r = keys_rect(t, scale, w, h, rail_w);
         card(c, r, false);
         c.set_clip(Rect::new(r.x, r.y.max(0), r.w - pad, r.h));
         let mut top = r.y + pad;

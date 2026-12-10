@@ -3,7 +3,7 @@
 
 use super::{
     AccountLimits, AccountStats, Denial, Error, MessageArgs, ProcessRecord, ProvenanceRecord,
-    SpawnArgs, SystemStats, WaitResult, call, nr, topic,
+    Refusal, SpawnArgs, SystemStats, WaitResult, call, nr, topic,
 };
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -425,6 +425,23 @@ pub fn account_processes(account: Handle, out: &mut [ProcessRecord]) -> Result<u
         *record = ProcessRecord::decode(bytes);
     }
     Ok(total)
+}
+
+/// The last things an account's limit refused, oldest first (the root
+/// account's view only; at most 16 are kept).
+pub fn account_refusals(root: Handle, out: &mut [Refusal]) -> Result<usize, Error> {
+    const MAX: usize = 16;
+    let mut buf = [0u8; MAX * Refusal::SIZE];
+    let len = object_inspect(root, topic::REFUSALS, &mut buf)?;
+    let total = (len / Refusal::SIZE).min(MAX);
+    for (record, bytes) in out
+        .iter_mut()
+        .zip(buf.as_chunks::<{ Refusal::SIZE }>().0)
+        .take(total)
+    {
+        *record = Refusal::decode(bytes);
+    }
+    Ok(total.min(out.len()))
 }
 
 /// Fills `out` with the accounts between an account and its live

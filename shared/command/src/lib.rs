@@ -8,10 +8,11 @@
 //! vros task new
 //! vros task switch N
 //! vros task stop N
-//! vros task limit N --cpu P%
+//! vros task limit N --cpu P% | --memory NM | --handles N | --threads N
+//!     | --processes N   (`none` in place of a value takes the limit away)
 //! vros run APP [--task N] [-- ARGS...]
 //! vros proc stop|pause|resume|why|log TARGET
-//! vros proc limit TARGET --cpu P%
+//! vros proc limit TARGET (the same limits)
 //! vros proc pin TARGET --cpus LIST
 //! vros proc class TARGET fair|background
 //! vros ps
@@ -101,16 +102,50 @@ pub enum SvcVerb {
     Log,
 }
 
+/// A limit of an app's or a task's account, as `vros ... limit` sets it.
+/// Zero takes the limit away (`none`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// CPU, in thousandths of one CPU (100 = 10%).
+    Cpu(u32),
+    /// Memory it may commit, in MiB.
+    Memory(u64),
+    /// Handles its processes may hold.
+    Handles(u64),
+    /// Live threads.
+    Threads(u64),
+    /// Processes that have not exited.
+    Processes(u64),
+}
+
+impl fmt::Display for Limit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, n) = match *self {
+            Limit::Cpu(0) => return write!(f, "--cpu none"),
+            Limit::Cpu(p) => return write!(f, "--cpu {}", percent(p)),
+            Limit::Memory(0) => return write!(f, "--memory none"),
+            Limit::Memory(m) => return write!(f, "--memory {m}M"),
+            Limit::Handles(n) => ("--handles", n),
+            Limit::Threads(n) => ("--threads", n),
+            Limit::Processes(n) => ("--processes", n),
+        };
+        if n == 0 {
+            write!(f, "{name} none")
+        } else {
+            write!(f, "{name} {n}")
+        }
+    }
+}
+
 /// One command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     TaskNew,
     TaskSwitch(u32),
     TaskStop(u32),
-    /// CPU limit in thousandths of one CPU (100 = 10%).
     TaskLimit {
         task: u32,
-        cpu_permille: u32,
+        limit: Limit,
     },
     Run {
         app: String,
@@ -121,7 +156,7 @@ pub enum Command {
     Proc(Verb, Target),
     Limit {
         target: Target,
-        cpu_permille: u32,
+        limit: Limit,
     },
     Pin {
         target: Target,
@@ -424,23 +459,44 @@ impl<'a> Words<'a> {
         self.next(&alloc::format!("a value after {name}"))
     }
 
-    fn percent(&mut self) -> Result<u32, ParseError> {
-        let w = self.option("--cpu")?;
-        let bad = |s: &mut Self| {
+    /// `--cpu P%`, `--memory NM`, `--handles N`, `--threads N` or
+    /// `--processes N`; `none` in place of the value takes the limit away.
+    fn limit(&mut self) -> Result<Limit, ParseError> {
+        const WHICH: &str = "--cpu, --memory, --handles, --threads or --processes";
+        let name = self.next(WHICH)?;
+        if !matches!(
+            name,
+            "--cpu" | "--memory" | "--handles" | "--threads" | "--processes"
+        ) {
+            self.at -= 1;
+            return self.err(&alloc::format!("expected {WHICH}"));
+        }
+        let w = self.next(&alloc::format!("a value after {name}"))?;
+        let bad = |s: &mut Self, what: &str| {
             s.at -= 1;
-            s.err("expected a percentage such as 10% or 12.5%")
+            s.err(what)
         };
-        let Some(n) = w.strip_suffix('%') else {
-            return bad(self);
-        };
-        let (whole, tenth) = match n.split_once('.') {
-            Some((a, b)) if b.len() == 1 => (a, b),
-            Some(_) => return bad(self),
-            None => (n, "0"),
-        };
-        match (whole.parse::<u32>(), tenth.parse::<u32>()) {
-            (Ok(a), Ok(b)) if a <= 6400 && (a, b) != (0, 0) => Ok(a * 10 + b),
-            _ => bad(self),
+        match name {
+            "--cpu" => parse_percent(w)
+                .map(Limit::Cpu)
+                .ok_or(())
+                .or_else(|()| bad(self, "expected a percentage such as 10% or 12.5%, or none")),
+            "--memory" => parse_mib(w)
+                .map(Limit::Memory)
+                .ok_or(())
+                .or_else(|()| bad(self, "expected a size such as 256M or 2G, or none")),
+            _ => {
+                let n = match w {
+                    "none" => Some(0),
+                    _ => w.parse::<u64>().ok().filter(|n| (1..=1 << 20).contains(n)),
+                };
+                match (name, n) {
+                    ("--handles", Some(n)) => Ok(Limit::Handles(n)),
+                    ("--threads", Some(n)) => Ok(Limit::Threads(n)),
+                    (_, Some(n)) => Ok(Limit::Processes(n)),
+                    (_, None) => bad(self, "expected a number, or none"),
+                }
+            }
         }
     }
 
@@ -582,7 +638,7 @@ impl Command {
                     let task = w.number("a task number")?;
                     Command::TaskLimit {
                         task,
-                        cpu_permille: w.percent()?,
+                        limit: w.limit()?,
                     }
                 }
                 _ => {
@@ -624,7 +680,7 @@ impl Command {
                             let target = w.target()?;
                             Command::Limit {
                                 target,
-                                cpu_permille: w.percent()?,
+                                limit: w.limit()?,
                             }
                         }
                         "pin" => {
@@ -953,6 +1009,39 @@ impl fmt::Display for Target {
     }
 }
 
+/// A CPU share as typed (`10%`, `12.5%`; `none` is 0), in thousandths of
+/// one CPU.
+pub fn parse_percent(w: &str) -> Option<u32> {
+    if w == "none" {
+        return Some(0);
+    }
+    let n = w.strip_suffix('%')?;
+    let (whole, tenth) = match n.split_once('.') {
+        Some((a, b)) if b.len() == 1 => (a, b),
+        Some(_) => return None,
+        None => (n, "0"),
+    };
+    match (whole.parse::<u32>(), tenth.parse::<u32>()) {
+        (Ok(a), Ok(b)) if a <= 6400 && (a, b) != (0, 0) => Some(a * 10 + b),
+        _ => None,
+    }
+}
+
+/// A memory size as typed (`256M`, `2G`; `none` is 0), in MiB, up to 1 TiB.
+pub fn parse_mib(w: &str) -> Option<u64> {
+    if w == "none" {
+        return Some(0);
+    }
+    let (n, unit) = w.split_at(w.len().checked_sub(1)?);
+    let per = match unit {
+        "M" | "m" => 1,
+        "G" | "g" => 1024,
+        _ => return None,
+    };
+    let n = n.parse::<u64>().ok().filter(|&n| n > 0)?;
+    n.checked_mul(per).filter(|&m| m <= 1 << 20)
+}
+
 fn percent(permille: u32) -> String {
     if permille % 10 == 0 {
         alloc::format!("{}%", permille / 10)
@@ -992,9 +1081,7 @@ impl fmt::Display for Command {
             Command::TaskNew => write!(f, "vros task new"),
             Command::TaskSwitch(n) => write!(f, "vros task switch {n}"),
             Command::TaskStop(n) => write!(f, "vros task stop {n}"),
-            Command::TaskLimit { task, cpu_permille } => {
-                write!(f, "vros task limit {task} --cpu {}", percent(*cpu_permille))
-            }
+            Command::TaskLimit { task, limit } => write!(f, "vros task limit {task} {limit}"),
             Command::Run { app, task, args } => {
                 write!(f, "vros run {app}")?;
                 if let Some(t) = task {
@@ -1006,14 +1093,7 @@ impl fmt::Display for Command {
                 Ok(())
             }
             Command::Proc(v, t) => write!(f, "vros proc {} {t}", v.word()),
-            Command::Limit {
-                target,
-                cpu_permille,
-            } => write!(
-                f,
-                "vros proc limit {target} --cpu {}",
-                percent(*cpu_permille)
-            ),
+            Command::Limit { target, limit } => write!(f, "vros proc limit {target} {limit}"),
             Command::Pin { target, cpus } => {
                 write!(f, "vros proc pin {target} --cpus {}", print_cpus(*cpus))
             }

@@ -801,6 +801,18 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             }
             encode_all(&[system_stats(a)], SystemStats::encode)
         }
+        (topic::REFUSALS, Object::Account(a)) => {
+            // Whole-system knowledge, like `SYSTEM`: the root's view only.
+            if a.parent.is_some() {
+                return Err(cx.deny(
+                    h as u32,
+                    rights::INSPECT,
+                    Some(&handle),
+                    Error::AccessDenied,
+                ));
+            }
+            encode_all(&account::refusals(), vros_abi::Refusal::encode)
+        }
         (
             topic::DENIALS
             | topic::PROVENANCE
@@ -813,6 +825,7 @@ fn object_inspect(cx: &Cx, h: u64, which: u64, buf: u64, cap: u64) -> Result<usi
             | topic::PROVENANCES
             | topic::ACCOUNTS
             | topic::SYSTEM
+            | topic::REFUSALS
             | topic::REGION
             | topic::DMA_FAULTS
             | topic::RESERVATION,

@@ -1816,8 +1816,10 @@ impl<'a> Shell<'a> {
     /// change (the program may then say so, for screenshots).
     pub fn tick(&mut self, p: &mut dyn Platform, now: u64) -> bool {
         self.everyday_tick(p, now);
+        // Over Command too (the welcome lines say to try it); not over the
+        // switcher or a password being typed.
         if self.lens.is_none()
-            && self.panel == Panel::Closed
+            && matches!(self.panel, Panel::Closed | Panel::Command)
             && self.super_down.is_some_and(|t| now >= t + lens::PEEK_NS)
         {
             self.super_down = None;
@@ -1871,7 +1873,33 @@ impl<'a> Shell<'a> {
             out.push(Rect::new(r.x, r.y + top, r.w, r.h - top));
         }
         out.extend(self.lock_live());
+        // The Lens shows live numbers everywhere but on the peek's keys
+        // card.
+        if let Some(l) = &self.lens {
+            let (w, h) = (self.output.width as i32, self.output.height as i32);
+            if l.latched {
+                out.push(Rect::new(0, 0, w, h));
+            } else {
+                let rail_w = Layout::new(&self.tokens, &self.output).rail.w;
+                let r = lens::keys_rect(&self.tokens, self.output.scale, w, h, rail_w);
+                out.extend([
+                    Rect::new(0, 0, w, r.y),
+                    Rect::new(0, r.y, r.x, r.h),
+                    Rect::new(r.x + r.w, r.y, w - r.x - r.w, r.h),
+                    Rect::new(0, r.y + r.h, w, h - r.y - r.h),
+                ]);
+            }
+        }
         out
+    }
+
+    /// The plain search's action rows as shown (for logs and tests).
+    pub fn action_results(&self) -> Vec<String> {
+        self.rows()
+            .into_iter()
+            .filter(|r| r.group == Some(Group::Action))
+            .map(|r| r.name)
+            .collect()
     }
 
     /// The open drawer's log: how many lines it has and the last one.
