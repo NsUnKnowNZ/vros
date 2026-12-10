@@ -1,0 +1,41 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Boxes</title>
+<style>
+:root { --gap: 12px; --blue: #2f6fb5 }
+* { box-sizing: border-box }
+body { margin: 16px; font-family: sans-serif; font-size: 14px }
+.box { border: 2px solid var(--blue); padding: var(--gap); margin: var(--gap) 0; background: #eaf2fb }
+.half { width: 50% } .fixed { width: 240px; margin-left: auto; margin-right: auto }
+.max { max-width: 300px; margin-left: auto } .tall { min-height: 60px }
+.sides { border-style: solid; border-color: #c0392b #27ae60 #2980b9 #f39c12; border-width: 1px 4px 8px 12px; padding: 6px; background: white }
+.round { border-radius: 12px; background: #2f6fb5; color: white; padding: 8px 16px; border: none; display: inline-block }
+.badge { display: inline-block; background: #222; color: #fff; padding: 0 8px; border-radius: 9px; font-size: 11px; vertical-align: middle }
+.calc { width: calc(100% - 200px); background: #fde9c9; padding: 4px }
+.row { display: flex } .row > div { padding: 6px 14px; border: 1px solid #999; margin-right: 6px; background: #f4f4f4 }
+.col { display: flex; flex-direction: column } .col > div { border-bottom: 1px solid #ccc; padding: 3px }
+.gone { display: none } .unseen { visibility: hidden }
+.note::before { content: "Note: "; font-weight: bold; color: #c0392b }
+.quote::after { content: " (end)"; color: #888 }
+a[href^="https"] { color: #27ae60 } li:not(.off) { color: #333 } li.off { color: #bbb }
+p + p { margin-top: 0 } .a > .b { background: #ffd }
+h1 { margin: 0 0 4px }
+.m1 { margin-bottom: 30px; background: #ddd } .m2 { margin-top: 20px; background: #ccc }
+@media (min-width: 600px) { .wide { background: #d5f5e3 } }
+@media (max-width: 599px) { .wide { background: #fadbd8 } }
+</style></head><body>
+<h1>Boxes <span class="badge">B1</span></h1>
+<div class="box">A box with a border, padding and margins. <span class="round">A rounded label</span></div>
+<div class="box half">Half as wide.</div>
+<div class="box fixed">240 pixels wide, in the middle.</div>
+<div class="box max tall">At most 300 wide, at the right, at least 60 high.</div>
+<div class="sides">Four sides, four widths, four colours.</div>
+<p class="calc">As wide as the page less 200 pixels.</p>
+<div class="m1">Margin below: 30.</div><div class="m2">Margin above: 20. The space between is 30, not 50.</div>
+<div class="row"><div>One</div><div>Two</div><div>Three is longer</div></div>
+<div class="col"><div>First of a column</div><div>Second of a column</div></div>
+<p class="note">Written by the style sheet before this text.</p>
+<p class="quote wide">Wide windows make this green; narrow ones make it red.</p>
+<p class="gone">Never shown.</p><p class="unseen">Not seen, but its room is kept.</p>
+<ul><li>Shown dark</li><li class="off">Shown pale</li><li><a href="https://example.org">A secure link</a>, <a href="http://example.org">a plain one</a></li></ul>
+<div class="a"><p class="b">A child of .a</p></div>
+</body></html>

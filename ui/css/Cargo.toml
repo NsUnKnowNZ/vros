@@ -1,0 +1,13 @@
+[package]
+name = "vros-css"
+description = "CSS for the browser (docs/plans/browser.md, stage B1): tokenizer, style sheet parser, selectors, the cascade and computed styles; no dependencies beyond vros-html's tree, tested on the host."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-html = { path = "../html" }
+
+[lints]
+workspace = true

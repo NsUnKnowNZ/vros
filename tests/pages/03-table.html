@@ -1,0 +1,34 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Rainfall by station</title>
+<style>
+body { font-family: sans-serif; margin: 24px }
+table.data { border-collapse: collapse; width: 100%; margin-top: 12px }
+table.data th, table.data td { border: 1px solid #c8ccd1; padding: 6px 10px }
+table.data th { background: #eaecf0; text-align: left }
+table.data tbody tr:nth-child(even) { background: #f8f9fa }
+table.data td.n { text-align: right; font-family: monospace }
+table.data tfoot td { font-weight: bold; background: #eaf3ff }
+caption { caption-side: top; font-weight: bold; padding: 6px; text-align: left }
+.up { color: #14866d } .down { color: #d73333 }
+small { color: #54595d }
+</style></head><body>
+<h1>Rainfall by station</h1>
+<p>Monthly totals in millimetres. <small>Stations are listed from north to south.</small></p>
+<table class="data">
+<caption>Table 1. Last year against the thirty-year mean</caption>
+<thead><tr><th rowspan="2">Station</th><th colspan="3">Rain (mm)</th><th rowspan="2">Change</th><th rowspan="2">Notes</th></tr>
+<tr><th>Winter</th><th>Summer</th><th>Year</th></tr></thead>
+<tbody>
+<tr><td>Northcape</td><td class="n">412.5</td><td class="n">180.0</td><td class="n">1&thinsp;130.4</td><td class="n up">+8.1%</td><td>Wettest year since the station opened</td></tr>
+<tr><td>Hollow Bridge</td><td class="n">350.2</td><td class="n">141.7</td><td class="n">902.9</td><td class="n up">+2.4%</td><td></td></tr>
+<tr><td>St. Agnes</td><td class="n">298.0</td><td class="n">96.3</td><td class="n">744.1</td><td class="n down">&minus;5.0%</td><td>Gauge replaced in May; two weeks estimated from the neighbouring stations</td></tr>
+<tr><td>Port Lively</td><td class="n">277.9</td><td class="n">88.8</td><td class="n">690.0</td><td class="n down">&minus;1.2%</td><td></td></tr>
+<tr><td>Saltmarsh</td><td class="n">201.4</td><td class="n">60.1</td><td class="n">512.6</td><td class="n down">&minus;11.9%</td><td>Driest on record</td></tr>
+</tbody>
+<tfoot><tr><td>Mean of five</td><td class="n">308.0</td><td class="n">113.4</td><td class="n">796.0</td><td class="n down">&minus;1.5%</td><td></td></tr></tfoot>
+</table>
+<h2>A table without lines</h2>
+<table cellpadding="4"><tr><td align="right"><b>Wettest day</b></td><td>14 November, Northcape, 61.2 mm</td></tr>
+<tr><td align="right"><b>Longest dry spell</b></td><td>Saltmarsh, 37 days from 2 July</td></tr>
+<tr><td align="right" valign="top"><b>Source</b></td><td>The coastal weather office.<br>Figures are provisional.</td></tr></table>
+</body></html>

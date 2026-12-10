@@ -607,6 +607,53 @@ impl Painter<'_, '_> {
         shaped.width
     }
 
+    /// How wide `s` is at `px` pixels per em and a weight of 100 to
+    /// 900 (for text at sizes of its own, as a web page's).
+    pub fn measure_px(&self, face: Face, px: f32, weight: f32, s: &str) -> f32 {
+        let st = Style {
+            size: px,
+            weight,
+            tabular: false,
+        };
+        shape(self.font(face), s, st).width
+    }
+
+    /// How far text at `px` pixels per em reaches above and below its
+    /// baseline.
+    pub fn metrics_px(&self, face: Face, px: f32) -> (f32, f32) {
+        let m = self.font(face).metrics(px);
+        (m.ascent, m.descent)
+    }
+
+    /// Draws `s` at `px` pixels per em with its baseline at `base`;
+    /// returns its width.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_px(
+        &mut self,
+        face: Face,
+        px: f32,
+        weight: f32,
+        x: f32,
+        base: i32,
+        s: &str,
+        paint: Paint,
+    ) -> f32 {
+        let st = Style {
+            size: px,
+            weight,
+            tabular: false,
+        };
+        let font = match face {
+            Face::Sans => &self.fonts.sans,
+            Face::Mono => &self.fonts.mono,
+        };
+        let shaped = shape(font, s, st);
+        let id = usize::from(face == Face::Mono);
+        self.c
+            .text(self.raster, id, font, st, &shaped, x, base, paint);
+        shaped.width
+    }
+
     pub fn fill(&mut self, r: Rect, paint: Paint) {
         self.c.fill(r, paint);
     }

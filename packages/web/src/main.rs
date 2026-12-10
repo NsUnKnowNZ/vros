@@ -18,7 +18,7 @@ mod net;
 mod start;
 mod tls;
 
-use layout::{Laid, Look, Nat, Pictures, Target, What};
+use layout::{Laid, Look, Nat, Pictures, Target};
 use load::{Msg, Outcome, Page, Pic};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -30,6 +30,7 @@ use vros_app::{
     modifier, usage,
 };
 use vros_html::{ControlKind, form};
+use vros_layout::What;
 
 /// Letters of link hints.
 const HINT_KEYS: &[u8] = b"asdfghjkl";
@@ -125,7 +126,9 @@ struct Entry {
     title: String,
     /// Kept while near the page shown.
     page: Option<Box<Page>>,
-    /// The page laid out for a width and scale.
+    /// The page's styles for a width and scale.
+    styled: Option<layout::Styled>,
+    /// The page laid out for that width and scale.
     laid: Option<Laid>,
     scroll: i32,
 }
@@ -171,8 +174,8 @@ struct Browser {
     /// The message is something that went wrong.
     warned: bool,
     hints: Vec<Hint>,
-    /// What was found: line, piece, bytes from and to.
-    found: Vec<(usize, usize, usize, usize)>,
+    /// What was found: item of the page, bytes from and to.
+    found: Vec<(usize, usize, usize)>,
     found_at: usize,
     /// A `#name` to go to once the page is laid out.
     jump: Option<String>,
@@ -347,6 +350,7 @@ impl Browser {
                     form: l.form,
                     title: page.doc.title.clone(),
                     page: Some(page),
+                    styled: None,
                     laid: None,
                     scroll: 0,
                 };
@@ -404,6 +408,7 @@ impl Browser {
         for (i, e) in self.history.iter_mut().enumerate() {
             if i.abs_diff(at) > KEEP {
                 e.page = None;
+                e.styled = None;
                 e.laid = None;
             }
         }
@@ -687,9 +692,9 @@ impl Browser {
             Some(i) => (i + 1) % n,
             None => {
                 // The first (or last) one on the screen.
-                let on = |s: &(Target, usize, usize)| {
-                    let line = &l.lines[s.1];
-                    line.top + line.h > scroll && line.top < scroll + view_h
+                let on = |s: &(Target, usize)| {
+                    let r = l.rect(s.1);
+                    r.y + r.h > scroll && r.y < scroll + view_h
                 };
                 if back {
                     l.stops.iter().rposition(on).unwrap_or(n - 1)
@@ -698,8 +703,8 @@ impl Browser {
                 }
             }
         };
-        let (target, line, _) = l.stops[next];
-        let (top, h) = (l.lines[line].top, l.lines[line].h);
+        let (target, item) = l.stops[next];
+        let (top, h) = (l.rect(item).y, l.rect(item).h);
         self.focus = Some(target);
         self.mode = Mode::Read;
         if let Target::Control(i) = target
@@ -726,18 +731,17 @@ impl Browser {
             return;
         };
         let mut hints = Vec::new();
-        for &(target, li, pi) in &l.stops {
-            let line = &l.lines[li];
-            if line.top + line.h <= e.scroll || line.top >= e.scroll + self.view.h {
+        for &(target, item) in &l.stops {
+            let r = l.rect(item);
+            if r.y + r.h <= e.scroll || r.y >= e.scroll + self.view.h {
                 continue;
             }
-            let piece = &line.pieces[pi];
             hints.push(Hint {
                 label: String::new(),
                 target,
-                x: piece.x,
-                top: line.top + (line.h - piece.h),
-                h: piece.h,
+                x: r.x as f32,
+                top: r.y,
+                h: r.h,
             });
         }
         let n = HINT_KEYS.len();
@@ -768,46 +772,45 @@ impl Browser {
         if needle.is_empty() {
             return;
         }
-        for (li, line) in l.lines.iter().enumerate() {
-            for (pi, piece) in line.pieces.iter().enumerate() {
-                let What::Text(text) = &piece.what else {
-                    continue;
-                };
-                // Only ASCII letters change: the offsets stay true.
-                let hay = text.to_ascii_lowercase();
-                let mut from = 0;
-                while let Some(i) = hay[from..].find(&needle) {
-                    self.found.push((li, pi, from + i, from + i + needle.len()));
-                    from += i + needle.len();
-                }
+        for (n, item) in l.items.iter().enumerate() {
+            let What::Text { text, .. } = &item.what else {
+                continue;
+            };
+            // Only ASCII letters change: the offsets stay true.
+            let hay = text.to_ascii_lowercase();
+            let mut from = 0;
+            while let Some(i) = hay[from..].find(&needle) {
+                self.found.push((n, from + i, from + i + needle.len()));
+                from += i + needle.len();
             }
         }
         // Down the page (cells of a table are laid out one by one).
-        let lines = &l.lines;
-        self.found
-            .sort_by_key(|f| (lines[f.0].top, lines[f.0].pieces[f.1].x as i32, f.2));
+        self.found.sort_by_key(|f| {
+            let r = l.rect(f.0);
+            (r.y, r.x, f.1)
+        });
         let scroll = e.scroll;
         self.found_at = self
             .found
             .iter()
-            .position(|f| lines[f.0].top + lines[f.0].h > scroll)
+            .position(|f| l.rect(f.0).y + l.rect(f.0).h > scroll)
             .unwrap_or(0);
     }
 
     /// Brings the current find into view.
     fn show_found(&mut self) {
         let (step, view_h) = (self.step, self.view.h);
-        let Some(&(li, ..)) = self.found.get(self.found_at) else {
+        let Some(&(item, ..)) = self.found.get(self.found_at) else {
             return;
         };
         let Some(e) = self.history.get_mut(self.at) else {
             return;
         };
-        let Some(line) = e.laid.as_ref().and_then(|l| l.lines.get(li)) else {
+        let Some(r) = e.laid.as_ref().map(|l| l.rect(item)) else {
             return;
         };
-        if line.top < e.scroll + step || line.top + line.h > e.scroll + view_h - step {
-            e.scroll = (line.top - view_h / 3).max(0);
+        if r.y < e.scroll + step || r.y + r.h > e.scroll + view_h - step {
+            e.scroll = (r.y - view_h / 3).max(0);
         }
     }
 
@@ -937,8 +940,8 @@ impl Browser {
         }
         let e = self.entry()?;
         let l = e.laid.as_ref()?;
-        let (line, piece) = l.at(x, y - self.view.y + e.scroll)?;
-        l.target(line, piece)
+        let item = l.at(x - self.view.x, y - self.view.y + e.scroll)?;
+        l.target(item)
     }
 
     /// Handles the pointer; whether to draw again.
@@ -1333,7 +1336,23 @@ fn paint(p: &mut Painter<'_, '_>, b: &mut Browser) {
             Some(Pic::Waiting) => Nat::Waiting,
             _ => Nat::Missing,
         };
-        e.laid = Some(layout::layout(p, &page.doc, view.w, &natural));
+        let start = std::time::Instant::now();
+        if !matches!(&e.styled, Some(s) if s.width == view.w && s.scale == p.scale) {
+            e.styled = Some(layout::styles(p, page, view.w, view.h));
+        }
+        let styled_in = start.elapsed().as_millis();
+        if let Some(st) = &e.styled {
+            let laid = layout::layout(p, page, st, &natural);
+            println!(
+                "web: laid out {} wide: {} things, {} high, styles {} ms, layout {} ms",
+                view.w,
+                laid.items.len(),
+                laid.height,
+                styled_in,
+                start.elapsed().as_millis() - styled_in
+            );
+            e.laid = Some(laid);
+        }
         relaid = true;
     }
     if relaid {
@@ -1353,23 +1372,26 @@ fn paint(p: &mut Painter<'_, '_>, b: &mut Browser) {
     {
         e.scroll = e.scroll.clamp(0, (laid.height - view.h).max(0));
         let scroll = e.scroll;
+        p.fill(view, laid.ground);
         let mut marks = Vec::new();
-        for (n, &(li, pi, from, to)) in b.found.iter().enumerate() {
-            let Some(line) = laid.lines.get(li) else {
-                continue;
-            };
-            if line.top + line.h <= scroll || line.top >= scroll + view.h {
+        for (n, &(item, from, to)) in b.found.iter().enumerate() {
+            let r = laid.rect(item);
+            if r.y + r.h <= scroll || r.y >= scroll + view.h {
                 continue;
             }
-            if let Some(piece) = line.pieces.get(pi)
-                && let What::Text(text) = &piece.what
+            if let Some(it) = laid.items.get(item)
+                && let What::Text { text, font, .. } = &it.what
                 && let (Some(before), Some(with)) = (text.get(..from), text.get(..to))
             {
-                let a = p.measure(piece.face, piece.size, before);
-                let z = p.measure(piece.face, piece.size, with);
-                marks.push((li, pi, a, z, n == b.found_at));
+                let face = if font.mono { Face::Mono } else { Face::Sans };
+                let weight = f32::from(font.weight);
+                let a = p.measure_px(face, font.size, weight, before);
+                let z = p.measure_px(face, font.size, weight, with);
+                marks.push((item, a, z, n == b.found_at));
             }
         }
+        // Drawing goes through the items once, in their order.
+        marks.sort_by_key(|m| m.0);
         let Page { doc, pics, .. } = &mut **page;
         let mut look = Look {
             controls: &doc.controls,

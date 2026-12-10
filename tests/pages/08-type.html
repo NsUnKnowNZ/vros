@@ -1,0 +1,34 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Type</title>
+<style>
+body { margin: 16px 28px; font-family: sans-serif }
+.c { text-align: center } .r { text-align: right }
+.caps { text-transform: uppercase; letter-spacing: 1px; font-size: 12px; color: #666 }
+.tight { line-height: 1.1 } .loose { line-height: 2 }
+.big { font-size: 28px } .small { font-size: 11px } .light { font-weight: 300 } .heavy { font-weight: 900 }
+.nowrap { white-space: nowrap } .pre { white-space: pre-wrap; font-family: monospace }
+.indent { text-indent: 2em }
+.narrow { width: 220px; border: 1px dashed #999; padding: 4px }
+mark { background: #fff3a3 }
+</style></head><body>
+<h1>Heading one</h1><h2>Heading two</h2><h3>Heading three</h3><h4>Heading four</h4><h5>Heading five</h5><h6>Heading six</h6>
+<p>Plain text with <b>bold</b>, <i>italic</i>, <u>underlined</u>, <s>struck</s>, <code>code</code>,
+<small>small</small>, <big>big</big>, <mark>marked</mark>, x<sup>2</sup> and H<sub>2</sub>O, and a
+<a href="#x">link</a>. Entities: &amp; &lt; &gt; &quot; &copy; &euro; &mdash; &hellip; caf&eacute; na&iuml;ve.</p>
+<p class="caps">Small capitals by transform</p>
+<p class="c">Centred text in a line of its own.</p>
+<p class="r">Text at the right.</p>
+<p class="big light">Large and light</p><p class="heavy">Heavy</p><p class="small">Very small print for the careful reader.</p>
+<p class="tight">Tight lines: the quick brown fox jumps over the lazy dog, again and again, until the
+line breaks and shows how close the lines stand to one another.</p>
+<p class="loose indent">Loose lines with a first-line indent: the quick brown fox jumps over the lazy dog, again
+and again, until the line breaks and shows how far apart the lines stand.</p>
+<p class="pre">kept   spaces
+    and line ends</p>
+<div class="narrow">A narrow box with a long address:
+https://example.org/a/very/long/path/that/cannot/break/anywhere/else.html and a <span class="nowrap">no-wrap phrase</span>.</div>
+<p>Line one<br>line two<br><br>line four</p>
+<pre>fn main() {
+	println!("tabs and    spaces");
+}</pre>
+</body></html>

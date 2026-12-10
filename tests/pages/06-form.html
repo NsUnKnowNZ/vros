@@ -1,0 +1,36 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Book a berth</title>
+<style>
+body { font-family: sans-serif; margin: 0; background: #eef1f4 }
+.card { background: white; max-width: 520px; margin: 24px auto; padding: 8px 28px 24px; border: 1px solid #cfd6dd; border-radius: 8px }
+label { display: block; margin-top: 12px; font-weight: bold; font-size: 14px }
+label.inline { display: inline; font-weight: normal; margin-right: 14px }
+.hint { color: #667; font-size: 12px; margin: 2px 0 0 }
+fieldset { margin-top: 16px; border: 1px solid #cfd6dd }
+.row { margin-top: 18px }
+.req { color: #c0392b }
+</style></head><body>
+<div class="card">
+<h1>Book a berth</h1>
+<p>Tell the harbour office when you arrive. Fields with <span class="req">*</span> are needed.</p>
+<form action="/book" method="post">
+<label for="boat">Boat's name <span class="req">*</span></label>
+<input type="text" id="boat" name="boat" size="30" placeholder="As painted on the stern">
+<label for="len">Length</label>
+<input type="text" id="len" name="len" size="6" value="9.5"> metres
+<p class="hint">Over 14 metres? Ring the office instead.</p>
+<label for="pier">Pier</label>
+<select id="pier" name="pier"><option value="n">North pier</option><option value="s" selected>South pier</option><option value="v">Visitors' pontoon</option></select>
+<fieldset><legend>Stay</legend>
+<label class="inline"><input type="radio" name="stay" value="1" checked> One night</label>
+<label class="inline"><input type="radio" name="stay" value="7"> A week</label>
+<label class="inline"><input type="radio" name="stay" value="30"> A month</label>
+</fieldset>
+<div class="row"><label class="inline"><input type="checkbox" name="power" checked> Shore power</label>
+<label class="inline"><input type="checkbox" name="water"> Fresh water</label></div>
+<label for="pass">Harbour code</label>
+<input type="password" id="pass" name="code" size="12">
+<input type="hidden" name="season" value="summer">
+<div class="row"><input type="submit" value="Book"> <button type="button">Clear</button>
+<a href="/berths">See the berths</a></div>
+</form></div></body></html>
