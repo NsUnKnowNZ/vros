@@ -179,11 +179,21 @@ impl Files {
             self.read();
             println!("files: in {}", self.dir);
         } else {
-            let line = format!("vros run edit -- {path}");
+            // Pictures open in view, everything else in edit.
+            let l = e.name.to_ascii_lowercase();
+            let app = if [".png", ".jpg", ".jpeg", ".qoi"]
+                .iter()
+                .any(|x| l.ends_with(x))
+            {
+                "view"
+            } else {
+                "edit"
+            };
+            let line = format!("vros run {app} -- {path}");
             match control::run(&line) {
                 Ok(_) => {
-                    self.message = format!("opened {path} in edit");
-                    println!("files: opened {path} in edit");
+                    self.message = format!("opened {path} in {app}");
+                    println!("files: opened {path} in {app}");
                 }
                 Err(why) => self.message = format!("cannot open {path}: {why}"),
             }
