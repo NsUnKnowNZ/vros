@@ -951,10 +951,34 @@ is reached depends on the machine (`vros display` shows frame times and
 missed frames). Not checked by a test: the QEMU window following a size
 set in VROS, and a resize by hand (no headless run has a window).
 
-Not done: the random-use test and the fix of the M12 scale-change timing
-check (it fails on most Linux KVM runs in CI: a re-layout at a new scale
-takes 24 to 36 ms there); the key-consistency test; services' own limits
-that are not account limits (display memory per client).
+Random use (plan §8, `cargo xtask test --random`): one boot, bursts of
+keys, clicks and harmless `vros` lines from a seed in two halves, then
+the checks. Local results under TCG:
+
+| Check | Seed 7, 2 minutes | Seed 11, 4 minutes |
+|---|---|---|
+| The run ends when asked, every known state reached | PASS: 84 bursts, 826 key presses, 24 known states, 7.3 min in all | PASS: 167 bursts, 1,517 key presses, 46 known states, 9.1 min |
+| No fault, panic or restart | PASS | PASS |
+| Every service and driver there at the end, same pid | PASS: 17 processes | PASS: 17 processes |
+| Every refusal says why | PASS: 4 refusals | PASS: 3 refusals |
+| Memory with everything closed: after half 2 within 2 MiB of after half 1 | PASS: 86,764 and 86,900 KiB | PASS: 89,100 and 89,308 KiB |
+| No key lost | PASS: 826 of 826 | PASS: 1,517 of 1,517 |
+
+What the first runs found: a window app named in a terminal (`edit`) was
+run without a window and refused with "no display connection" (fixed:
+`vros exec` of an app with a window opens it; host test); memory with
+everything closed differs by megabytes with the display mode, scale and
+theme left set, so the test puts them back before it measures. The
+growth that remains between the halves is the supervisor's log rings
+filling (128 to 256 KiB; they are bounded). Before the first burst the
+system used 84.5 MiB; after the first use of the apps about 2.3 to 4.6
+MiB more stays for good (fonts, the store's index).
+
+Not done: the fix of the M12 scale-change timing check (the last three
+CI runs passed it; it failed in most runs before); the key-consistency
+test; services' own limits that are not account limits (display memory
+per client). Not random yet: the Lens latched, the monitor, passwords
+(left out on purpose, plan §8).
 
 ### CI history
 
