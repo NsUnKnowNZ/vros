@@ -105,7 +105,7 @@ impl Signals {
                     }
                     Waiter::Set { set, key, mask } => {
                         if let Some(set) = set.upgrade() {
-                            set.notify(key, self.get() & mask);
+                            set.notify(key, self.get() & mask, handoff);
                         }
                     }
                 }
@@ -184,7 +184,7 @@ impl Signals {
             bits
         };
         if pending != 0 {
-            set.notify(key, pending);
+            set.notify(key, pending, false);
         }
     }
 

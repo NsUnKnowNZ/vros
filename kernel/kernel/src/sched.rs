@@ -247,8 +247,10 @@ struct Cpu {
     zombie: Option<Arc<Thread>>,
     need_resched: bool,
     /// A thread woken by a synchronous hand-off (`channel_call` and its
-    /// reply): it runs at this CPU's next switch, ahead of the queue order.
-    next: Option<Arc<Thread>>,
+    /// reply): runnable, on no queue, and the thread this CPU switches to
+    /// next, without choosing (the direct call path). If it may not run
+    /// then, the switch queues it like any woken thread.
+    direct: Option<Arc<Thread>>,
     slice_end: u64,
     timers: Vec<TimerEntry>,
     /// Interrupts (timer and wake IPIs) taken, for the wake-up statistics.
@@ -267,7 +269,7 @@ impl Cpu {
             queue: Vec::new(),
             zombie: None,
             need_resched: false,
-            next: None,
+            direct: None,
             slice_end: 0,
             timers: Vec::new(),
             interrupts: 0,
@@ -667,16 +669,35 @@ fn runnable_class(t: &Thread, now: u64) -> Option<bool> {
     })
 }
 
-/// The hand-off thread, if it is still queued here and may run.
-fn take_handoff(c: &mut Cpu, now: u64) -> Option<Arc<Thread>> {
-    let n = c.next.take()?;
-    match runnable_class(&n, now) {
-        None => return None,
-        Some(true) if fair_waiting(c, now) => return None,
-        Some(_) => {}
+/// Whether the hand-off thread `t` may run on this CPU now: its affinity
+/// still allows it, its account is neither out of quota nor paused, and no
+/// Fair thread waits while it is in the Background class.
+fn direct_may_run(c: &Cpu, t: &Thread, now: u64) -> bool {
+    if t.sched.lock().affinity & (1 << cpu::index()) == 0 {
+        return false;
     }
-    let i = c.queue.iter().position(|t| Arc::ptr_eq(t, &n))?;
-    Some(c.queue.swap_remove(i))
+    match runnable_class(t, now) {
+        None => false,
+        Some(true) => !fair_waiting(c, now),
+        Some(false) => true,
+    }
+}
+
+/// A woken thread starts no further back than one slice behind the
+/// least-advanced thread here (see [`enqueue_on`]): the same for a thread
+/// that arrives by hand-off, measured against the queue and the thread it
+/// takes over from.
+fn floor_direct(c: &Cpu, prev: &Thread, t: &Thread) {
+    let floor = c
+        .queue
+        .iter()
+        .map(|q| q.sched.lock().vruntime)
+        .chain((!prev.idle).then(|| prev.sched.lock().vruntime))
+        .min();
+    if let Some(floor) = floor {
+        let mut s = t.sched.lock();
+        s.vruntime = s.vruntime.max(floor.saturating_sub(SLICE_NS));
+    }
 }
 
 /// Programs this CPU's timer for the next thing that needs it, or turns it
@@ -694,7 +715,7 @@ fn program_timer(c: &mut Cpu, now: u64) {
         .current
         .as_ref()
         .is_some_and(|t| t.sched.lock().as_reserved);
-    if (!c.queue.is_empty() || current_reserved) && running.is_some() {
+    if (!c.queue.is_empty() || c.direct.is_some() || current_reserved) && running.is_some() {
         next = next.min(c.slice_end);
     }
     if let Some(at) = running.and_then(|t| t.with_governing(|a| a.quota_check_at(now))) {
@@ -789,8 +810,25 @@ pub fn schedule() {
         // hand-off, then Fair.
         let reserved = earliest_reserved(&c, now).map(|(i, _)| c.queue.swap_remove(i));
         let as_reserved = reserved.is_some();
+        let mut direct = c.direct.take();
+        let handed = if reserved.is_none() {
+            direct.take_if(|d| direct_may_run(&c, d, now))
+        } else {
+            None
+        };
+        // A hand-off thread that may not run now is queued like any woken
+        // thread, once this lock is released.
+        let requeue = direct;
+        // The direct call path: the caller sleeps and the server takes over
+        // the rest of its slice (and the reply hands it back), so nothing
+        // about the timer changes unless the new thread's account has a
+        // quota to watch.
+        let in_slice = handed.is_some() && !keep_prev && now < c.slice_end;
+        if let Some(d) = &handed {
+            floor_direct(&c, &prev, d);
+        }
         let next = reserved
-            .or_else(|| take_handoff(&mut c, now))
+            .or(handed)
             .or_else(|| pick(&mut c, now))
             .or_else(|| c.idle.clone())
             .expect("no idle thread");
@@ -807,9 +845,14 @@ pub fn schedule() {
         };
         // A reserved thread runs until its budget ends (or a reserved one
         // with an earlier deadline wakes), not for a Fair slice.
-        c.slice_end = budget_end.unwrap_or(now + ns_to_tsc(SLICE_NS));
+        let same_timer = in_slice && next.with_governing(|a| a.quota_check_at(now)).is_none();
+        if !in_slice {
+            c.slice_end = budget_end.unwrap_or(now + ns_to_tsc(SLICE_NS));
+        }
         c.current = Some(next.clone());
-        program_timer(&mut c, now);
+        if !same_timer {
+            program_timer(&mut c, now);
+        }
         // A CPU has loaded either the kernel's space or the space of the
         // process whose thread it runs, so a dead process's page tables are
         // released once its last thread has switched away.
@@ -833,6 +876,9 @@ pub fn schedule() {
         };
         drop(c);
         if let Some(t) = migrate {
+            enqueue(&t);
+        }
+        if let Some(t) = requeue {
             enqueue(&t);
         }
         switch
@@ -964,7 +1010,9 @@ fn wake_inner(t: &Arc<Thread>, handoff: bool) -> bool {
 
 /// Threads running or waiting on a CPU (its idle thread not counted).
 fn load(c: &Cpu) -> usize {
-    c.queue.len() + usize::from(c.current.as_ref().is_some_and(|t| !t.idle))
+    c.queue.len()
+        + usize::from(c.direct.is_some())
+        + usize::from(c.current.as_ref().is_some_and(|t| !t.idle))
 }
 
 /// Puts a runnable thread on a CPU's queue: the CPU it last ran on if that
@@ -974,17 +1022,36 @@ fn enqueue(t: &Arc<Thread>) {
     enqueue_on(t, false);
 }
 
-/// Queues `t`; with `handoff`, on this CPU (if its affinity allows) as the
-/// thread to run at this CPU's next switch.
+/// Queues `t`; with `handoff`, it becomes this CPU's hand-off thread
+/// instead (if its affinity allows, it has no reservation and the slot is
+/// free): the thread this CPU switches to next.
 fn enqueue_on(t: &Arc<Thread>, handoff: bool) {
-    let (last, affinity) = {
+    let (last, affinity, reserved) = {
         let s = t.sched.lock();
-        (s.last_cpu, s.affinity)
+        (s.last_cpu, s.affinity, s.reservation.is_some())
     };
     let here = cpu::index();
-    let handoff = handoff && affinity & (1 << here) != 0;
-    let mut best: Option<(usize, usize)> = if handoff { Some((0, here)) } else { None };
-    for i in (0..MAX_CPUS).filter(|&i| affinity & (1 << i) != 0 && !handoff) {
+    if handoff && !reserved && affinity & (1 << here) != 0 {
+        let mut c = CPUS[here].lock();
+        if c.direct.is_none() && c.current.as_ref().is_some_and(|cur| !cur.idle) {
+            c.direct = Some(t.clone());
+            // The waker is expected to sleep at once (a call, or a reply
+            // followed by the next receive). If it does not, the end of its
+            // slice switches to `t`: the slice timer must be armed for it,
+            // which costs a timer write at most once per slice.
+            let now = clock::raw_tsc();
+            if now >= c.slice_end {
+                c.slice_end = now + ns_to_tsc(SLICE_NS);
+            }
+            if c.slice_end < c.armed {
+                interrupts::arm(c.slice_end);
+                c.armed = c.slice_end;
+            }
+            return;
+        }
+    }
+    let mut best: Option<(usize, usize)> = None;
+    for i in (0..MAX_CPUS).filter(|&i| affinity & (1 << i) != 0) {
         let c = CPUS[i].lock();
         if !c.online {
             continue;
@@ -1025,9 +1092,6 @@ fn enqueue_on(t: &Arc<Thread>, handoff: bool) {
         }
         let was_empty = c.queue.is_empty();
         c.queue.push(t.clone());
-        if handoff {
-            c.next = Some(t.clone());
-        }
         let idle = c.current.as_ref().is_none_or(|cur| cur.idle);
         let preempt = reserved_preempts(&c, now);
         if idle || preempt {
@@ -1188,7 +1252,7 @@ fn on_timer(from_user: bool) {
             && !cur.idle
         {
             charge(&cur, now);
-            let others = !c.queue.is_empty();
+            let others = !c.queue.is_empty() || c.direct.is_some();
             let reserved = cur.sched.lock().as_reserved;
             if ((others || reserved) && now >= c.slice_end)
                 || held(&cur, now)

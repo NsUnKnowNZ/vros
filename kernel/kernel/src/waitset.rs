@@ -83,8 +83,11 @@ impl WaitSet {
         Ok(())
     }
 
-    /// Called by a member's signals: `bits` of member `key` are set.
-    pub fn notify(&self, key: u64, bits: u32) {
+    /// Called by a member's signals: `bits` of member `key` are set. With
+    /// `handoff`, a thread waiting on the set runs next on this CPU (a
+    /// server that waits for its clients in a wait set is called as
+    /// directly as one that waits on a single channel).
+    pub fn notify(&self, key: u64, bits: u32, handoff: bool) {
         {
             let mut ready = self.ready.lock();
             match ready.iter_mut().find(|r| r.key == key) {
@@ -92,7 +95,11 @@ impl WaitSet {
                 None => ready.push(WaitResult { key, bits }),
             }
         }
-        self.signals.set(signal::SIGNALED);
+        if handoff {
+            self.signals.set_handoff(signal::SIGNALED);
+        } else {
+            self.signals.set(signal::SIGNALED);
+        }
     }
 
     /// Waits until a member is ready or the TSC `deadline` passes, and
