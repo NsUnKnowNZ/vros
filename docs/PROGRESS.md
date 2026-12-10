@@ -1018,9 +1018,11 @@ minutes of random use on KVM" has not been run: the runs above are 2 and
 4 minutes under TCG; CI runs 4 minutes on KVM on every push and two
 hours each week, and nobody has read a result of those yet.
 
-Not done: the M12 scale-change timing (the three CI runs of 2026-12-10
-passed it; it failed in most runs before, so it is measured before M19's
-speed work, not forgotten); services' own limits that are not account
+Not done: the M12 scale-change timing is measured, not cut (plan §10:
+nearly all of the shell's time in a re-layout is the windows' frames,
+each a window-sized surface made and filled anew; the three CI runs of
+2026-12-10 passed the check, most before failed it; the cut needs frames
+that are not window-sized, planned with M19's speed work); services' own limits that are not account
 limits (display memory per client). Not random yet: the Lens latched,
 the monitor, passwords (left out on purpose, plan §8).
 

@@ -883,6 +883,8 @@ pub struct Shell<'a> {
     welcoming: bool,
     /// Key presses taken since the start (repeats not counted).
     keys_seen: u64,
+    /// The last re-layout's parts: rails, panel, windows, the rest.
+    relayout_ns: [u64; 4],
     /// What the last command run from the Command surface answered.
     answer: Option<Vec<String>>,
     /// The log drawer: whose log, its surface, and the text shown.
@@ -974,6 +976,7 @@ impl<'a> Shell<'a> {
             home: None,
             welcoming: false,
             keys_seen: 0,
+            relayout_ns: [0; 4],
             answer: None,
             drawer: None,
             drawer_surface: None,
@@ -1283,9 +1286,15 @@ impl<'a> Shell<'a> {
         self.screens.sort_by_key(|s| s.at.x);
         self.focus = self.focus.min(self.screens.len() - 1);
         self.model.current = self.screens[self.focus].task;
+        // Where the time of a re-layout goes (`vros display N scale`
+        // answers with it): rails, panel, windows, the rest.
+        let t0 = p.now_ns();
         self.draw_rails(p);
+        let t1 = p.now_ns();
         self.sync_focus(p, &mut retired);
+        let t2 = p.now_ns();
         self.arrange(p, host, false);
+        let t3 = p.now_ns();
         if self.pointer.is_some() {
             self.pointer_scale = 0.0;
             let (x, y) = self.pointer_at;
@@ -1295,6 +1304,13 @@ impl<'a> Shell<'a> {
             let _ = p.destroy_surface(id);
         }
         self.everyday_outputs(p);
+        let t4 = p.now_ns();
+        self.relayout_ns = [
+            t1.saturating_sub(t0),
+            t2.saturating_sub(t1),
+            t3.saturating_sub(t2),
+            t4.saturating_sub(t3),
+        ];
         self.unsettled = true;
     }
 
@@ -2537,11 +2553,18 @@ impl<'a> Shell<'a> {
                     *scale_milli,
                 )?;
                 let us = p.now_ns().saturating_sub(start) / 1000;
+                let ms =
+                    |ns: u64| alloc::format!("{}.{}", ns / 1_000_000, ns % 1_000_000 / 100_000);
+                let [rails, panel, windows, rest] = self.relayout_ns;
                 Ok(alloc::format!(
-                    "output {output}: scale {}, redrawn in {}.{} ms",
+                    "output {output}: scale {}, redrawn in {}.{} ms (rails {}, panel {}, windows {}, the rest {})",
                     vros_command::print_scale(*scale_milli),
                     us / 1000,
-                    us % 1000 / 100
+                    us % 1000 / 100,
+                    ms(rails),
+                    ms(panel),
+                    ms(windows),
+                    ms(rest)
                 ))
             }
             Command::DisplayMode {
