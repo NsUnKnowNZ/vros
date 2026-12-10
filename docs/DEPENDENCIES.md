@@ -22,26 +22,31 @@ has been copied from other projects.
 ## In the app packages (on the volume, not in the boot image)
 
 The apps in `packages/` are std programs built by `cargo xtask package`.
-Beside the crates above (text shaping, TOML), the ones that show pictures (`view`,
-`web`, through `vros-app`'s `pictures` feature) build these. They are the
-same crates and versions `vros-theme` uses for wallpapers, so nothing was
-added to `Cargo.lock` for the apps.
+Beside the crates above (text shaping, TOML) they build nothing from
+outside the repository. Until stage B2 of docs/plans/browser.md the ones
+that show pictures built `png` and `zune-jpeg`, and `web` built
+`miniz_oxide` for gzip; since then:
 
-| Crate | Used by | License | Contains `unsafe` | Why |
+- PNG and JPEG pictures, and inflate with its gzip and zlib wrappers,
+  are VROS's own (`vros-codec`, `shared/codec`). QOI and GIF were
+  already (`vros-qoi`, `vros-app`'s `picture.rs`).
+- HTML, CSS, page layout, HTTP, cookies, forms and TLS are VROS's own
+  (`vros-html`, `vros-css`, `vros-layout`, `vros-tls`). `vros-tls` has
+  its own SHA-2, X25519 and AES-GCM and builds no outside crate (`sha2`
+  and `curve25519-dalek` stay in the system for `ed25519-dalek`, the
+  store's signature check).
+
+`cargo tree -p web` names no decoder and no crypto crate. One deflate
+reader from outside is still in every program that draws text: `yazi`,
+which `swash` uses to open packed fonts; it belongs to text shaping, not
+to the browser's path.
+
+The three crates the apps gave up are still built in two places:
+
+| Crate | Still used by | License | Contains `unsafe` | Why |
 |---|---|---|---|---|
-| `png` 0.18 (+ `fdeflate`, `flate2`, `miniz_oxide` 0.8 and 0.9, `adler2`, `simd-adler32`, `crc32fast`, `bitflags`) | `vros-app` (`view`, `web`) | MIT OR Apache-2.0 (`miniz_oxide`: MIT OR Zlib OR Apache-2.0; `adler2`: 0BSD OR MIT OR Apache-2.0; `simd-adler32`: MIT) | `png`, `fdeflate`, `miniz_oxide`, `adler2`: none (`forbid(unsafe_code)`); `simd-adler32`, `crc32fast`, `flate2`: yes (SIMD checksums, buffer handling) | PNG pictures. A deflate decoder is the larger part of it; writing one here was weighed and left, since the theme tool already builds this one. |
-| `zune-jpeg` 0.5 (+ `zune-core`) | `vros-app` (`view`, `web`) | MIT OR Apache-2.0 OR Zlib | yes (SIMD colour conversion and IDCT behind CPU detection) | JPEG pictures (baseline and progressive). |
-| `miniz_oxide` 0.8 (direct use; the copy `png` builds) | `web` | MIT OR Zlib OR Apache-2.0 | none | Inflates `Content-Encoding: gzip` answers, with a size limit. The gzip wrapper is read by `web` itself (header and length; its CRC-32 is not checked). |
-
-QOI and GIF pictures are decoded by VROS's own code (`vros-qoi`,
-`vros-app`'s `picture.rs`). HTML, CSS, page layout, HTTP, cookies, forms
-and TLS are VROS's own (`vros-html`, `vros-css`, `vros-layout`,
-`vros-tls`); `vros-css` and `vros-layout` build nothing from outside the
-repository. Since stage B2 of docs/plans/browser.md `vros-tls` has its
-own SHA-2, X25519 and AES-GCM and builds no outside crate (`sha2` and
-`curve25519-dalek` stay in the system for `ed25519-dalek`, the store's
-signature check). The picture and inflate crates in the table above are
-replaced by our own code in the same stage.
+| `png` 0.18 (+ `fdeflate`, `flate2`, `miniz_oxide` 0.8 and 0.9, `adler2`, `simd-adler32`, `crc32fast`, `bitflags`) | `vros-theme` (the `theme` program: `vros theme install` turns a theme's PNG wallpapers and icons into QOI); `vros-codec`'s tests | MIT OR Apache-2.0 (`miniz_oxide`: MIT OR Zlib OR Apache-2.0; `adler2`: 0BSD OR MIT OR Apache-2.0; `simd-adler32`: MIT) | `png`, `fdeflate`, `miniz_oxide`, `adler2`: none (`forbid(unsafe_code)`); `simd-adler32`, `crc32fast`, `flate2`: yes (SIMD checksums, buffer handling) | In `vros-theme`: PNG pictures of a theme. In `vros-codec`: a dev-dependency only, the partner every test picture is compared with; no program is built with it. `vros-theme` can move to `vros-codec` too; that is not done yet. |
+| `zune-jpeg` 0.5 (+ `zune-core`) | `vros-theme` (JPEG wallpapers); `vros-codec`'s tests | MIT OR Apache-2.0 OR Zlib | yes (SIMD colour conversion and IDCT behind CPU detection) | As above. |
 
 ## Fonts (data, not code)
 

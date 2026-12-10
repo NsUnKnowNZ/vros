@@ -1,8 +1,8 @@
 //! The network side of `web`: connections (plain, or TLS 1.3 through
 //! `vros-tls`) kept open between requests to the same server, cookies,
-//! redirects, forms sent with POST and `gzip` answers undone. Used from
-//! the threads that fetch pages and pictures, so everything shared sits
-//! in [`Shared`].
+//! redirects, forms sent with POST and `gzip` or `deflate` answers
+//! undone. Used from the threads that fetch pages and pictures, so
+//! everything shared sits in [`Shared`].
 
 use crate::tls;
 use std::io::{Read, Write};
@@ -281,6 +281,7 @@ impl Shared {
             let body = match r.encoding.as_str() {
                 "" | "identity" => r.body,
                 "gzip" | "x-gzip" => gunzip(&r.body, max).map_err(wrap)?,
+                "deflate" => inflate(&r.body, max).map_err(wrap)?,
                 other => return Err(wrap(format!("packed with {other}, which web cannot undo"))),
             };
             return Ok(Got {
@@ -297,40 +298,27 @@ impl Shared {
     }
 }
 
-/// Undoes `gzip` (RFC 1952): a header, deflate data, a CRC and a length.
+/// Undoes `gzip` (RFC 1952) with our own inflate; the CRC and the length
+/// at its end are checked.
 fn gunzip(data: &[u8], max: usize) -> Result<Vec<u8>, String> {
-    let bad = || String::from("the packed answer is damaged");
-    if data.len() < 18 || data[0] != 0x1F || data[1] != 0x8B || data[2] != 8 {
-        return Err(bad());
+    vros_codec::inflate::gzip(data, max).map_err(|e| packed(e, max))
+}
+
+/// Undoes `deflate`, which the standard says is zlib data (RFC 1950)
+/// and some servers send bare (RFC 1951): tried in that order, as
+/// browsers do.
+fn inflate(data: &[u8], max: usize) -> Result<Vec<u8>, String> {
+    use vros_codec::inflate::{inflate, zlib};
+    match zlib(data, max) {
+        Err(vros_codec::Error::Damaged(_)) => inflate(data, max).map(|(out, _)| out),
+        other => other,
     }
-    let flags = data[3];
-    let mut at = 10;
-    if flags & 4 != 0 {
-        let n = usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
-        at += 2 + n;
+    .map_err(|e| packed(e, max))
+}
+
+fn packed(e: vros_codec::Error, max: usize) -> String {
+    match e {
+        vros_codec::Error::TooLarge => format!("larger than {} MiB", max >> 20),
+        _ => String::from("the packed answer is damaged"),
     }
-    for bit in [8, 16] {
-        if flags & bit != 0 {
-            let rest = data.get(at..).ok_or_else(bad)?;
-            at += rest.iter().position(|&b| b == 0).ok_or_else(bad)? + 1;
-        }
-    }
-    if flags & 2 != 0 {
-        at += 2;
-    }
-    let packed = data.get(at..).ok_or_else(bad)?;
-    let out = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, max).map_err(|e| {
-        if matches!(e.status, miniz_oxide::inflate::TINFLStatus::HasMoreOutput) {
-            format!("larger than {} MiB", max >> 20)
-        } else {
-            bad()
-        }
-    })?;
-    // The last four bytes say how long the text was (its CRC-32 before
-    // them is not checked: TLS guards the bytes on the way).
-    let said = data.last_chunk::<4>().map(|b| u32::from_le_bytes(*b));
-    if said != Some(out.len() as u32) {
-        return Err(bad());
-    }
-    Ok(out)
 }

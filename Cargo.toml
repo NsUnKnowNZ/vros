@@ -11,6 +11,7 @@ members = [
     "shared/blake3",
     "shared/chacha20",
     "shared/tls",
+    "shared/codec",
     "shared/archive",
     "shared/command",
     "shared/password",

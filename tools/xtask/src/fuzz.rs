@@ -185,6 +185,12 @@ const TARGETS: &[Target] = &[
         run: html,
     },
     Target {
+        name: "codec",
+        about: "vros-codec: PNG and JPEG pictures, gzip, zlib and bare deflate data",
+        samples: codec_samples,
+        run: codec,
+    },
+    Target {
         name: "tls",
         about: "vros-tls: certificates, chains, the client against a server that sends changed messages",
         samples: tls_samples,
@@ -255,6 +261,84 @@ fn html(data: &[u8]) {
                 );
             }
         }
+    }
+}
+
+// --------------------------------------------------------------- codec
+
+/// The pictures and packed streams the crate's own tests read.
+fn codec_samples() -> Vec<Vec<u8>> {
+    let dir = root().join("shared/codec/tests/data");
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|d| d.filter_map(|e| Some(e.ok()?.path())).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e != "md" && e != "raw"))
+        .filter_map(|p| std::fs::read(p).ok())
+        .filter(|d| d.len() < 8000)
+        .collect()
+}
+
+/// Most a fuzzed picture or stream may come out as: pixels, bytes.
+const CODEC_MAX: usize = 1 << 20;
+
+fn codec(data: &[u8]) {
+    use vros_codec::inflate;
+    // A PNG's parts each carry a CRC, which a changed byte breaks before
+    // the decoder proper sees it: the CRCs are made right again first, so
+    // the changes reach the inflater, the filters and the pixel code.
+    let mended;
+    let mut data = data;
+    if data.starts_with(&[0x89, b'P', b'N', b'G']) && data.len() >= 8 {
+        let mut out = data[..8].to_vec();
+        let mut at = 8;
+        while let Some(head) = data.get(at..at + 8) {
+            let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+            let end = at.saturating_add(8).saturating_add(len).min(data.len());
+            out.extend_from_slice(&((end - at - 8) as u32).to_be_bytes());
+            out.extend_from_slice(&data[at + 4..end]);
+            out.extend_from_slice(&inflate::crc32(0, &data[at + 4..end]).to_be_bytes());
+            at = end.saturating_add(4);
+        }
+        mended = out;
+        data = &mended;
+    }
+    if let Some(Ok(p)) = vros_codec::picture(data, CODEC_MAX as u64) {
+        deep();
+        assert_eq!(
+            p.pixels.len() as u64,
+            u64::from(p.width) * u64::from(p.height)
+        );
+        assert!(p.pixels.len() <= CODEC_MAX);
+        assert!(!p.opaque || p.pixels.iter().all(|px| px >> 24 == 255));
+    }
+    for out in [
+        inflate::gzip(data, CODEC_MAX),
+        inflate::zlib(data, CODEC_MAX),
+        inflate::inflate(data, CODEC_MAX).map(|(out, _)| out),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        deep();
+        assert!(out.len() <= CODEC_MAX);
+    }
+    // In pieces, the same bytes come out as all at once.
+    if let Ok((whole, used)) = inflate::inflate(data, CODEC_MAX) {
+        let mut inf = inflate::Inflater::new(data);
+        let (mut got, mut at) = (Vec::new(), 0);
+        loop {
+            let done = inf.more(at + 1 + data.len() % 61).expect("in pieces");
+            got.extend_from_slice(&inf.out()[at..]);
+            at = inf.out().len();
+            at -= inf.forget(at);
+            if done {
+                break;
+            }
+        }
+        assert!(got == whole && inf.used() == used);
     }
 }
 

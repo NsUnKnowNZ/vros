@@ -104,7 +104,7 @@ impl Request<'_> {
             "Accept: text/html, text/plain;q=0.9, */*;q=0.1\r\n"
         });
         s.push_str(if self.gzip {
-            "Accept-Encoding: gzip\r\n"
+            "Accept-Encoding: gzip, deflate\r\n"
         } else {
             "Accept-Encoding: identity\r\n"
         });

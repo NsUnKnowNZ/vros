@@ -30,7 +30,9 @@ the mouse and the wheel, and list their keys on `F1`:
   `f` file, `r` or `F2` rename, `c` copy, `d` or `Delete` delete (asks).
 - `tools` (home): `ls cat head tail wc grep find cp mv rm mkdir touch du date`,
   one program with an `[[app]]` per command; `term` runs them by name.
-- `view` (display, home): PNG, JPEG, GIF and QOI. The wheel or `+ -`
+- `view` (display, home): PNG, JPEG, GIF and QOI, all read by VROS's
+  own decoders (`vros-codec`, `vros-qoi`); a photo is shown the way up
+  its camera noted. The wheel or `+ -`
   zooms, a drag or `h j k l` moves, a double click or `0` fits, `n p`
   next and previous.
 - `web` (display, network, home): a browser for HTTP and HTTPS pages and

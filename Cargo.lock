@@ -2524,11 +2524,10 @@ version = "0.1.0"
 dependencies = [
  "libm",
  "platform-vros",
- "png",
  "vros-archive",
+ "vros-codec",
  "vros-qoi",
  "vros-ui",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -2565,6 +2564,15 @@ version = "0.1.0"
 [[package]]
 name = "vros-chacha20"
 version = "0.1.0"
+
+[[package]]
+name = "vros-codec"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "png",
+ "zune-jpeg",
+]
 
 [[package]]
 name = "vros-command"
@@ -2974,8 +2982,8 @@ dependencies = [
 name = "web"
 version = "1.1.0"
 dependencies = [
- "miniz_oxide 0.8.9",
  "vros-app",
+ "vros-codec",
  "vros-css",
  "vros-html",
  "vros-layout",
@@ -3250,6 +3258,7 @@ dependencies = [
  "sha2 0.10.9",
  "vros-archive",
  "vros-blake3",
+ "vros-codec",
  "vros-css",
  "vros-fat",
  "vros-html",

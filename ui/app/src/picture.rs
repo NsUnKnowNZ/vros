@@ -1,5 +1,5 @@
-//! Pictures for `view` and `web`: PNG and JPEG through the decoders the
-//! tree already has, QOI through `vros-qoi`, and GIF (the first frame)
+//! Pictures for `view` and `web`: PNG and JPEG through our own decoders
+//! in `vros-codec`, QOI through `vros-qoi`, and GIF (the first frame)
 //! read here. A [`Picture`] is premultiplied 0xAARRGGBB, ready for
 //! `Canvas::blit`.
 
@@ -73,8 +73,7 @@ pub fn size(data: &[u8]) -> Option<(u32, u32)> {
 /// Decodes a PNG, JPEG, QOI or GIF picture.
 pub fn decode(data: &[u8]) -> Result<Picture, String> {
     let pic = match kind(data) {
-        Some("PNG") => png(data)?,
-        Some("JPEG") => jpeg(data)?,
+        Some("PNG" | "JPEG") => coded(data)?,
         Some("QOI") => qoi(data)?,
         Some("GIF") => gif(data)?,
         _ => return Err("not a PNG, JPEG, GIF or QOI picture".into()),
@@ -85,76 +84,20 @@ pub fn decode(data: &[u8]) -> Result<Picture, String> {
     Ok(pic)
 }
 
-fn png(data: &[u8]) -> Result<Picture, String> {
-    let mut d = png::Decoder::new(std::io::Cursor::new(data));
-    d.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-    let mut r = d.read_info().map_err(|e| e.to_string())?;
-    let info = r.info();
-    if u64::from(info.width) * u64::from(info.height) > PIXELS_MAX {
-        return Err("the picture is too large".into());
-    }
-    let mut buf = vec![0; r.output_buffer_size().ok_or("PNG too large")?];
-    let f = r.next_frame(&mut buf).map_err(|e| e.to_string())?;
-    let buf = &buf[..f.buffer_size()];
-    let (px, opaque): (Vec<u32>, bool) = match f.color_type {
-        png::ColorType::Rgb => (
-            buf.as_chunks::<3>()
-                .0
-                .iter()
-                .map(|p| rgb(p[0], p[1], p[2]))
-                .collect(),
-            true,
-        ),
-        png::ColorType::Rgba => (
-            buf.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|p| rgba(p[0], p[1], p[2], p[3]))
-                .collect(),
-            false,
-        ),
-        png::ColorType::Grayscale => (buf.iter().map(|&g| rgb(g, g, g)).collect(), true),
-        png::ColorType::GrayscaleAlpha => (
-            buf.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|p| rgba(p[0], p[0], p[0], p[1]))
-                .collect(),
-            false,
-        ),
-        png::ColorType::Indexed => return Err("indexed PNG not expanded".into()),
-    };
-    let opaque = opaque || px.iter().all(|p| p >> 24 == 0xFF);
+/// PNG and JPEG, read by `vros-codec`.
+fn coded(data: &[u8]) -> Result<Picture, String> {
+    let mut p = vros_codec::picture(data, PIXELS_MAX)
+        .ok_or("not a PNG or JPEG picture")?
+        .map_err(|e| match e {
+            vros_codec::Error::TooLarge => String::from("the picture is too large"),
+            e => e.to_string(),
+        })?;
+    p.premultiply();
     Ok(Picture {
-        w: f.width,
-        h: f.height,
-        px,
-        opaque,
-    })
-}
-
-fn jpeg(data: &[u8]) -> Result<Picture, String> {
-    let options = zune_jpeg::zune_core::options::DecoderOptions::default()
-        .jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGB)
-        .set_max_width(1 << 14)
-        .set_max_height(1 << 14);
-    let mut d = zune_jpeg::JpegDecoder::new_with_options(
-        zune_jpeg::zune_core::bytestream::ZCursor::new(data),
-        options,
-    );
-    let out = d.decode().map_err(|e| format!("{e:?}"))?;
-    let (w, h) = d.dimensions().ok_or("no size")?;
-    let px = out
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|p| rgb(p[0], p[1], p[2]))
-        .collect();
-    Ok(Picture {
-        w: w as u32,
-        h: h as u32,
-        px,
-        opaque: true,
+        w: p.width,
+        h: p.height,
+        px: p.pixels,
+        opaque: p.opaque,
     })
 }
 

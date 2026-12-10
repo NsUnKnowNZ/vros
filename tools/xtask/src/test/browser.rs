@@ -1,5 +1,5 @@
 //! `cargo xtask test --browser [--bless]`: the browser's own engine
-//! (docs/plans/browser.md, stage B1) on ten pages.
+//! (docs/plans/browser.md, stage B1) on eleven pages (the last shows pictures of every kind the decoders of stage B2 read).
 //!
 //! The pages are in `tests/pages/`: written for this test after the
 //! kinds of page people read (an article, a manual, a data table, an
@@ -23,7 +23,7 @@ use std::path::PathBuf;
 type Step = super::m13::Step;
 
 /// The pages, in the order they are opened.
-const PAGES: [&str; 10] = [
+const PAGES: [&str; 11] = [
     "01-article",
     "02-docs",
     "03-table",
@@ -34,6 +34,7 @@ const PAGES: [&str; 10] = [
     "08-type",
     "09-boxes",
     "10-dark",
+    "11-pictures",
 ];
 
 /// Rows of the screen above and below the page, at the test's screen
@@ -43,6 +44,14 @@ const BELOW: usize = 38;
 
 fn pages_dir() -> PathBuf {
     root().join("tests").join("pages")
+}
+
+fn pictures_dir() -> PathBuf {
+    root()
+        .join("shared")
+        .join("codec")
+        .join("tests")
+        .join("data")
 }
 
 /// Hands out the files of `tests/pages/` and `/pic.png` on a free port
@@ -79,7 +88,11 @@ fn server(pic: Vec<u8>) -> Result<u16> {
                     let body = if name == "pic.png" {
                         Some(pic.clone())
                     } else if plain {
-                        std::fs::read(pages_dir().join(name)).ok()
+                        // A page's own files, or one of the pictures the
+                        // decoders' tests read (page 11 shows those).
+                        std::fs::read(pages_dir().join(name))
+                            .or_else(|_| std::fs::read(pictures_dir().join(name)))
+                            .ok()
                     } else {
                         None
                     };
@@ -87,6 +100,7 @@ fn server(pic: Vec<u8>) -> Result<u16> {
                         Some("html") => "text/html; charset=utf-8",
                         Some("css") => "text/css",
                         Some("png") => "image/png",
+                        Some("jpg") => "image/jpeg",
                         _ => "text/plain",
                     };
                     let (status, body) = match body {
@@ -243,7 +257,7 @@ fn pages(image: &build::Image, port: u16, bless: bool) -> Result<(String, bool)>
     });
     let ok = checks.iter().all(|c| c.ok);
     let report = session_report(
-        &format!("browser, ten pages ({})", accel_label()),
+        &format!("browser, eleven pages ({})", accel_label()),
         &s,
         &checks,
     );

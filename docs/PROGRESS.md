@@ -904,10 +904,13 @@ properly):
   animations.
 - No scripts yet (stages J1 to J3).
 
-### Browser from scratch, stage B2: our own decoders and crypto (in progress)
+### Browser from scratch, stage B2: our own decoders and crypto
 
-Plan docs/plans/browser.md. Done so far, the crypto under HTTPS:
-`vros-tls` builds no outside crate any more.
+Plan docs/plans/browser.md. Two parts: the crypto under HTTPS, and the
+decoders for pictures and packed answers. With both, `cargo tree -p web`
+names no decoder and no crypto crate.
+
+**Crypto.** `vros-tls` builds no outside crate any more.
 
 | Part (`shared/tls`) | Checked by (host tests, 14 in all) |
 |---|---|
@@ -934,7 +937,68 @@ is clean, and it now also runs clippy and the host tests of `vros-css`
 and `vros-layout`, which its lists lacked. Not run for this part:
 `--apps`, `--m17` (neither uses TLS). CI not run.
 
-Still to come in B2: inflate, PNG and JPEG decoders of our own.
+**Decoders.** A new crate, `vros-codec` (`shared/codec`, `no_std`,
+`forbid(unsafe_code)`, no dependency): about 2,100 lines, and 830 of
+tests. `view`, `files` and `web` read PNG and JPEG through it
+(`vros-app`'s `picture.rs`), and `web` undoes `gzip` answers with it;
+`png`, `zune-jpeg` and `miniz_oxide` are gone from the apps. They stay
+in two places: as `vros-codec`'s test partners (dev-dependencies, built
+into no program), and in `vros-theme` for `vros theme install`, which
+this stage did not touch.
+
+| Part (`shared/codec`) | What it reads | Checked by (host tests, 13 in all) |
+|---|---|---|
+| `inflate.rs` | deflate (stored, fixed and dynamic blocks), the zlib and gzip wrappers with Adler-32 and CRC-32, all at once up to a limit or a piece at a time | seven inputs (empty, text, noise, long runs, a mix) packed by `miniz_oxide` at each of its eleven levels come back the same, also read in pieces of changing size; gzip, gzip with a file name, zlib and fixed-codes-only streams from Python's zlib; a megabyte of zeros in a kilobyte is stopped at the limit; a gzip file cut at every length, with a wrong CRC or length, and 12,000 streams with changed bytes: an error, never a panic |
+| `png.rs` | all five colour types at every bit depth they allow, palettes, `tRNS` (a see-through colour, or alphas for a palette), the five row filters, interlaced or not; 16-bit samples keep their high byte | 468 pictures the test writes (52 kinds, nine sizes from 1 by 1 to 70 by 70, random samples, every filter, the data in one to four parts) and nine files from Pillow and ImageMagick: **every pixel equal to the `png` crate's**; two of 900 by 700; a file cut at every length; a changed bit in any part caught by its CRC; 3,000 damaged pictures with the CRCs made right again: an error or a picture, never a panic |
+| `jpeg.rs` | baseline, extended and progressive; grey, YCbCr, RGB, CMYK and YCCK; any sampling factors; restart markers; the turn a camera notes in Exif | 36 files from Pillow (libjpeg-turbo 3.2) and ImageMagick: **the same pixels as libjpeg-turbo, bit for bit** (the CRC-32 of each file's pixels as Pillow reads them is in the test); against `zune-jpeg` on 27 of them the largest difference in a colour value is 14 and the mean at most 0.38 (the two smooth halved colour differently; one file with colour two samples wide is left out, and one with sampling 3x1 `zune-jpeg` does not read); the eight Exif turns; a file cut at every length gives the part that was read; a restart marker picks the picture up after lost data; 10,800 files with changed bytes: an error or a picture of the size the header gives, never a panic |
+
+Not read, and refused with a reason: JPEG with arithmetic coding,
+lossless and 12-bit JPEG, zlib data that needs a dictionary. Not done:
+colour correction from `gAMA` or colour profiles (the old decoders did
+none either), animated PNG (the still picture is shown), a faster
+inverse transform (it is the accurate integer one, a row at a time).
+
+Beyond the plan's table, since the pieces were at hand: a photo is shown
+the way up its camera noted (the old decoder showed it as stored), and
+`web` now also asks for and undoes `Content-Encoding: deflate` (zlib
+data, or bare deflate as some servers send it). gzip's CRC-32, which
+`web` used to skip, is checked.
+
+`cargo xtask fuzz codec` is new: the test files with bytes changed (a
+PNG's CRCs made right again so the change reaches the decoder), read as
+a picture, as gzip, zlib and bare deflate, and in pieces against all at
+once. 60 s: 178,593 inputs, 85,953 of them past the first check, nothing
+found.
+
+Speed on the host (release build, one core; `cargo test --release -p
+vros-codec -- --ignored speed --nocapture`). The old decoders use the
+processor's vector instructions through `unsafe`; ours are plain safe
+Rust, so they are slower, most on baseline JPEG:
+
+| Input | Ours | The old decoder |
+|---|---|---|
+| JPEG 240 by 180, baseline 4:2:0 | 0.62 to 0.86 ms | `zune-jpeg` 0.26 to 0.35 ms |
+| JPEG 240 by 180, progressive | 0.96 to 1.0 ms | 0.74 to 1.0 ms |
+| PNG 1200 by 900 RGBA | 9.8 ms | `png` 5.1 ms |
+| inflate, text / a mix | 1.6 / 3.2 GB/s | `miniz_oxide` 3.1 / 3.6 GB/s |
+
+Inside VROS (local, TCG; CI not run, nothing on KVM or Windows):
+
+| Check | Result |
+|---|---|
+| `cargo xtask test --browser`, with a new eleventh page that shows 19 pictures from `shared/codec/tests/data` (JPEG: baseline, progressive, full colour, grey, colour at half height and at a quarter width, YCCK, turned by Exif; PNG: colour, interlaced, palette, 16-bit grey, one bit, three kinds of see-through on two grounds) | PASS, 15 of 15: `web: pictures of .../11-pictures.html: 19 shown, 0 not`; the screen is golden `b1-11-pictures` (looked at: every picture right, alpha blended onto its ground); the ten earlier pages still match their golden screens exactly, two of them with PNG pictures |
+| `cargo xtask test --apps` | PASS, 20 of 20: the form page's PNG over the kept connection, the `gzip` answer (now with its CRC checked) |
+| `cargo xtask test --m16` | PASS, 21 of 21: `view` opens `pic.png` from the stick, the three TLS suites |
+| `cargo xtask test --m17` | PASS, 22 of 22 |
+| `cargo xtask test --m18` | PASS, 17 of 17: every app starts by name and closes |
+| `cargo xtask fuzz codec --seconds 240` | 731,022 inputs, 344,403 past the first check, nothing found |
+| `cargo xtask lint` | clean; it now also runs clippy and the host tests of `vros-codec` |
+
+Browser, apps and M16 were run again on the final code; M17 and M18
+ran before the last changes to the decoders' inner loops (neither shows
+a picture). Not tried: a JPEG or PNG from a real site (the guest has no internet here),
+`view` with a JPEG file (it shares `web`'s decoder call), `deflate`
+answers in QEMU (host test only, through the inflate tests).
 
 ### Milestone 18: friendly and tested
 

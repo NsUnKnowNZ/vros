@@ -13,7 +13,7 @@ bench = false
 
 [dependencies]
 # gzip answers; the PNG decoder already brings it.
-miniz_oxide = "0.8"
+vros-codec = { path = "../../shared/codec" }
 vros-app = { path = "../../ui/app", features = ["pictures"] }
 vros-css = { path = "../../ui/css" }
 vros-html = { path = "../../ui/html" }
