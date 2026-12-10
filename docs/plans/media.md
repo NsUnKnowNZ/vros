@@ -107,9 +107,20 @@ The test clips are made on the development machine with FFmpeg's
 decoders. FFmpeg is used the way `openssl s_server` is in the M16 test:
 a tool beside the build, to make inputs and to compare against. Nothing
 of it is built into VROS, and no line of it is read to write the
-decoders. The clips kept in the repository are small (a few hundred
-kilobytes together) with their checksums; larger ones are made by
-`cargo xtask media-clips` when FFmpeg is present.
+decoders. The clips kept in the repository are small (650 kB for
+VP9) and listed, with how each was made, in the crate's
+`tests/data/README.md`; their expected pictures are written from the
+reference decoder's output by `cargo xtask media-check --bless`, and
+plain `cargo xtask media-check` compares the two decoders again on any
+machine with FFmpeg.
+
+The reference encoder uses only part of a format. For the rest the
+decoder is run backwards as a stream writer (`vros-vp9`'s `generate`
+feature): it makes up a frame header within the rules, decodes from bits
+it makes up as it goes and records them, and the record is encoded into
+a valid stream that wanders through every part of the format. The
+reference decoder then has to show the same pictures
+(`cargo xtask media-check --made FIRST LAST`).
 
 The tables a format defines (default probabilities, scan orders, filter
 taps, quantiser steps) are part of the format: they are taken from the
@@ -118,3 +129,23 @@ specifications' text.
 ## 7. Status
 
 - 2026-12-10: plan written; V1 started.
+- 2026-12-10: **the VP9 decoder is done** (`shared/vp9`, 6,100 lines of
+  which 1,560 are the format's tables; `no_std`, no `unsafe`, no outside
+  crate). Every picture of 22 kept
+  clips and of 800 made-up streams equals libvpx's, sample for sample;
+  results and first speeds in docs/PROGRESS.md. Left of V1: the WebM
+  reader.
+- 2026-12-10, change of direction (Andre): the project turns from the
+  operating system to the browser as a program for Windows, Linux and
+  macOS. The decoders are wanted there unchanged. What changes here: the
+  media code must build and run on a normal computer with nothing from
+  VROS (the decoder already does: it needs only `alloc`); the `play` app,
+  the `audio` permission and the QEMU playing test of V3 wait; sound and
+  picture come out through whatever the browser's window layer on the
+  host offers, to be agreed with the browser thread; the speed
+  expectations of section 5 that speak of QEMU no longer describe what
+  Andre will see, the measured numbers on a real processor do.
+- The frame-to-screen step (YUV to 0xFFRRGGBB, scaled, in bands for
+  threads) is `vros_ui::video::draw`, written by the graphics thread on
+  branch `claude/project-thread-dw8hsh` (commits 6d150b9 and 607c086,
+  not on main when this was written). This plan writes no converter.

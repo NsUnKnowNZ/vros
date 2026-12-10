@@ -170,7 +170,7 @@ mod generate {
             Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
         }
 
-        pub fn next(&mut self) -> u32 {
+        pub fn bits(&mut self) -> u32 {
             self.0 ^= self.0 >> 12;
             self.0 ^= self.0 << 25;
             self.0 ^= self.0 >> 27;
@@ -179,7 +179,7 @@ mod generate {
 
         /// A number below `n`.
         pub fn below(&mut self, n: u32) -> u32 {
-            self.next() % n.max(1)
+            self.bits() % n.max(1)
         }
 
         /// True `num` times in `den`.
@@ -224,7 +224,7 @@ mod generate {
         }
 
         pub fn choose(&mut self, p: u8) -> bool {
-            let r = self.rng.next();
+            let r = self.rng.bits();
             let mut ones = 256 - u32::from(p);
             if self.calm {
                 ones = ones.min(self.cap).max(self.floor);

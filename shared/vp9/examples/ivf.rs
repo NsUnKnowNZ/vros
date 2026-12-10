@@ -7,8 +7,6 @@
 //!
 //! With no output file it only decodes and prints how long that took.
 
-use std::io::Write;
-
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(input) = args.next() else {
@@ -17,43 +15,36 @@ fn main() {
     };
     let output = args.next();
     let data = std::fs::read(&input).expect("reading the clip");
-    assert!(data.len() >= 32 && &data[..4] == b"DKIF", "not an IVF file");
-    let header = usize::from(u16::from_le_bytes([data[6], data[7]]));
-    let mut at = header;
+    let chunks = vros_vp9::ivf::chunks(&data).expect("not an IVF file");
     let mut decoder = vros_vp9::Decoder::new();
     let mut shown = Vec::new();
-    let mut out = output.map(|p| std::io::BufWriter::new(std::fs::File::create(p).expect("creating the output")));
-    let (mut chunks, mut frames) = (0usize, 0usize);
+    let mut yuv = Vec::new();
+    let mut pictures = 0usize;
     let start = std::time::Instant::now();
-    while at + 12 <= data.len() {
-        let size = u32::from_le_bytes(data[at..at + 4].try_into().unwrap()) as usize;
-        at += 12;
-        let chunk = &data[at..(at + size).min(data.len())];
-        at += size;
+    for (i, chunk) in chunks.iter().enumerate() {
         if let Err(e) = decoder.decode(chunk, &mut shown) {
-            eprintln!("chunk {chunks}: {e}");
+            eprintln!("chunk {i}: {e}");
             std::process::exit(1);
         }
-        chunks += 1;
-        for frame in shown.drain(..) {
-            frames += 1;
-            if let Some(out) = &mut out {
-                for plane in &frame.planes {
-                    for y in 0..plane.height {
-                        out.write_all(plane.row(y)).expect("writing");
-                    }
-                }
+        pictures += shown.len();
+        for picture in shown.drain(..) {
+            if output.is_some() {
+                picture.write_to(&mut yuv);
             }
         }
     }
     let took = start.elapsed();
+    if let Some(output) = output {
+        std::fs::write(output, yuv).expect("writing the pictures");
+    }
     let seen = decoder.seen();
     let names: Vec<&str> = (0..32).filter(|i| seen >> i & 1 == 1).map(|i| vros_vp9::seen::NAMES[i]).collect();
     eprintln!("used: {}", names.join(", "));
     eprintln!("seen: {seen:#010x}");
     eprintln!(
-        "{chunks} chunks, {frames} pictures in {:.3} s ({:.1} per second)",
+        "{} chunks, {pictures} pictures in {:.3} s ({:.1} per second)",
+        chunks.len(),
         took.as_secs_f64(),
-        frames as f64 / took.as_secs_f64()
+        pictures as f64 / took.as_secs_f64()
     );
 }

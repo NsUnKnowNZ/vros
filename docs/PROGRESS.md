@@ -1022,6 +1022,61 @@ only the page counter beside it.
 Local, TCG. Not tried: a range request inside VROS (no program asks for
 one yet), HTTPS on the host.
 
+### Video and sound, stage V1: the VP9 decoder (docs/plans/media.md)
+
+`shared/vp9` (`vros-vp9`): a VP9 decoder written from the format's
+specification (version 0.6), for profile 0, the 8-bit 4:2:0 video sites
+send to ordinary screens. 6,100 lines, of which 1,560 are the format's
+tables taken from the specification's text; `no_std` with `alloc`,
+`forbid(unsafe_code)`, no outside crate, no line read from another
+decoder. It needs nothing from VROS, so it builds for Windows, Linux and
+macOS as it is. It has the whole format: key, inter and intra-only
+frames, hidden frames and superframes, showing an existing frame,
+prediction from two frames, from frames of another size (scaled), all
+four interpolation filters, all transform sizes and kinds with the
+lossless one, segments with every feature, tiles in columns and rows,
+the loop filter, learning of probabilities between frames, error
+resilience.
+
+Compared with the reference decoder, libvpx 1.14 through FFmpeg 6.1.1
+(`cargo xtask media-check`; every sample of every shown picture must be
+equal):
+
+| What | Result |
+|---|---|
+| 22 clips kept in `shared/vp9/tests/data` (16 from the reference encoder at different settings, from 10x6 to 1280x720; 6 made-up streams), 661 pictures | PASS: all equal. The crate's tests hold to their checksums without FFmpeg and check that the clips together use every part of the format the decoder tells apart (32 of 32) |
+| 45 more clips from the reference encoder while writing it (one and two passes, speeds 0 to 8, lossless, quantisers 0 to 63, 2x2 to 1920x1080, 1 to 4 tile columns, alt-ref layers) | all equal; not kept (too large) |
+| Made-up streams from the crate's own stream writer, which reach what the reference encoder never uses (tile rows, scaled references, intra-only frames, segment features, bilinear filter, size changes): `media-check --made 1 800`, 60 frames each | PASS: 800 of 800 equal. Another 1,560 streams of 60 and 80 frames with earlier versions of the writer: all equal |
+| Damaged input: `cargo xtask fuzz vp9`, 60 s, 5,061 changed clips (3,259 decoded past the first frame), with overflow checks on | nothing found; the crate's own test changes and cuts every clip as well |
+| `cargo test -p vros-vp9 --features generate` (5 tests) and clippy with warnings as errors | pass; both are part of `cargo xtask lint` |
+
+The first run of the finished decoder already matched on every clip, so
+no error of the specification's text had to be worked around beyond the
+two noted in the code (which probabilities a key frame's partitions use,
+and how often the end-of-block check is counted).
+
+First speed, before any tuning: one core of the cloud machine (Xeon at
+2.3 GHz), release build, noisy test pattern at bit rates like a video
+site's, 90 frames, decoding only.
+
+| Size | vros-vp9 | libvpx, one thread |
+|---|---|---|
+| 640x360, 0.7 Mbit/s | 104 pictures a second | 820 |
+| 854x480, 1.2 Mbit/s | 51 | 630 |
+| 1280x720, 2.5 Mbit/s | 30 | 310 |
+| 1920x1080, 4.5 Mbit/s | 12 | 150 |
+
+So today 720p plays at its own speed on one such core and 1080p does
+not. The decoder is written to be read against the specification,
+sample by sample; libvpx is hand-written vector code and about ten times
+faster. Stage V5 is the speed work (tiles and the loop filter on several
+cores, the transforms and filters in vector form), with these clips as
+the guard that no picture changes.
+
+Not done in V1 yet: the WebM reader. Not tried: any real site's video
+(nothing here has fetched one), profiles 1 to 3 (10 and 12 bits, 4:4:4;
+refused with a message).
+
 ### Milestone 18: friendly and tested
 
 Plan docs/plans/M18.md, branch `m18-friendly`. Every step is built and

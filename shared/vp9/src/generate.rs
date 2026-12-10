@@ -36,7 +36,7 @@ pub struct Made {
 
 impl Made {
     pub fn script(&mut self) -> Script {
-        let seed = u64::from(self.rng.next()) << 32 | u64::from(self.rng.next());
+        let seed = u64::from(self.rng.bits()) << 32 | u64::from(self.rng.bits());
         Script::new(Rng::new(seed), self.cap, self.floor, self.wild)
     }
 }
@@ -118,7 +118,7 @@ impl Plan {
         let mut p = Plan::default();
         let first = decoder.refs.iter().any(|r| r.is_none());
         let kind = if first { 0 } else { rng.below(100) };
-        if kind >= 6 && kind < 13 {
+        if (6..13).contains(&kind) {
             p.show_existing = Some(rng.below(8));
             return p;
         }
@@ -416,7 +416,7 @@ impl Decoder {
             let header = plan.write(1);
             let calm = attempt.min(5) as usize;
             let mut made = Made {
-                rng: Rng::new(u64::from(rng.next()) << 32 | u64::from(rng.next())),
+                rng: Rng::new(u64::from(rng.bits()) << 32 | u64::from(rng.bits())),
                 cap: if plan.busy { 160 } else { [90, 60, 40, 25, 15, 8][calm] },
                 floor: if plan.busy { [56, 40, 28][calm.min(2)] } else { 0 },
                 wild: [2, 1, 1, 0, 0, 0][calm],
@@ -448,4 +448,43 @@ impl Decoder {
         }
         unreachable!()
     }
+}
+
+/// A made-up stream of `frames` frames from `seed`: its chunks as a
+/// container would hold them (hidden frames packed with the next shown
+/// one into a superframe, half of the time), and the pictures it shows.
+pub fn stream(seed: u64, frames: usize) -> (Vec<Vec<u8>>, Vec<Arc<Frame>>, u32) {
+    let mut rng = Rng::new(seed);
+    let mut decoder = Decoder::new();
+    let mut shown = Vec::new();
+    let mut chunks: Vec<Vec<u8>> = Vec::new();
+    let mut waiting: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..frames {
+        let before = shown.len();
+        let frame = decoder.generate(&mut rng, &mut shown);
+        let is_shown = shown.len() > before;
+        waiting.push(frame);
+        let pack = rng.chance(1, 2);
+        if !is_shown && pack && waiting.len() < 8 {
+            continue;
+        }
+        if waiting.len() == 1 || !is_shown || !pack {
+            chunks.append(&mut waiting);
+            continue;
+        }
+        // Annex B: the frames, then their sizes between two marker bytes.
+        let largest = waiting.iter().map(Vec::len).max().unwrap_or(0);
+        let bytes = (1..=4).find(|n| largest < 1usize << (8 * n)).unwrap_or(4);
+        let marker = 0xc0 | ((bytes as u8 - 1) << 3) | (waiting.len() as u8 - 1);
+        let mut chunk: Vec<u8> = waiting.concat();
+        chunk.push(marker);
+        for frame in &waiting {
+            chunk.extend_from_slice(&(frame.len() as u32).to_le_bytes()[..bytes]);
+        }
+        chunk.push(marker);
+        chunks.push(chunk);
+        waiting.clear();
+    }
+    chunks.append(&mut waiting);
+    (chunks, shown, decoder.seen())
 }

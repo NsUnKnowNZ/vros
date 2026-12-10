@@ -98,11 +98,10 @@ pub struct Counts {
 /// Section 8.4.1: `pre` moved towards the observed share of zeros.
 fn merge_prob(pre: u8, ct0: u32, ct1: u32, count_sat: u32, max_update_factor: u32) -> u8 {
     let den = ct0 + ct1;
-    let prob = if den == 0 {
-        128
-    } else {
-        ((ct0 * 256 + (den >> 1)) / den).clamp(1, 255)
-    };
+    // In 64 bits: a large frame's counts times 256 pass 32.
+    let prob = (u64::from(ct0) * 256 + u64::from(den >> 1))
+        .checked_div(u64::from(den))
+        .map_or(128, |p| p.clamp(1, 255) as u32);
     let count = den.min(count_sat);
     let factor = max_update_factor * count / count_sat;
     ((u32::from(pre) * (256 - factor) + prob * factor + 128) >> 8) as u8

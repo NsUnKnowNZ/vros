@@ -3282,6 +3282,7 @@ dependencies = [
  "vros-tls",
  "vros-tokens",
  "vros-ui",
+ "vros-vp9",
  "vros-vrfs",
 ]
 

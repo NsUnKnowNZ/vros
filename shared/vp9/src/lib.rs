@@ -31,10 +31,13 @@ mod frame;
 #[cfg(feature = "generate")]
 mod generate;
 mod header;
+pub mod ivf;
 mod loopfilter;
 mod probs;
 mod recon;
 mod tables;
+#[cfg(test)]
+mod tests;
 mod tile;
 
 use alloc::boxed::Box;
@@ -51,6 +54,8 @@ use tile::{Reference, Setup, TileDecoder};
 
 #[cfg(feature = "generate")]
 pub use bits::Rng;
+#[cfg(feature = "generate")]
+pub use generate::stream as made_stream;
 pub use frame::{Frame, Plane};
 
 /// Why a chunk could not be decoded.

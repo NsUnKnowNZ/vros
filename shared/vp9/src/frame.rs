@@ -90,6 +90,16 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Adds the picture to `out` as raw 4:2:0: every row of luma, then
+    /// of each chroma plane, without the padding.
+    pub fn write_to(&self, out: &mut Vec<u8>) {
+        for plane in &self.planes {
+            for y in 0..plane.height {
+                out.extend_from_slice(plane.row(y));
+            }
+        }
+    }
+
     pub(crate) fn new(width: usize, height: usize) -> Self {
         let sb_cols = (width + 63) >> 6;
         let sb_rows = (height + 63) >> 6;

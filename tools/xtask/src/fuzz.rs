@@ -191,6 +191,12 @@ const TARGETS: &[Target] = &[
         run: codec,
     },
     Target {
+        name: "vp9",
+        about: "vros-vp9: frames and superframes of VP9 video",
+        samples: vp9_samples,
+        run: vp9,
+    },
+    Target {
         name: "tls",
         about: "vros-tls: certificates, chains, the client against a server that sends changed messages",
         samples: tls_samples,
@@ -261,6 +267,47 @@ fn html(data: &[u8]) {
                 );
             }
         }
+    }
+}
+
+// ----------------------------------------------------------------- vp9
+
+/// The clips the crate's own tests decode, as IVF files.
+fn vp9_samples() -> Vec<Vec<u8>> {
+    let dir = root().join("shared/vp9/tests/data");
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|d| d.filter_map(|e| Some(e.ok()?.path())).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "ivf"))
+        .filter_map(|p| std::fs::read(p).ok())
+        .filter(|d| d.len() < 40_000)
+        .collect()
+}
+
+/// Most samples a fuzzed picture may have.
+const VP9_MAX: usize = 1 << 18;
+
+fn vp9(data: &[u8]) {
+    // An IVF file's chunks one after the other, as a player gives them;
+    // anything else as one chunk.
+    let chunks = vros_vp9::ivf::chunks(data).unwrap_or_else(|| vec![data]);
+    let mut decoder = vros_vp9::Decoder::with_limit(VP9_MAX);
+    let mut shown = Vec::new();
+    let mut good = 0;
+    for chunk in chunks.iter().take(40) {
+        if decoder.decode(chunk, &mut shown).is_ok() {
+            good += 1;
+        }
+        for picture in shown.drain(..) {
+            assert!(picture.width * picture.height <= VP9_MAX);
+            assert!(picture.planes[0].data.len() >= picture.width * picture.height);
+        }
+    }
+    if good > 1 {
+        deep();
     }
 }
 
