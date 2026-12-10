@@ -222,13 +222,10 @@ impl App<'_> {
         if let Some(w) = self.window.take() {
             let _ = self.p.destroy_surface(w.surface);
         }
-        let surface = self
-            .p
-            .create_surface(width, height, true)
-            .map_err(|e| {
-                println!("term: the display refused a {width}x{height} surface: {e:?}");
-                "cannot make a surface"
-            })?;
+        let surface = self.p.create_surface(width, height, true).map_err(|e| {
+            println!("term: the display refused a {width}x{height} surface: {e:?}");
+            "cannot make a surface"
+        })?;
         let grid = Grid::new(&self.tokens, &self.font, scale, width, height);
         self.window = Some(Window {
             surface,
