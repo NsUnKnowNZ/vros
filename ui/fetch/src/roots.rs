@@ -62,7 +62,7 @@ fn split(mut data: &[u8]) -> Vec<Vec<u8>> {
 /// The trusted roots: built in, then the home directory's `certs/`.
 pub fn roots() -> Vec<Vec<u8>> {
     let mut roots = split(BUILT_IN);
-    if let Ok(dir) = std::fs::read_dir("/certs") {
+    if let Ok(dir) = std::fs::read_dir(crate::place::home().join("certs")) {
         for e in dir.flatten() {
             let Ok(data) = std::fs::read(e.path()) else {
                 continue;

@@ -1,0 +1,10 @@
+[package]
+name = "vros-js"
+description = "The JavaScript engine of the browser (docs/plans/browser.md, stages J1 to J4): lexer, parser, bytecode compiler, interpreter, garbage collector and the standard objects; no dependencies, tested on the host."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

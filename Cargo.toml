@@ -87,6 +87,7 @@ members = [
     "ui/html",
     "ui/css",
     "ui/layout",
+    "ui/js",
     "ui/platform-host",
     "tools/shell-host",
     "tools/xtask",

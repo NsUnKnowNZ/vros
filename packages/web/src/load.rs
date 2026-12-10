@@ -227,19 +227,20 @@ fn save(name: &str, body: &[u8]) -> Result<String, String> {
     } else {
         clean
     };
-    std::fs::create_dir_all("/downloads").map_err(|e| format!("cannot make /downloads: {e}"))?;
+    let dir = vros_fetch::place::downloads();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let (stem, ext) = match clean.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
         _ => (clean.clone(), String::new()),
     };
-    let mut path = format!("/downloads/{clean}");
+    let mut path = dir.join(&clean);
     let mut n = 2;
     while std::fs::metadata(&path).is_ok() {
-        path = format!("/downloads/{stem}-{n}{ext}");
+        path = dir.join(format!("{stem}-{n}{ext}"));
         n += 1;
     }
-    std::fs::write(&path, body).map_err(|e| format!("cannot write {path}: {e}"))?;
-    Ok(format!("saved {path} ({} bytes)", body.len()))
+    std::fs::write(&path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(format!("saved {} ({} bytes)", path.display(), body.len()))
 }
 
 /// Reads `address` and the style sheets of the page it is.
@@ -371,7 +372,7 @@ fn read(sh: &Shared, id: u64, address: &str, form: Option<&str>) -> Result<Outco
         p.doc.title = "Start".into();
         return Ok(Outcome::Page(Box::new(p)));
     }
-    if address.starts_with('/') {
+    if start::is_path(address) {
         let data = std::fs::read(address).map_err(|e| format!("cannot read {address}: {e}"))?;
         let ct = if address.ends_with(".html") || address.ends_with(".htm") {
             "text/html"
@@ -463,7 +464,7 @@ impl Source {
     fn home(page: &Page) -> Option<Source> {
         match &page.base {
             Some(b) => Some(Source::Web(b.clone())),
-            None if page.address.starts_with('/') => Some(Source::File(page.address.clone())),
+            None if start::is_path(&page.address) => Some(Source::File(page.address.clone())),
             None => None,
         }
     }
@@ -475,7 +476,7 @@ impl Source {
             data_url(src).map(Source::Data)
         } else if src.contains("://") {
             Url::parse(src).map(Source::Web)
-        } else if src.starts_with('/') {
+        } else if start::is_path(src) {
             Some(Source::File(src.to_string()))
         } else {
             None
@@ -494,7 +495,7 @@ impl Source {
         match self {
             Source::Web(base) => base.join(src).map(Source::Web),
             Source::File(_) if src.contains("://") => Url::parse(src).map(Source::Web),
-            Source::File(_) if src.starts_with('/') => Some(Source::File(src.to_string())),
+            Source::File(_) if start::is_path(src) => Some(Source::File(src.to_string())),
             Source::File(path) => {
                 let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
                 Some(Source::File(format!("{dir}/{src}")))

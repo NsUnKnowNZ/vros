@@ -2524,10 +2524,12 @@ version = "0.1.0"
 dependencies = [
  "libm",
  "platform-vros",
+ "softbuffer",
  "vros-archive",
  "vros-codec",
  "vros-qoi",
  "vros-ui",
+ "winit",
 ]
 
 [[package]]
@@ -2634,6 +2636,10 @@ version = "0.1.0"
 dependencies = [
  "vros-rt",
 ]
+
+[[package]]
+name = "vros-js"
+version = "0.1.0"
 
 [[package]]
 name = "vros-keel"

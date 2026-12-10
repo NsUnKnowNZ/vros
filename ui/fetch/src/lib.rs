@@ -4,13 +4,14 @@
 //! with POST, byte ranges, and `gzip` or `deflate` answers undone. A
 //! [`Net`] is shared by a program's threads.
 //!
-//! Built for VROS; it also builds on the development machine, so its
-//! tests talk to a server on 127.0.0.1 (plain HTTP only: there HTTPS is
-//! refused, for want of the kernel's random numbers).
+//! It runs inside VROS and on a normal desktop (Windows, Linux, macOS):
+//! [`place`] holds what differs between them (the folder for the
+//! program's files, where random numbers come from, the proxy).
 
 #![cfg_attr(target_os = "vros", feature(rustc_private))]
 #![forbid(unsafe_code)]
 
+pub mod place;
 mod roots;
 #[cfg(test)]
 mod tests;
@@ -44,21 +45,6 @@ pub struct Net {
     who: &'static str,
 }
 
-/// 64 random bytes for a TLS handshake, from the kernel. On the
-/// development machine there is no such call, and HTTPS is refused
-/// there rather than done with numbers that are not random.
-fn random() -> Result<[u8; 64], String> {
-    #[cfg(target_os = "vros")]
-    {
-        let mut random = [0u8; 64];
-        std::os::vros::rt::sys::random_get(&mut random)
-            .map_err(|e| format!("no random numbers: {e:?}"))?;
-        Ok(random)
-    }
-    #[cfg(not(target_os = "vros"))]
-    Err("HTTPS is only done inside VROS".into())
-}
-
 /// One connection to a server.
 struct Conn {
     s: TcpStream,
@@ -81,19 +67,62 @@ fn roots() -> &'static [&'static [u8]] {
     })
 }
 
+/// Asks a proxy for a connection through it to `url`'s server (HTTP
+/// CONNECT). After its "200" the stream carries the TLS handshake with
+/// the server itself: the proxy sees only the name and the port.
+fn tunnel(s: &mut TcpStream, url: &Url, user: Option<&str>) -> Result<(), String> {
+    let to = format!("{}:{}", url.host, url.port);
+    let mut ask = format!("CONNECT {to} HTTP/1.1\r\nHost: {to}\r\n");
+    if let Some(user) = user {
+        ask.push_str("Proxy-Authorization: Basic ");
+        ask.push_str(&place::to_base64(user.as_bytes()));
+        ask.push_str("\r\n");
+    }
+    ask.push_str("\r\n");
+    s.write_all(ask.as_bytes())
+        .map_err(|e| format!("cannot send: {e}"))?;
+    // One byte at a time, so nothing of the handshake after the answer's
+    // blank line is taken.
+    let mut answer = Vec::new();
+    let mut byte = [0u8; 1];
+    while !answer.ends_with(b"\r\n\r\n") {
+        match s.read(&mut byte) {
+            Ok(1) if answer.len() < 8192 => answer.push(byte[0]),
+            Ok(_) => return Err("no answer to CONNECT".into()),
+            Err(e) => return Err(format!("cannot read: {e}")),
+        }
+    }
+    let line = String::from_utf8_lossy(&answer);
+    let line = line.lines().next().unwrap_or("");
+    match line.split(' ').nth(1) {
+        Some("200") => Ok(()),
+        _ => Err(format!("refused {to}: {line}")),
+    }
+}
+
 impl Conn {
     fn open(url: &Url, who: &str) -> Result<Conn, String> {
-        let at = format!("{}:{}", url.host, url.port);
+        let proxy = (url.scheme == "https")
+            .then(|| place::proxy(&url.host))
+            .flatten();
+        let (name, port) = match &proxy {
+            Some((name, port, _)) => (name.as_str(), *port),
+            None => (url.host.as_str(), url.port),
+        };
+        let at = format!("{name}:{port}");
         let addr = at
             .to_socket_addrs()
-            .map_err(|e| format!("cannot find {}: {e}", url.host))?
+            .map_err(|e| format!("cannot find {name}: {e}"))?
             .next()
-            .ok_or_else(|| format!("cannot find {}", url.host))?;
-        let s = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
+            .ok_or_else(|| format!("cannot find {name}"))?;
+        let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(10))
             .map_err(|e| format!("cannot connect to {at}: {e}"))?;
         let _ = s.set_read_timeout(Some(Duration::from_secs(20)));
         let _ = s.set_write_timeout(Some(Duration::from_secs(20)));
         let _ = s.set_nodelay(true);
+        if let Some((_, _, user)) = &proxy {
+            tunnel(&mut s, url, user.as_deref()).map_err(|e| format!("the proxy at {at}: {e}"))?;
+        }
         let mut c = Conn {
             s,
             tls: None,
@@ -103,7 +132,7 @@ impl Conn {
         if url.scheme != "https" {
             return Ok(c);
         }
-        let random = random()?;
+        let random = place::random()?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
