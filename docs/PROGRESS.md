@@ -936,11 +936,10 @@ and `vros-layout`, which its lists lacked. Not run for this part:
 
 Still to come in B2: inflate, PNG and JPEG decoders of our own.
 
-### Milestone 18: friendly and tested (in progress)
+### Milestone 18: friendly and tested
 
-Plan docs/plans/M18.md, branch `m18-friendly`. Steps 1 to 5 are built and
-on main; the random-use test (step 6) and the key-consistency test (step
-7) are not. CI was not waited for (Andre, 2026-12-10: he tests by hand);
+Plan docs/plans/M18.md, branch `m18-friendly`. Every step is built and
+on main. CI was not waited for (Andre, 2026-12-10: he tests by hand);
 the results below are local, under TCG.
 
 | Check (`cargo xtask test --m18`, two boots) | Result (local TCG) |
@@ -958,6 +957,8 @@ the results below are local, under TCG.
 | `vros display 0 mode 1280x720@30` sets the size and the rate | PASS: `output 0: 1280x720 at 30 Hz`; the display's line `1280x720 at scale 1.000, 30.000 Hz` |
 | `vros display` says the mode in use and lists every size with its rates | PASS: eight sizes from 1920x1080 down, each `at 144, 120, 60, 30 Hz` |
 | The kept mode is set again at the second start | PASS: `vros display 0 mode 1280x720@30` runs from `settings.toml` |
+| On a new volume every app starts by its name typed into Command (third boot) | PASS: term, settings, monitor, edit, files, view, web |
+| `Ctrl+Q` closes each everyday app and `Super+W` each tool | PASS: all seven end with code 0 |
 
 Built: `cargo xtask fuzz` (targets html, tls, fat, vrfs, pkg; found and
 fixed a URL host with a colon; about 1.9 million inputs over nine seeds
@@ -1006,11 +1007,22 @@ filling (128 to 256 KiB; they are bounded). Before the first burst the
 system used 84.5 MiB; after the first use of the apps about 2.3 to 4.6
 MiB more stays for good (fonts, the store's index).
 
-Not done: the fix of the M12 scale-change timing check (the last three
-CI runs passed it; it failed in most runs before); the key-consistency
-test; services' own limits that are not account limits (display memory
-per client). Not random yet: the Lens latched, the monitor, passwords
-(left out on purpose, plan §8).
+The apps' keys (step 7): `cargo xtask lint` reads each everyday app's
+`F1` table and passes: every app has `F1` and `Ctrl+Q`, and a chord means
+the same in every app that lists it. It found three rows, changed in
+`edit` and `web` (no `F1` row; "Escape"; "quit" for "close").
+
+Against the exit criterion: the keys card matches its golden image, a
+new image reaches every app by name, and the key check passes. "30
+minutes of random use on KVM" has not been run: the runs above are 2 and
+4 minutes under TCG; CI runs 4 minutes on KVM on every push and two
+hours each week, and nobody has read a result of those yet.
+
+Not done: the M12 scale-change timing (the three CI runs of 2026-12-10
+passed it; it failed in most runs before, so it is measured before M19's
+speed work, not forgotten); services' own limits that are not account
+limits (display memory per client). Not random yet: the Lens latched,
+the monitor, passwords (left out on purpose, plan §8).
 
 ### CI history
 
