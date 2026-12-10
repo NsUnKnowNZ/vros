@@ -49,6 +49,20 @@ static HEAP: vros_rt::alloc::Heap = vros_rt::alloc::Heap;
 vros_rt::entry!(main);
 
 const REFRESH_MHZ: u32 = 60_000;
+/// The sizes offered on an output besides its own, where they fit.
+const SIZES: [(u32, u32); 8] = [
+    (3840, 2160),
+    (2560, 1600),
+    (2560, 1440),
+    (1920, 1200),
+    (1920, 1080),
+    (1600, 900),
+    (1366, 768),
+    (1280, 720),
+];
+/// The refresh rates offered for each size (8 sizes of 4 rates fill
+/// `MAX_MODES`); `REFRESH_MHZ` is one of them.
+const RATES_MHZ: [u32; 4] = [144_000, 120_000, 60_000, 30_000];
 const CONNECTIONS_MAX: usize = 32;
 const SURFACES_PER_CLIENT: usize = 16;
 
@@ -131,6 +145,8 @@ struct Display {
     outputs: Vec<Option<Out>>,
     /// The scale each output starts at (`--scale`), the last repeated.
     scales: Vec<u32>,
+    /// By output: the largest size it has had since the start.
+    largest: Vec<(u32, u32)>,
     background: Paint,
     waitset: Handle,
     conns: Vec<Option<Conn>>,
@@ -178,6 +194,7 @@ fn main() -> i32 {
         outputs: (0..gpu.scanouts).map(|_| None).collect(),
         gpu,
         scales: scale_argument(),
+        largest: Vec::new(),
         background: Paint::from(&tokens.surface.sunken),
         waitset,
         conns: Vec::new(),
@@ -328,7 +345,19 @@ impl Display {
             if now == was {
                 continue;
             }
+            // The size set here, said back by a window that followed it:
+            // not a change.
+            if let Some(o) = self.outputs[i].as_mut()
+                && now == Some((o.width, o.height))
+            {
+                o.preferred = (o.width, o.height);
+                continue;
+            }
             changed = true;
+            // A resized output keeps its rate.
+            let rate = self.outputs[i]
+                .as_ref()
+                .map_or(REFRESH_MHZ, |o| o.refresh_mhz);
             if was.is_some() {
                 self.outputs[i] = None;
                 self.gpu.disable(i as u32)?;
@@ -337,7 +366,7 @@ impl Display {
                 }
             }
             if let Some((w, h)) = now {
-                self.add_output(i, w, h)?;
+                self.add_output(i, w, h, rate)?;
             }
         }
         if changed {
@@ -347,30 +376,54 @@ impl Display {
         Ok(())
     }
 
-    /// Shows output `i` at `w × h`, 60 Hz.
-    fn add_output(&mut self, i: usize, w: u32, h: u32) -> Result<(), gpu::GpuError> {
-        let mut modes: Vec<Mode> = self
+    /// Shows output `i` at `w × h` and `refresh_mhz`.
+    fn add_output(
+        &mut self,
+        i: usize,
+        w: u32,
+        h: u32,
+        refresh_mhz: u32,
+    ) -> Result<(), gpu::GpuError> {
+        // The largest size the output has had: its window may follow the
+        // size set here, and the larger sizes stay offered then.
+        if self.largest.len() <= i {
+            self.largest.resize(i + 1, (0, 0));
+        }
+        let (lw, lh) = self.largest[i];
+        let largest = if w > lw || h > lh { (w, h) } else { (lw, lh) };
+        self.largest[i] = largest;
+        // A virtio-gpu output takes any size and has no beam: its own
+        // size, the usual sizes and the sizes its description lists,
+        // where they fit, each at the rates the compositor can pace (the
+        // rate is how often VROS composes and presents).
+        let listed: Vec<(u32, u32)> = self
             .gpu
             .edid(i as u32)
             .and_then(|b| vros_edid::parse(&b))
             .map(|e| e.modes)
             .unwrap_or_default()
             .into_iter()
-            .filter(|m| m.width <= w && m.height <= h)
-            .map(|m| Mode {
-                width: m.width,
-                height: m.height,
-                refresh_mhz: m.refresh_mhz,
+            .map(|m| (m.width, m.height))
+            .collect();
+        let mut sizes: Vec<(u32, u32)> = Vec::new();
+        for size in [(w, h), largest].into_iter().chain(SIZES).chain(listed) {
+            let fits = size.0 <= largest.0 && size.1 <= largest.1;
+            if fits && !sizes.contains(&size) && sizes.len() < MAX_MODES / RATES_MHZ.len() {
+                sizes.push(size);
+            }
+        }
+        let mut modes: Vec<Mode> = sizes
+            .into_iter()
+            .flat_map(|(width, height)| {
+                RATES_MHZ.into_iter().map(move |refresh_mhz| Mode {
+                    width,
+                    height,
+                    refresh_mhz,
+                })
             })
             .collect();
-        modes.push(Mode {
-            width: w,
-            height: h,
-            refresh_mhz: REFRESH_MHZ,
-        });
         modes.sort_unstable_by(|a, b| b.cmp(a));
         modes.dedup();
-        modes.truncate(MAX_MODES);
         self.gpu.set_mode(i as u32, w, h)?;
         let scale_milli = self
             .scales
@@ -383,8 +436,8 @@ impl Display {
             width: w,
             height: h,
             scale_milli,
-            refresh_mhz: REFRESH_MHZ,
-            period_ns: period(REFRESH_MHZ),
+            refresh_mhz,
+            period_ns: period(refresh_mhz),
             epoch_ns: vros_rt::clock_ns(),
             damage: Damage::new(),
             record: Record::default(),
@@ -406,14 +459,15 @@ impl Display {
             );
         } else {
             println!(
-                "display: output {i}: {w}x{h} at scale {a}.{b:03}, 60 Hz ({} modes)",
+                "display: output {i}: {w}x{h} at scale {a}.{b:03}, {} Hz ({} modes)",
+                refresh_mhz / 1000,
                 out.modes.len()
             );
         }
         self.outputs[i] = Some(out);
         // The first frame: the background everywhere.
         let now = vros_rt::clock_ns();
-        self.frame(i, now, now + period(REFRESH_MHZ), false)
+        self.frame(i, now, now + period(refresh_mhz), false)
     }
 
     /// Places outputs left to right; an output that moved is redrawn.

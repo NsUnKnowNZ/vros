@@ -11,7 +11,12 @@
 //! that raises it. `vros proc limit ... --memory` answers the app's
 //! counts beside the new limit.
 //!
-//! A second boot on the same volume shows no welcome.
+//! Resolution and refresh rate: `vros display 0 mode 1280x720@30` sets
+//! the mode, `vros display` lists every size with its rates, and the
+//! mode is kept.
+//!
+//! A second boot on the same volume shows no welcome and sets the kept
+//! mode again.
 
 use super::m13::{Step, answered, command, lines, open_command, quit, settled, typed};
 use super::m14::{answer, drive, has, line_steps};
@@ -22,6 +27,8 @@ use crate::{Result, build, qemu, root, volume};
 const TASK_LIMIT: &str = "vros task limit 2 --processes 1";
 const TERM: &str = "vros run term --task 2";
 const MEMORY: &str = "vros proc limit task2/term --memory 64M";
+const MODE: &str = "vros display 0 mode 1280x720@30";
+const MODE_SET: &str = "display: output 0: 1280x720 at scale 1.000, 30.000 Hz";
 
 /// A settled line with the welcome lines up and no peek over them.
 fn welcome_alone() -> Box<dyn Fn(&str) -> bool> {
@@ -109,6 +116,8 @@ fn first_boot(image: &build::Image, bless: bool) -> Result<(String, bool)> {
     steps.push((settled("command closed"), open_command()));
     steps.extend(line_steps(MEMORY));
     steps.extend(line_steps("vros notifications"));
+    steps.extend(line_steps(MODE));
+    steps.extend(line_steps("vros display"));
     steps.push((settled("command open \"\""), quit()));
     let (s, reached, n) = drive(image, steps, 240)?;
     keep_png(&welcome_ppm, "m18-welcome");
@@ -201,6 +210,23 @@ fn first_boot(image: &build::Image, bless: bool) -> Result<(String, bool)> {
         ok: notes.contains("its limit of processes is 1"),
         detail: notes.lines().last().unwrap_or("").to_string(),
     });
+    let mode = answer(&s, MODE);
+    checks.push(Check {
+        name: "vros display 0 mode 1280x720@30 sets the size and the rate",
+        ok: mode.contains("answered: output 0: 1280x720 at 30 Hz") && find(MODE_SET).is_some(),
+        detail: format!(
+            "{mode}; {}",
+            find(MODE_SET).unwrap_or("no line from the display")
+        ),
+    });
+    let display = answer(&s, "vros display");
+    checks.push(Check {
+        name: "vros display says the mode in use and lists every size with its rates",
+        ok: display.contains("output 0: 1280x720 at 30 Hz")
+            && display.contains("mode 1920x1080 at 144, 120, 60, 30 Hz")
+            && display.contains("mode 1280x720 at 144, 120, 60, 30 Hz"),
+        detail: display.chars().take(300).collect(),
+    });
     let faults = text
         .iter()
         .filter(|l| l.contains("fault") || l.contains("panicked"))
@@ -233,11 +259,23 @@ fn second_boot(image: &build::Image) -> Result<(String, bool)> {
     let welcomed = text
         .iter()
         .any(|l| l.contains("first start") || l.contains(", welcome"));
-    let checks = vec![Check {
-        name: "the second start on the same volume shows no welcome",
-        ok: !welcomed && reached == n && s.failure.is_none(),
-        detail: format!("{reached} of {n} steps, welcome shown: {welcomed}"),
-    }];
+    let again = answer(&s, MODE);
+    let set = text.iter().find(|l| l.contains(MODE_SET)).copied();
+    let checks = vec![
+        Check {
+            name: "the second start on the same volume shows no welcome",
+            ok: !welcomed && reached == n && s.failure.is_none(),
+            detail: format!("{reached} of {n} steps, welcome shown: {welcomed}"),
+        },
+        Check {
+            name: "the kept mode (1280x720 at 30 Hz) is set again at start",
+            ok: again.contains("answered: output 0: 1280x720 at 30 Hz") && set.is_some(),
+            detail: format!("{again}; {}", set.unwrap_or("no line from the display")),
+        },
+    ];
     let ok = checks.iter().all(|c| c.ok);
-    Ok((session_report("M18 boot 2: no welcome", &s, &checks), ok))
+    Ok((
+        session_report("M18 boot 2: no welcome, the mode kept", &s, &checks),
+        ok,
+    ))
 }

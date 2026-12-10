@@ -100,6 +100,9 @@ pub enum Item {
     /// A setting found by name (index in [`SETTINGS`]); Enter shows it in
     /// the settings scope with its value.
     Named(usize),
+    /// A size or a mode of the output a typed `vros display N mode` line
+    /// names (index in [`mode_choices`]).
+    DisplayMode(usize),
 }
 
 impl Item {
@@ -115,7 +118,7 @@ impl Item {
             Item::Panel(_) => Group::Panel,
             Item::Action(_) => Group::Action,
             Item::Home(_) => Group::File,
-            Item::Named(_) => Group::Setting,
+            Item::Named(_) | Item::DisplayMode(_) => Group::Setting,
         }
     }
 }
@@ -348,6 +351,9 @@ pub const ACTIONS: &[Act] = &[
 /// only in the settings scope, so typing in Command asks no service.
 pub const SETTINGS: &[(&str, &str)] = &[
     ("theme", "Colours, wallpaper and icons"),
+    ("display mode", "A display's resolution and refresh rate"),
+    ("resolution", "A display's size in pixels"),
+    ("refresh rate", "How often a display is redrawn"),
     ("display scale", "The size of everything on a display"),
     ("volume", "How loud"),
     ("clock offset", "Local time's distance from UTC"),
@@ -357,6 +363,64 @@ pub const SETTINGS: &[(&str, &str)] = &[
     ),
     ("service", "What runs on this machine, on or off"),
 ];
+
+/// What the settings scope is narrowed to for a setting found by name:
+/// the name, or the setting's own for a name people say instead.
+pub fn scope_of(name: &str) -> &str {
+    match name {
+        "resolution" | "refresh rate" => "display mode",
+        n => n,
+    }
+}
+
+/// A typed `vros display N mode [PART]` line: the output and what is
+/// typed of the mode so far.
+pub fn mode_line(query: &str) -> Option<(u32, &str)> {
+    let mut words = query.split_whitespace();
+    if words.next() != Some("vros") || words.next() != Some("display") {
+        return None;
+    }
+    let output = words.next()?.parse().ok()?;
+    if words.next() != Some("mode") {
+        return None;
+    }
+    let part = words.next().unwrap_or("");
+    words.next().is_none().then_some((output, part))
+}
+
+/// What a `vros display N mode` line offers to pick from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// A size; Enter goes on to its refresh rates.
+    Size(u32, u32),
+    /// A size at a rate; Enter sets it.
+    Rate(vros_ui::platform::Mode),
+}
+
+/// The choices for what is typed of a mode (`modes` largest first): the
+/// sizes that start with it, or, once `@` is typed, that size's rates.
+pub fn mode_choices(modes: &[vros_ui::platform::Mode], part: &str) -> Vec<Choice> {
+    let size = |m: &vros_ui::platform::Mode| alloc::format!("{}x{}", m.width, m.height);
+    match part.split_once('@') {
+        Some((wanted, rate)) => modes
+            .iter()
+            .filter(|m| {
+                size(m) == wanted && vros_command::print_scale(m.refresh_mhz).starts_with(rate)
+            })
+            .map(|&m| Choice::Rate(m))
+            .collect(),
+        None => {
+            let mut out: Vec<Choice> = Vec::new();
+            for m in modes.iter().filter(|m| size(m).starts_with(part)) {
+                let c = Choice::Size(m.width, m.height);
+                if !out.contains(&c) {
+                    out.push(c);
+                }
+            }
+            out
+        }
+    }
+}
 
 /// Actions by what they do, panels, settings and the home folder's files
 /// are found once this many characters are typed.

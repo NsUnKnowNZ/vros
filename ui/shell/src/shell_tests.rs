@@ -12,16 +12,37 @@ struct Fake {
     placed: BTreeMap<u32, Placement>,
     moves: Vec<(u32, i32, i32)>,
     now: u64,
+    /// The modes the one output offers, and the one set.
+    modes: Vec<Mode>,
+    mode: Option<Mode>,
 }
 
 impl Platform for Fake {
     fn output(&self) -> Output {
-        Output {
+        let m = self.mode.unwrap_or(Mode {
             width: 1280,
             height: 800,
-            scale: 1.0,
             refresh_mhz: 60_000,
+        });
+        Output {
+            width: m.width,
+            height: m.height,
+            scale: 1.0,
+            refresh_mhz: m.refresh_mhz,
         }
+    }
+    fn modes(&self, index: u32) -> Vec<Mode> {
+        if index == 0 {
+            self.modes.clone()
+        } else {
+            Vec::new()
+        }
+    }
+    fn configure(&mut self, _: u32, mode: Mode, _: u32) -> Result<(), Error> {
+        if mode.width != 0 {
+            self.mode = Some(mode);
+        }
+        Ok(())
     }
     fn now_ns(&self) -> u64 {
         self.now
@@ -206,6 +227,8 @@ fn fake() -> Fake {
         placed: BTreeMap::new(),
         moves: Vec::new(),
         now: 0,
+        modes: Vec::new(),
+        mode: None,
     }
 }
 
@@ -629,7 +652,8 @@ fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
             Item::Setting(1),
             Item::Setting(2),
             Item::Setting(3),
-            Item::Setting(4)
+            Item::Setting(4),
+            Item::Setting(5)
         ]
     );
     let names: Vec<String> = s.rows().into_iter().map(|r| r.name).collect();
@@ -641,21 +665,21 @@ fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
             "display",
             "services",
             "theme  base",
+            "display 0 mode  1280x800 at 60 Hz",
             "display 0 scale  1",
-            "service net  on",
-            "clock offset  +00:00"
+            "service net  on"
         ]
     );
     // `:net` offers the network panel first; Enter shows it.
     type_any(&mut s, &mut p, &mut h, "net");
-    assert_eq!(s.results(), [Item::Panel(0), Item::Setting(2)]);
+    assert_eq!(s.results(), [Item::Panel(0), Item::Setting(3)]);
     tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
     assert_eq!(h.system.last().unwrap(), "vros net");
     for _ in 0..3 {
         tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
     }
     type_any(&mut s, &mut p, &mut h, "service net");
-    assert_eq!(s.results(), [Item::Setting(2)]);
+    assert_eq!(s.results(), [Item::Setting(3)]);
     tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
     // Its command is in the input, to edit.
     assert_eq!(s.results(), [Item::Line]);
@@ -674,7 +698,7 @@ fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
     // `vros settings` answers the same list as a table.
     let table = s.execute(&mut p, &mut h, &Command::Settings).unwrap();
     assert!(
-        table.contains("service net      off     vros svc off net"),
+        table.contains("service net      off                vros svc off net"),
         "{table}"
     );
     // At start the file's commands run again (the theme in use is skipped);
@@ -1277,6 +1301,116 @@ fn the_first_start_shows_the_welcome_lines_once() {
     assert_eq!(s.query(), "t");
     assert_eq!(s.rows()[0].name, "term");
     assert_eq!(h.saved.len(), 1);
+}
+
+/// A display's resolution and refresh rate are found by those words,
+/// picked from its modes (sizes, then one size's rates), and kept.
+#[test]
+fn a_display_mode_is_found_by_name_picked_from_a_list_and_kept() {
+    assert_eq!(
+        command::mode_line("vros display 1 mode 19"),
+        Some((1, "19"))
+    );
+    assert_eq!(command::mode_line("vros display 0 mode"), Some((0, "")));
+    assert_eq!(command::mode_line("vros display 0 scale 2"), None);
+    assert_eq!(command::mode_line("vros display 0 mode 1x1 more"), None);
+    let mut p = fake();
+    for (width, height) in [(1280, 800), (1280, 720)] {
+        for refresh_mhz in [144_000, 120_000, 60_000, 30_000] {
+            p.modes.push(Mode {
+                width,
+                height,
+                refresh_mhz,
+            });
+        }
+    }
+    let mut h = Apps {
+        may_fail: true,
+        ..Apps::default()
+    };
+    let mut s = start(&mut p);
+    let names = |s: &Shell<'_>| -> Vec<String> { s.rows().into_iter().map(|r| r.name).collect() };
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    // "resolution" and "refresh rate" both lead to the mode's row.
+    type_text(&mut s, &mut p, &mut h, "refr");
+    assert_eq!(names(&s), ["refresh rate"]);
+    for _ in 0..4 {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    type_text(&mut s, &mut p, &mut h, "reso");
+    assert_eq!(names(&s), ["resolution"]);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.query, ":display mode");
+    assert_eq!(s.setting_results(), ["display 0 mode  1280x800 at 60 Hz"]);
+    // Enter on the row lists the sizes, the one in use marked.
+    let row = s
+        .results()
+        .iter()
+        .position(|i| matches!(i, Item::Setting(_)))
+        .unwrap();
+    for _ in 0..row {
+        tap(&mut s, &mut p, &mut h, usage::DOWN, 0, None);
+    }
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.query, "vros display 0 mode ");
+    assert_eq!(names(&s), ["1280x800", "1280x720"]);
+    assert_eq!(s.rows()[0].detail, "in use  Enter lists its refresh rates");
+    // A size, then its rates; Enter on one sets it.
+    tap(&mut s, &mut p, &mut h, usage::DOWN, 0, None);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.query, "vros display 0 mode 1280x720@");
+    assert_eq!(
+        names(&s),
+        [
+            "1280x720 at 144 Hz",
+            "1280x720 at 120 Hz",
+            "1280x720 at 60 Hz",
+            "1280x720 at 30 Hz"
+        ]
+    );
+    tap(&mut s, &mut p, &mut h, usage::DOWN, 0, None);
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    let set = |width, height, refresh_mhz| {
+        Some(Mode {
+            width,
+            height,
+            refresh_mhz,
+        })
+    };
+    assert_eq!(p.mode, set(1280, 720, 120_000));
+    assert_eq!(h.ran.last().unwrap(), "vros display 0 mode 1280x720@120");
+    assert!(
+        h.saved
+            .last()
+            .unwrap()
+            .contains("[mode]\n0 = \"1280x720@120\"\n"),
+        "{}",
+        h.saved.last().unwrap()
+    );
+    // Typed: what is typed narrows the list, and a line that runs is first.
+    for _ in 0.."1280x720@".len() {
+        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
+    }
+    type_any(&mut s, &mut p, &mut h, "1280x8");
+    assert_eq!(names(&s), ["1280x800"]);
+    type_any(&mut s, &mut p, &mut h, "00");
+    assert_eq!(s.results(), [Item::Line, Item::DisplayMode(0)]);
+    // A size with no rate keeps the rate in use.
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(p.mode, set(1280, 800, 120_000));
+    // What the output does not have is refused with where to look.
+    let refused = run(&mut s, &mut p, &mut h, "vros display 0 mode 1280x720@75");
+    assert_eq!(
+        refused.unwrap_err().1,
+        "output 0 has no mode 1280x720 at 75 Hz: vros display lists its modes"
+    );
+    assert_eq!(p.mode, set(1280, 800, 120_000));
+    // At start the kept mode is set again.
+    let ran = s
+        .apply_settings(&mut p, &mut h, "[mode]\n0 = \"1280x720@30\"\n")
+        .unwrap();
+    assert_eq!(ran[0].1, Ok("output 0: 1280x720 at 30 Hz".into()));
+    assert_eq!(p.mode, set(1280, 720, 30_000));
 }
 
 /// The Lens lists each count beside its limit, and a refusal's notice

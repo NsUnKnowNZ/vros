@@ -150,6 +150,19 @@ fn main() -> ExitCode {
                 );
             }
             qemu::set_disks(vec![disk]);
+            // `--size WxH`: the size the window (the display VROS sees)
+            // starts at; 1920x1080 without it.
+            if let Some(at) = args.iter().position(|a| a == "--size") {
+                let size = args
+                    .get(at + 1)
+                    .and_then(|v| v.split_once('x'))
+                    .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                    .filter(|&(w, h): &(u32, u32)| {
+                        (640..=7680).contains(&w) && (480..=4320).contains(&h)
+                    })
+                    .ok_or("usage: cargo xtask run --size WxH (such as 2560x1440)")?;
+                qemu::set_resolution(Some(size));
+            }
             if flag("--apps") {
                 let stick = package::apps_stick()?;
                 qemu::set_usb(Some(qemu::Usb { stick: Some(stick) }));

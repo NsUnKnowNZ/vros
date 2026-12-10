@@ -23,6 +23,9 @@ pub struct Settings {
     pub theme: Option<String>,
     /// Scale (thousandths) by output.
     pub scales: BTreeMap<u32, u32>,
+    /// Mode by output: width, height and the refresh rate in mHz when
+    /// one was named (M18).
+    pub modes: BTreeMap<u32, (u32, u32, Option<u32>)>,
     /// Master volume, percent.
     pub volume: Option<u32>,
     /// Services turned on (true) or off (false) by name.
@@ -45,6 +48,8 @@ struct FileForm {
     welcomed: Option<bool>,
     #[serde(default)]
     scale: BTreeMap<String, f64>,
+    #[serde(default)]
+    mode: BTreeMap<String, String>,
     #[serde(default)]
     services: BTreeMap<String, String>,
 }
@@ -89,6 +94,25 @@ impl Settings {
             }
             s.scales.insert(n, milli);
         }
+        for (output, mode) in f.mode {
+            let n: u32 = output
+                .parse()
+                .map_err(|_| alloc::format!("mode.{output}: expected an output number"))?;
+            // As the command reads it: `1920x1080` or `1920x1080@60`.
+            match Command::parse(&alloc::format!("vros display {n} mode {mode}")) {
+                Ok(Command::DisplayMode {
+                    width,
+                    height,
+                    refresh_mhz,
+                    ..
+                }) => s.modes.insert(n, (width, height, refresh_mhz)),
+                _ => {
+                    return Err(alloc::format!(
+                        "mode.{output} = \"{mode}\": expected a mode such as 1920x1080@60"
+                    ));
+                }
+            };
+        }
         for (name, state) in f.services {
             let on = match state.as_str() {
                 "on" => true,
@@ -126,6 +150,15 @@ impl Settings {
         if self.welcomed {
             out.push_str("welcomed = true\n");
         }
+        if !self.modes.is_empty() {
+            out.push_str("\n[mode]\n");
+            for (n, &(width, height, refresh_mhz)) in &self.modes {
+                let hz = refresh_mhz
+                    .map(|r| alloc::format!("@{}", vros_command::print_scale(r)))
+                    .unwrap_or_default();
+                let _ = writeln!(out, "{n} = \"{width}x{height}{hz}\"");
+            }
+        }
         if !self.scales.is_empty() {
             out.push_str("\n[scale]\n");
             for (n, s) in &self.scales {
@@ -153,6 +186,15 @@ impl Settings {
                 output,
                 scale_milli,
             } => self.scales.insert(*output, *scale_milli) != Some(*scale_milli),
+            Command::DisplayMode {
+                output,
+                width,
+                height,
+                refresh_mhz,
+            } => {
+                let mode = (*width, *height, *refresh_mhz);
+                self.modes.insert(*output, mode) != Some(mode)
+            }
             Command::AudioVolume { target, percent } if target == "master" => {
                 self.volume.replace(*percent) != Some(*percent)
             }
@@ -179,6 +221,19 @@ impl Settings {
             })
             .collect();
         out.extend(self.theme.iter().map(|t| Command::ThemeUse(t.clone())));
+        // A display's mode before its scale: the scale lays out for it.
+        out.extend(
+            self.modes
+                .iter()
+                .map(
+                    |(&output, &(width, height, refresh_mhz))| Command::DisplayMode {
+                        output,
+                        width,
+                        height,
+                        refresh_mhz,
+                    },
+                ),
+        );
         out.extend(
             self.scales
                 .iter()
@@ -291,6 +346,9 @@ mod tests {
         assert!(!s.record(&set("vros theme use paper")));
         assert!(s.record(&set("vros display 1 scale 1.25")));
         assert!(s.record(&set("vros display 0 scale 2")));
+        assert!(s.record(&set("vros display 0 mode 1920x1080@120")));
+        assert!(!s.record(&set("vros display 0 mode 1920x1080@120")));
+        assert!(s.record(&set("vros display 1 mode 1280x720")));
         assert!(s.record(&set("vros audio volume master 40%")));
         assert!(!s.record(&set("vros audio volume shell/tone 40%")));
         assert!(s.record(&set("vros svc off net")));
@@ -310,6 +368,10 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("[scale]\n0 = 2.0\n1 = 1.25\n"), "{text}");
+        assert!(
+            text.contains("[mode]\n0 = \"1920x1080@120\"\n1 = \"1280x720\"\n"),
+            "{text}"
+        );
         assert!(text.contains("[services]\nnet = \"off\"\n"), "{text}");
         assert_eq!(Settings::parse(&text).unwrap(), s);
         let lines: Vec<String> = s.commands().iter().map(ToString::to_string).collect();
@@ -318,6 +380,8 @@ mod tests {
             [
                 "vros svc off net",
                 "vros theme use paper",
+                "vros display 0 mode 1920x1080@120",
+                "vros display 1 mode 1280x720",
                 "vros display 0 scale 2",
                 "vros display 1 scale 1.25",
                 "vros audio volume master 40%",
@@ -346,6 +410,10 @@ mod tests {
             (
                 "[scale]\nleft = 1.5",
                 "scale.left: expected an output number",
+            ),
+            (
+                "[mode]\n0 = \"big\"",
+                "mode.0 = \"big\": expected a mode such as 1920x1080@60",
             ),
             (
                 "[services]\nnet = \"maybe\"",

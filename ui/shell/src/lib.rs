@@ -117,6 +117,16 @@ pub mod usage {
     pub const RIGHT_SUPER: u16 = 0xE7;
 }
 
+/// A mode as it is said: `1920x1080 at 60 Hz`.
+fn mode_text(m: Mode) -> String {
+    alloc::format!(
+        "{}x{} at {} Hz",
+        m.width,
+        m.height,
+        vros_command::print_scale(m.refresh_mhz)
+    )
+}
+
 /// A scale as thousandths.
 fn scale_milli(scale: f32) -> u32 {
     (scale * 1000.0 + 0.5) as u32
@@ -861,6 +871,8 @@ pub struct Shell<'a> {
     settings: settings::Settings,
     /// The settings `:` lists (made when it is typed).
     setting_rows: Vec<settings::Setting>,
+    /// The modes of the output a typed `vros display N mode` line names.
+    mode_rows: Option<(u32, Vec<Mode>)>,
     /// The files scope's directory and its entries (listed once per
     /// directory typed).
     files: Option<(String, Vec<command::Entry>)>,
@@ -955,6 +967,7 @@ impl<'a> Shell<'a> {
             last_key: None,
             settings: settings::Settings::default(),
             setting_rows: Vec::new(),
+            mode_rows: None,
             files: None,
             home: None,
             welcoming: false,
@@ -1606,6 +1619,43 @@ impl<'a> Shell<'a> {
                             icon: Some("action".into()),
                         }
                     }
+                    Item::DisplayMode(i) => {
+                        let output = command::mode_line(&self.query).map(|m| m.0);
+                        let now = self
+                            .screens
+                            .iter()
+                            .find(|s| Some(s.at.index) == output)
+                            .map(|s| s.at.output);
+                        let (name, detail) = match self.mode_choices().get(i) {
+                            Some(&command::Choice::Size(w, h)) => (
+                                alloc::format!("{w}x{h}"),
+                                if now.is_some_and(|o| (o.width, o.height) == (w, h)) {
+                                    "in use  Enter lists its refresh rates"
+                                } else {
+                                    "Enter lists its refresh rates"
+                                },
+                            ),
+                            Some(&command::Choice::Rate(m)) => (
+                                mode_text(m),
+                                if now.is_some_and(|o| {
+                                    (o.width, o.height, o.refresh_mhz)
+                                        == (m.width, m.height, m.refresh_mhz)
+                                }) {
+                                    "in use"
+                                } else {
+                                    "Enter sets it"
+                                },
+                            ),
+                            None => (String::new(), ""),
+                        };
+                        Row {
+                            group: Some(Group::Setting),
+                            name,
+                            detail: detail.into(),
+                            hue: None,
+                            icon: Some("setting".into()),
+                        }
+                    }
                     Item::Named(i) => {
                         let (name, what) = command::SETTINGS[i];
                         Row {
@@ -1683,10 +1733,40 @@ impl<'a> Shell<'a> {
         }
     }
 
+    /// What a typed `vros display N mode` line offers (sizes, then one
+    /// size's rates), from the modes held for that output.
+    fn mode_choices(&self) -> Vec<command::Choice> {
+        match (command::mode_line(&self.query), &self.mode_rows) {
+            (Some((n, part)), Some((output, modes))) if n == *output => {
+                command::mode_choices(modes, part)
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// The Command surface's results for what was typed.
     pub fn results(&self) -> Vec<Item> {
         match command::mode(&self.query) {
-            command::Mode::Line(_) => alloc::vec![Item::Line],
+            command::Mode::Line(line) => {
+                // A display's sizes and rates to pick from, under the
+                // line itself once it is one that runs.
+                let choices = self.mode_choices().len();
+                let has = |w: u32, h: u32| {
+                    self.mode_rows
+                        .as_ref()
+                        .is_some_and(|(_, m)| m.iter().any(|m| (m.width, m.height) == (w, h)))
+                };
+                let runs = matches!(
+                    Command::parse(line),
+                    Ok(Command::DisplayMode { width, height, .. }) if has(width, height)
+                );
+                let mut out = Vec::new();
+                if choices == 0 || runs {
+                    out.push(Item::Line);
+                }
+                out.extend((0..choices).map(Item::DisplayMode));
+                out
+            }
             command::Mode::Why(name) => {
                 let mut ids: Vec<WinId> = self
                     .model
@@ -2450,26 +2530,38 @@ impl<'a> Shell<'a> {
                 refresh_mhz,
             } => {
                 let modes = p.modes(*output);
-                let mode = modes
-                    .iter()
-                    .find(|m| {
-                        (m.width, m.height) == (*width, *height)
-                            && refresh_mhz.is_none_or(|r| m.refresh_mhz.abs_diff(r) < 500)
+                let at = |r: u32| {
+                    modes.iter().find(|m| {
+                        (m.width, m.height) == (*width, *height) && m.refresh_mhz.abs_diff(r) < 500
                     })
-                    .copied()
-                    .ok_or_else(|| {
-                        (
-                            Fail::NotFound,
-                            alloc::format!("output {output} has no mode {width}x{height}"),
-                        )
-                    })?;
+                };
+                let in_use = self
+                    .screens
+                    .iter()
+                    .find(|s| s.at.index == *output)
+                    .map(|s| s.at.output.refresh_mhz);
+                let mode = match refresh_mhz {
+                    Some(r) => at(*r),
+                    // No rate named: the one in use where the size has it,
+                    // else the size's highest.
+                    None => in_use
+                        .and_then(at)
+                        .or_else(|| modes.iter().find(|m| (m.width, m.height) == (*width, *height))),
+                }
+                .copied()
+                .ok_or_else(|| {
+                    let rate = refresh_mhz
+                        .map(|r| alloc::format!(" at {} Hz", vros_command::print_scale(r)))
+                        .unwrap_or_default();
+                    (
+                        Fail::NotFound,
+                        alloc::format!(
+                            "output {output} has no mode {width}x{height}{rate}: vros display lists its modes"
+                        ),
+                    )
+                })?;
                 self.configure(p, host, *output, mode, 0)?;
-                Ok(alloc::format!(
-                    "output {output}: {}x{} at {} Hz",
-                    mode.width,
-                    mode.height,
-                    vros_command::print_scale(mode.refresh_mhz)
-                ))
+                Ok(alloc::format!("output {output}: {}", mode_text(mode)))
             }
             other => {
                 if matches!(other, Command::Pkg(_) | Command::Rollback(_) | Command::Gc) {
@@ -2523,6 +2615,22 @@ impl<'a> Shell<'a> {
         for s in &self.screens {
             let scale_milli = scale_milli(s.at.output.scale);
             let output = s.at.index;
+            let o = s.at.output;
+            let now = Mode {
+                width: o.width,
+                height: o.height,
+                refresh_mhz: o.refresh_mhz,
+            };
+            out.push(Setting::new(
+                alloc::format!("display {output} mode"),
+                mode_text(now),
+                &Command::DisplayMode {
+                    output,
+                    width: o.width,
+                    height: o.height,
+                    refresh_mhz: Some(o.refresh_mhz),
+                },
+            ));
             out.push(Setting::new(
                 alloc::format!("display {output} scale"),
                 vros_command::print_scale(scale_milli),
@@ -2604,20 +2712,20 @@ impl<'a> Shell<'a> {
                 s.task + 1,
                 if i == self.focus { ", focused" } else { "" }
             ));
-            let modes: Vec<String> = p
-                .modes(s.at.index)
-                .iter()
-                .map(|m| {
-                    alloc::format!(
-                        "{}x{}@{}",
-                        m.width,
-                        m.height,
-                        vros_command::print_scale(m.refresh_mhz)
-                    )
-                })
-                .collect();
-            if !modes.is_empty() {
-                out.push_str(&alloc::format!("  modes {}\n", modes.join(" ")));
+            // Its modes: a line per size with that size's rates.
+            let modes = p.modes(s.at.index);
+            let mut sizes: Vec<(u32, u32)> = modes.iter().map(|m| (m.width, m.height)).collect();
+            sizes.dedup();
+            for (w, h) in sizes {
+                let rates: Vec<String> = modes
+                    .iter()
+                    .filter(|m| (m.width, m.height) == (w, h))
+                    .map(|m| vros_command::print_scale(m.refresh_mhz))
+                    .collect();
+                out.push_str(&alloc::format!(
+                    "  mode {w}x{h} at {} Hz\n",
+                    rates.join(", ")
+                ));
             }
             if let Some(f) = p.frame_stats(s.at.index) {
                 let ms = |us: u32| alloc::format!("{}.{} ms", us / 1000, us % 1000 / 100);
@@ -3267,14 +3375,20 @@ impl<'a> Shell<'a> {
                 _ => return,
             },
         }
-        self.refresh_lists(host);
+        self.refresh_lists(&*p, host);
         let _ = self.draw_panel(p);
         self.unsettled = true;
     }
 
     /// Asks the host for what the query's mode lists (services, a
     /// directory's entries) when that changed.
-    fn refresh_lists(&mut self, host: &mut dyn Host) {
+    fn refresh_lists(&mut self, p: &dyn Platform, host: &mut dyn Host) {
+        // A display's modes, asked once per output named.
+        match command::mode_line(&self.query) {
+            Some((n, _)) if self.mode_rows.as_ref().is_some_and(|m| m.0 == n) => {}
+            Some((n, _)) => self.mode_rows = Some((n, p.modes(n))),
+            None => self.mode_rows = None,
+        }
         let mode = command::mode(&self.query);
         if mode == command::Mode::Services && self.services.is_empty() {
             self.services = host.services();
@@ -3363,7 +3477,7 @@ impl<'a> Shell<'a> {
                     // Into the folder: the query names it.
                     self.query = alloc::format!("{path}/");
                     self.selected = 0;
-                    self.refresh_lists(host);
+                    self.refresh_lists(&*p, host);
                 } else {
                     self.answer = Some(alloc::vec![
                         alloc::format!("{path}: {}", command::size_text(e.size)),
@@ -3379,7 +3493,7 @@ impl<'a> Shell<'a> {
                 if line.starts_with(':') {
                     self.query = String::from(line);
                     self.selected = 0;
-                    self.refresh_lists(host);
+                    self.refresh_lists(&*p, host);
                     let _ = self.draw_panel(p);
                     self.unsettled = true;
                     return;
@@ -3393,7 +3507,7 @@ impl<'a> Shell<'a> {
                     ":" => {
                         self.query = String::from(":");
                         self.selected = 0;
-                        self.refresh_lists(host);
+                        self.refresh_lists(&*p, host);
                     }
                     "keys" => {
                         // The peek, as when Super is held: it has room for
@@ -3432,9 +3546,9 @@ impl<'a> Shell<'a> {
             }
             Item::Named(i) => {
                 // The settings scope, narrowed to it, with its value.
-                self.query = alloc::format!(":{}", command::SETTINGS[i].0);
+                self.query = alloc::format!(":{}", command::scope_of(command::SETTINGS[i].0));
                 self.selected = 0;
-                self.refresh_lists(host);
+                self.refresh_lists(&*p, host);
                 let _ = self.draw_panel(p);
                 self.unsettled = true;
                 return;
@@ -3447,7 +3561,7 @@ impl<'a> Shell<'a> {
                     // Into the folder: the files scope shows it.
                     self.query = alloc::format!("{HOME}{}/", e.name);
                     self.selected = 0;
-                    self.refresh_lists(host);
+                    self.refresh_lists(&*p, host);
                     let _ = self.draw_panel(p);
                     self.unsettled = true;
                     return;
@@ -3480,12 +3594,40 @@ impl<'a> Shell<'a> {
                 }
                 return;
             }
+            Item::DisplayMode(i) => {
+                let Some((output, _)) = command::mode_line(&self.query) else {
+                    return;
+                };
+                match self.mode_choices().get(i) {
+                    Some(&command::Choice::Size(w, h)) => {
+                        // On to that size's rates.
+                        self.query = alloc::format!("vros display {output} mode {w}x{h}@");
+                        self.selected = 0;
+                        self.refresh_lists(&*p, host);
+                        let _ = self.draw_panel(p);
+                        self.unsettled = true;
+                        return;
+                    }
+                    Some(&command::Choice::Rate(m)) => Some(Ok(Command::DisplayMode {
+                        output,
+                        width: m.width,
+                        height: m.height,
+                        refresh_mhz: Some(m.refresh_mhz),
+                    })),
+                    None => return,
+                }
+            }
             Item::Setting(i) => {
-                // Its command goes in the input: edit the value, Enter runs it.
+                // Its command goes in the input: edit the value, Enter runs
+                // it. A display's mode is picked instead: its command
+                // without the value lists the sizes.
                 if let Some(s) = self.setting_rows.get(i) {
-                    self.query = s.command.clone();
+                    self.query = match command::mode_line(&s.command) {
+                        Some((output, _)) => alloc::format!("vros display {output} mode "),
+                        None => s.command.clone(),
+                    };
                     self.selected = 0;
-                    self.refresh_lists(host);
+                    self.refresh_lists(&*p, host);
                     let _ = self.draw_panel(p);
                     self.unsettled = true;
                 }
