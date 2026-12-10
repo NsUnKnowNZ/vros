@@ -325,6 +325,15 @@ ones (battery critical, disk full), interrupt with a banner.
   status lines or Command (`:network`, `:audio`, `:display`). The display panel
   shows each output's mode, refresh rate, scale, and the compositor's measured
   frame-time histogram for that output.
+- **Everyday apps (packages, M16):** `edit` (a modal, Vim-style editor:
+  Normal/Insert/Command/Search modes, undo, syntax colours for Rust, TOML
+  and Markdown), `files` (list and preview; Enter opens folders, text in
+  `edit`, pictures in `view`), `tools` (ls, cat, head, tail, wc, grep,
+  find, cp, mv, rm, mkdir, touch, du, run from `term` by name), `view`
+  (PNG, JPEG, QOI) and `web` (plain HTTP pages as text, headings, lists,
+  quotes and links; `f` labels the links on screen with letters, as the
+  Lens labels windows). Each is installed from the store, runs only while
+  open and waits on its channel when idle.
 - **"What runs on this machine":** the supervisor's manifest, shown as a
   dependency graph with an on/off control per service (the only way to add a
   background service).

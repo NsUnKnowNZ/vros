@@ -12,4 +12,21 @@ and `toolchain` and writes `build/packages/<name>-<version>.vpkg`.
 - `notes`: keeps one-line notes in `notes.txt` in your home directory
   (permission `home`).
 
-These two are the M14 exit test's packages.
+These two are the M14 exit test's packages. The M16 everyday apps
+(docs/plans/M16.md); those asking for `display` open a window
+(`vros run APP [-- ARGS]` or Command):
+
+- `edit` (display, home): a modal text editor. `i a o` insert, `Esc`
+  back, `h j k l w b 0 $ gg G` move, `x dd yy p u Ctrl+R`, `/` search,
+  `:w [FILE]`, `:q`, `:wq`, `:e FILE`.
+- `files` (display, home, control): the home directory. `j k` move,
+  `Enter` open (folders here, text in `edit`, pictures in `view`),
+  `Backspace` up, `/` filter, `n` folder, `f` file, `r` rename, `c` copy,
+  `d` delete.
+- `tools` (home): `ls cat head tail wc grep find cp mv rm mkdir touch du`,
+  one program with an `[[app]]` per command; `term` runs them by name.
+- `view` (display, home): PNG, JPEG and QOI. `n p` next and previous,
+  `+ -` zoom, `0` fit, `h j k l` move.
+- `web` (display, network, home): plain HTTP pages and HTML files. `o`
+  or `Ctrl+L` address, `f` then a link's letters, `H` back, `L` forward,
+  `r` reload, `j k Space b g G` scroll. HTTPS waits for TLS.

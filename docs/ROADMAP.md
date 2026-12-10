@@ -262,6 +262,19 @@ changes each leave the old or new generation, and the next boot starts it;
 boot to the first frame within 1 s on KVM; base packages byte-identical from
 Windows and Linux CI.
 
+### M16: Everyday apps (M)
+**Scope:** basic daily use without changing the OS (docs/plans/M16.md):
+package apps may open windows; an editor, a file manager, command-line
+tools, a picture viewer and a web browser, each a package from the store,
+written here with few dependencies.
+**Exit criterion** (`cargo xtask test --m16`): all five install from a
+signed USB repository; `edit` writes a file and quits; the tools list,
+print, search, copy and count files in a terminal by name; `files` makes
+a folder and opens a file in `edit`; `view` shows a picture; `web` loads a
+page over HTTP, follows a link by its letters through a redirect to a
+chunked page, goes back, and refuses HTTPS with the reason; the default
+image's metrics stay within their targets.
+
 ---
 
 ## Phase 2: Real hardware

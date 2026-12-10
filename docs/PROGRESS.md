@@ -663,6 +663,32 @@ kept across the boots of one test. Departures in `docs/plans/M15.md`.
 Not done: upgrading the bootloader itself, signature checks at boot
 (H1), splitting the base.
 
+### Milestone 16: everyday apps
+
+Exit criterion run by `cargo xtask test --m16` (branch `m16-apps`):
+locally under TCG, all 19 checks pass; CI group M16 runs it on Linux KVM
+and Windows. One boot installs five packages from a signed USB
+repository and drives each with keys.
+
+| Exit criterion (docs/plans/M16.md) | Result |
+|---|---|
+| The apps install from the store and Command offers the windowed ones | PASS: `vros install edit files tools view web` (8.4 MiB), approved in Command; `shell: apps from the store: edit files view web` |
+| `edit` writes a file and quits | PASS: `i`, two lines, `Esc`, `:w hello.txt` -> `edit: wrote hello.txt (29 bytes)`, `:q` |
+| The tools run in a terminal by name | PASS: `ls -l`, `cat`, `grep -n`, `mkdir`, `cp`, `find -name`, `wc` each answer from `tools 1.0.0 from the store (generation 1)` |
+| `files` makes a folder and opens a file in `edit` | PASS: `files: made folder docs`, Enter on `hello.txt` -> `vros run edit -- /hello.txt` -> `edit: opened /hello.txt (2 lines)` |
+| `view` shows a picture | PASS: `view: /pic.png 640x400` |
+| `web` loads a page over HTTP, follows a link by its letters (a redirect to a chunked page), goes back, refuses HTTPS with the reason | PASS: `loaded http://10.0.2.2:P/ (title VROS test page, 3 links, 563 bytes)`; `f a` -> `/moved` -> 302 -> `page2.html` (chunked); `H` loads `/` again; `https://example.com/: HTTPS pages need TLS, which VROS does not have yet` |
+| The default image's metrics stay within target | PASS (metrics job, CI 48442110674): RAM 72.4 MiB, kernel 15.5 MiB, first frame 0.372 s, kernel to init 29.7 ms |
+
+Built: windowed package apps (store `apps` with permissions, shell lists
+and starts them with `display`, `app` and the boot archive; `vros run APP
+[--task N] [-- ARGS]`); `platform-vros` `std` feature; `vros-app`
+(window, keys, painter, `control_line`); `vros-editor` (10 host tests);
+`vros-html` (tokenizer, reader, URLs, HTTP answers; 6 host tests);
+packages `edit`, `files`, `tools`, `view`, `web`; `term` runs installed
+commands by name. No new crates. Screens in `build/m16-*.png`. Not done:
+HTTPS (Andre's decision), pictures in `web`.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`
