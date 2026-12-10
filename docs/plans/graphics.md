@@ -7,7 +7,10 @@ playback). Decision B was answered on 2026-12-10 (own drivers for both the
 AMD and the Nvidia chip, their makers' firmware allowed), and so was A
 (no GPU path inside QEMU for now); C is open (§6). Stages G1 and G2 need no decision and are being built.
 
-Status of every stage is kept in PROGRESS.md (verified against planned).
+**Parked on 2026-12-10, 15:41 UTC.** Andre moved the project's direction
+from the OS towards the browser as the main product; this plan stops at
+the state in §8 and nothing in it is being worked on. The work is on the
+branch `claude/project-thread-dw8hsh`; none of it is on main.
 
 ## 1. Where drawing stands today
 
@@ -196,3 +199,70 @@ unsafe code in the drawing crates.
   https://www.phoronix.com/news/Nova-Driver-LPC-2026
 - Radeon 680M without working display firmware:
   https://discuss.cachyos.org/t/regression-linux-firmware-amdgpu-20260910-1-dmcub-fails-to-load-on-amd-radeon-680m-rembrandt-causing-slow-boot-and-visual-glitches/35623
+
+## 8. State when parked (2026-12-10)
+
+Verified means run and seen; everything else is said to be untested.
+
+**G1, done on the branch, not on main** (commit "G1: Canvas blends, fades
+and tints eight pixels at a time"). `vros-ui` gains `rows` (portable
+vector types, no unsafe code); `Canvas::fill` and `Canvas::blit` use it.
+- Verified: the row loops give exactly the pixels of the one-at-a-time
+  code on 2,000 random rows including faulty pixels (unit test);
+  `cargo xtask lint` passes; `cargo xtask test --m5` passes (the shell's
+  two golden screens and the pixel-by-pixel composition check).
+- Not finished: the other golden-screen tests (`--m13`, `--browser`,
+  `--m17`, `--m6`, `--m7`) had not completed when the work stopped.
+- Measured, one layer of 1920x1080 (`cargo test --release -p vros-ui --
+  --ignored --nocapture drawing_speed`): alpha blend 1.15 to 0.72 ns a
+  pixel on the real CPU and 14.2 to 5.8 ns under TCG; blend at an opacity
+  1.8 to 1.15 ns and 16.0 to 9.3 ns; one colour 0.60 to 0.54 ns.
+- Text was tried and left alone: a glyph's rows are about six pixels
+  wide, the vector step gained nothing on a real CPU and was twice as
+  slow under TCG. Where text time goes instead: shaping a line costs
+  about 610 ns a glyph, drawing it about 260 ns a glyph (of which the
+  mask cache lookup, a `BTreeMap`, about 80 ns). Programs that shape the
+  same line every frame should keep the shaped line.
+
+**G2, the library part done on the branch, not on main** (commit "G2:
+vros_ui::video"). `vros_ui::video::draw` takes three 8-bit planes
+(4:2:0) with strides, the visible size, the matrix (BT.601, BT.709,
+BT.2020) and range, and draws rows `band` of the frame scaled to a box
+into a `&mut [u32]` with a stride. Agreed with the video thread, which
+calls it and writes no converter of its own.
+- Verified (unit tests): colours within one step of the exact arithmetic
+  for every matrix and range; at its own size each pixel is its sample
+  converted; one colour stays that colour at any size; any split into
+  bands gives the pixels of the whole; short planes are not read past.
+- Not tuned and not yet called by anything. One thread, on a machine that
+  was busy with another test: a 1080p frame takes 10.7 ms at its own
+  size, 23 ms into 2560x1440, 9.7 ms into 1280x720, 11 ms into 640x360.
+  The resampling across a row is one sample at a time; that is where the
+  time is.
+- No display protocol change was made or is needed for it.
+
+**G3, found out, nothing changed in the repository.** On Andre's PC
+(Ryzen 7 8700G, Windows build 26300, QEMU 10.1.0 from MSYS2) VROS starts
+under WHPX with every device of a normal `cargo xtask run`, all services
+and all eight drivers up, no restart, when three things differ from what
+`xtask` passes today:
+1. the firmware as ROM: `-bios` with one 4 MiB file made of
+   `edk2-i386-vars.fd` followed by `edk2-x86_64-code.fd` (the code file
+   alone is refused), instead of the two `pflash` drives. UEFI variables
+   are then not kept from one start to the next, so the boot-tries count
+   of M15 does not work in such a run;
+2. `-cpu qemu64` instead of `-cpu max` (`max` and `host` fail in the
+   firmware, which writes a register Hyper-V refuses; `max` without
+   VMX/SGX and `EPYC` reach the kernel and then fault). Richer models
+   that still start were not searched for;
+3. `-machine q35` without `kernel-irqchip=split` (WHPX refuses it), with
+   `-accel whpx,kernel-irqchip=off`. The IOMMU with interrupt remapping
+   still works.
+Measured there, WHPX against TCG: kernel start 48 to 60 ms against 255 to
+388 ms; the shell ready at 0.20 s against 0.64 to 0.73 s on the kernel's
+clock; wallpaper shown 0.16 s against 0.69 s after the shell started.
+Four CPUs under TCG were no faster to the desktop than one. Not done:
+the `xtask` option itself, a run in a window, a long run. The
+experiment's logs and command lines are in `D:\VROS\build\whpx-try\`.
+
+**G4, G6:** not started. **G5:** decided against.
