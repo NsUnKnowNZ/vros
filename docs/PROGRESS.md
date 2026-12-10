@@ -1053,11 +1053,14 @@ program; three things learned what a desktop is:
 | `cargo test -p vros-fetch` | PASS, 7 tests (new: random numbers come and differ; proxy settings and `NO_PROXY` rules; a CONNECT tunnel through a made-up proxy, and its refusal) |
 | `cargo xtask test --browser` (inside VROS, the moved window code) | PASS, 15 of 15, every golden screen an exact match |
 | `cargo xtask test --apps` | PASS, 20 of 20 |
+| `cargo xtask test --m16` (HTTPS inside VROS through the changed connection code) | PASS, 21 of 21 |
 | `cargo xtask lint` | clean; clippy now also checks `vros-fetch`, `vros-app` and `web` as desktop programs |
+| On Andre's Windows PC (d848fee, 2026-12-10): `cargo build --release -p web`, then `web.exe` started twice and stopped after 20 and 30 s | Built in 26 s. `https://example.com` loaded (TLS_CHACHA20_POLY1305_SHA256). `https://en.wikipedia.org/wiki/Rust_(programming_language)` loaded: 1,084,804 bytes, 19 style sheets with 1,419 rules read in 84 ms, 8,786 things laid out (styles 108 ms, layout 47 ms), 23 of 29 pictures shown. Only the printed lines were read: nobody looked at the window in that run |
 
-Local. Not tried: running on Windows or macOS (the first run on Windows
-is Andre's PC), the Windows clipboard programs, a screen scale other
-than 1, Wayland, `cargo xtask test --m16` after this change. Known: on
+Local but for the last row. Not tried: macOS, the Windows clipboard
+programs (both exist on that PC), a screen scale other than 1, Wayland.
+To look at: which six Wikipedia pictures did not come (likely SVG or
+WebP, which are stage B3), and example.com reporting no link. Known: on
 Windows the page is drawn again only when a resize drag ends; a
 password in `HTTPS_PROXY` is sent as Basic to the proxy; `edit`,
 `files` and `view` still build for VROS only (they call
