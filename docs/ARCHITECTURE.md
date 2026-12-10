@@ -803,7 +803,7 @@ Answers recorded as they are decided.
    under WHPX. If it doesn't, IOMMU tests (from M4) run only in the Linux/KVM
    CI job.
 4. **Reference hardware.** Decided 2026-12-10: Andre's Lenovo Legion 5
-   Pro laptop (AMD CPU, RTX 3070 Ti), VROS booted from a USB stick or spare
+   Pro 16ARH7H laptop (AMD Ryzen 6000 H-series, RTX 3070 Ti), VROS booted from a USB stick or spare
    SSD (ROADMAP.md H0, R1).
 5. **Dev-only verification tools** that contain non-Rust code (e.g. Kani uses
    the CBMC model checker). They never ship in VROS, but the working rules say

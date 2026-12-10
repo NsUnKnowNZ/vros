@@ -397,11 +397,16 @@ hardware runner that boots over USB or network and collects logs over serial
 or the network.
 
 ### H0: Machine and test rig (S)
-**Scope:** the reference machine is Andre's Lenovo Legion 5 Pro laptop
-(AMD CPU, Nvidia RTX 3070 Ti; exact model to be recorded) (R1), booting
-VROS from a USB stick or a spare SSD so Windows is never touched;
-logs leave the machine over the network to the Windows PC, so a try costs
-one reboot. No firmware blobs before H5 (R2).
+**Scope:** the reference machine is Andre's Lenovo Legion 5 Pro 16ARH7H
+laptop (R1): AMD Ryzen 6000 H-series with Radeon 660M/680M integrated
+graphics, Nvidia RTX 3070 Ti, 16 inch 2560x1600 panel, two M.2 NVMe slots,
+Realtek ALC3287 audio codec, gigabit Ethernet, 80 Wh battery (Lenovo PSREF).
+Lenovo does not name the Ethernet, Wi-Fi or touchpad chips, so H0 first
+reads the exact devices from Windows on the laptop. VROS boots from a USB
+stick or a spare SSD so Windows is never touched; logs leave the laptop
+over an Ethernet cable to the development desktop (Ryzen 7 8700G), so a try
+costs one reboot. No firmware blobs before H5 (R2); the Radeon integrated
+GPU is the H5 target and probably needs display firmware, decided then.
 **Exit criterion:** the M1 image boots on the machine from USB and its log
 arrives on the Windows PC.
 
@@ -530,7 +535,7 @@ runtime or over SSH; native C and C++ toolchains stay out.
 
 | # | Decision |
 |---|---|
-| R1 | Reference machine: Andre's Legion 5 Pro laptop, VROS on USB or a spare SSD; wired Ethernet and the firmware screen for 0.2; H5 targets the AMD integrated GPU, since Nvidia display needs firmware |
+| R1 | Reference machine: Andre's Legion 5 Pro 16ARH7H laptop, VROS on USB or a spare SSD; wired Ethernet and the firmware screen for 0.2; H5 targets the AMD integrated GPU, since Nvidia display needs firmware |
 | R2 | No firmware blobs for 0.2; each later blob decided when needed, in NON_RUST.md |
 | R3 | No JavaScript in 0.2; revisit after M25 (Boa as an optional package) |
 | R4 | English, Romanian and Russian text and layouts first (to be confirmed by Andre) |
