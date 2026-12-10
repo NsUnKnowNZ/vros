@@ -74,7 +74,7 @@ try `vros run monitor`, `vros run term`, `:` for the settings, and
 - The IPC round trip misses its 2 µs target (it is within the 5 µs
   ceiling).
 - QEMU only: virtio-gpu 2D, `qemu-xhci`, QEMU's `intel-hda`; real hardware
-  is Phase 2 of the roadmap.
+  is the real-hardware phase of the roadmap.
 - One keymap (US); no wall clock; no IPv6; one network card; one audio
   format; USB without isochronous endpoints or USB 3 hubs.
 - Programs cannot run from the volume yet (only from the boot archive).
