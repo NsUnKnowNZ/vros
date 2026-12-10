@@ -7,10 +7,11 @@
 //!
 //! `web [ADDRESS]`. Everything is on the toolbar and under the mouse;
 //! F1 lists the keys.
+//!
+//! It is the same program inside VROS (a package app, its window from
+//! the shell) and on a normal desktop (`cargo run --release -p web`, its
+//! window from `vros-app`'s desktop back end).
 #![forbid(unsafe_code)]
-// `std::os::vros::rt` (random numbers for TLS, the clock) is std's own
-// dependency.
-#![feature(rustc_private)]
 
 mod layout;
 mod load;
@@ -513,7 +514,7 @@ impl Browser {
                 .join(plain)
                 .map(|u| u.to_string())
                 .ok_or_else(|| format!("web cannot open {href}"))?,
-            None if plain.contains("://") || plain.starts_with('/') => plain.to_string(),
+            None if plain.contains("://") || start::is_path(plain) => plain.to_string(),
             None if plain.is_empty() => page.address.clone(),
             None => {
                 let dir = page.address.rsplit_once('/').map_or("", |(d, _)| d);
@@ -1269,9 +1270,7 @@ fn run() -> Result<(), String> {
     }
     loop {
         // While threads work, look now and then even if no wake came.
-        let deadline = b
-            .busy()
-            .then(|| std::os::vros::rt::clock_ns() + 250_000_000);
+        let deadline = b.busy().then(|| vros_app::clock_ns() + 250_000_000);
         match w.next(deadline) {
             Some(Input::Key(k)) => b.key(&mut w, k),
             Some(Input::Pointer(e)) => {

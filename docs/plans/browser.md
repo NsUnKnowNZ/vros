@@ -10,6 +10,17 @@ code on its path, including a complete JavaScript engine. It is built in
 stages; each stage is usable by itself, has a test that says whether it
 is done, and goes to main when that test passes locally.
 
+**2026-12-10, later: the browser is the product.** Andre: "Lets switch
+towards the browser and lets test it locally". The browser now also
+builds as a normal desktop program (Windows, Linux, macOS; `cargo run
+--release -p web`, docs/DEV_SETUP.md) and that build is the main target
+from here on: stages are tried there first, on real sites, on his PC.
+The VROS build stays (same sources, same tests). "No third-party code on
+its path" keeps its meaning for the engine: pages, styles, layout,
+pictures, TLS and JavaScript are ours. The window itself comes from the
+desktop through `winit` and `softbuffer`, the two crates the development
+tools already used.
+
 ## Where it stands (after docs/plans/apps-friendly.md)
 
 Ours already: HTML tokenizer and a flat page model (`vros-html`), HTTP/1.1

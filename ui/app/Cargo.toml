@@ -1,6 +1,6 @@
 [package]
 name = "vros-app"
-description = "What a package app with a window repeats (docs/plans/M16.md): start-up handles, fonts, theme, size, keys and close from the shell, and a painter for text."
+description = "What an app with a window repeats: a window with keys, mouse and close (from the shell inside VROS, from winit on a normal desktop), fonts, theme, size, and a painter for text."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,21 @@ publish.workspace = true
 
 [dependencies]
 vros-ui = { path = "../ui" }
-vros-archive = { path = "../../shared/archive" }
-platform-vros = { path = "../platform-vros", default-features = false, features = ["std"] }
 libm = "0.2"
 vros-qoi = { path = "../../shared/qoi", optional = true }
 vros-codec = { path = "../../shared/codec", optional = true }
+
+# Inside VROS the window comes from the shell and the display service.
+[target.'cfg(target_os = "vros")'.dependencies]
+vros-archive = { path = "../../shared/archive" }
+platform-vros = { path = "../platform-vros", default-features = false, features = ["std"] }
+
+# On a normal desktop (Windows, Linux, macOS) the window comes from winit and
+# its pixels go out through softbuffer: the two crates the development tools
+# already use (docs/DEPENDENCIES.md). Never part of a VROS image.
+[target.'cfg(not(target_os = "vros"))'.dependencies]
+softbuffer = "0.4"
+winit = "0.30"
 
 [features]
 # Decoders for PNG, JPEG, QOI and GIF pictures (`view`, `web`).

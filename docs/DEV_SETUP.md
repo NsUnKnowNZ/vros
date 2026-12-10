@@ -35,6 +35,35 @@ Linux (CI). There is no Nix and no shell scripting: everything goes through
 Install rustup, `qemu-system-x86` and `ovmf` (Debian/Ubuntu package names).
 KVM is used automatically when `/dev/kvm` is accessible.
 
+## The browser as a normal program
+
+`web` is one program with two windows to draw in: the shell's inside
+VROS, and (since 2026-12-10) a normal window on Windows, Linux and macOS,
+which is where the browser is developed and tried first.
+
+```
+cargo run --release -p web                       # the start page
+cargo run --release -p web -- https://example.com
+cargo run --release -p web -- D:\pages\a.html     # a file
+```
+
+The first build takes a few minutes (it also builds `winit`); after that
+`target\release\web.exe` starts by itself. Keys are the same as inside
+VROS (`F1` lists them; `Ctrl+L` or a click for the address, `Ctrl+Q` to
+close).
+
+| What | Where, outside VROS |
+|---|---|
+| Bookmarks, the search setting | `web\bookmarks.txt` and `web\search.txt` in the browser's folder: `%APPDATA%\vros-browser` on Windows, `~/Library/Application Support/vros-browser` on macOS, `$XDG_DATA_HOME/vros-browser` or `~/.local/share/vros-browser` on Linux. `VROS_BROWSER_HOME` names another folder. |
+| Extra trusted certificates | `certs/` in that folder (DER or PEM), beside the built-in Mozilla roots. |
+| Downloads | The user's `Downloads` folder. |
+| Proxy | `HTTPS_PROXY` (an HTTP proxy that does `CONNECT`; `user:password@` in it is sent as Basic) and `NO_PROXY`. Plain `http://` pages go directly. |
+| Clipboard | Through the desktop's own programs: `clip` and PowerShell's `Get-Clipboard` on Windows, `pbcopy`/`pbpaste` on macOS, `wl-copy`/`wl-paste`, `xclip` or `xsel` on Linux. Without one, copy and paste work inside the browser only. |
+| Random numbers for TLS | See `ui/fetch/src/place.rs`: `/dev/urandom` where there is one, and the keys std draws from the system's generator for each thread's `RandomState`, through SHA-512. No dependency and no `unsafe`; a direct call of the system's generator would need one of the two (an ask-first item). |
+
+On Linux under X11 it needs `libxkbcommon-x11`, as `shell-host` does.
+The log lines `web` prints (`web: loaded ...`) appear in the terminal.
+
 ## Commands
 
 | Command | What it does |
@@ -71,7 +100,7 @@ KVM is used automatically when `/dev/kvm` is accessible.
 | `cargo xtask sysroot` | Prepares the patched std sources in `target/vros-std/library` (also done on demand by the commands above). The first std build downloads std's own dependencies from crates.io. |
 | `cargo xtask test --bless` | Same, but replaces the golden screenshot in `tests/golden/` (look at it before committing). |
 | `cargo xtask repro` | Builds the test image twice from empty target directories and checks the two are identical. |
-| `cargo xtask lint` | The unsafe-code gate (`unsafe-allowlist.toml`), the dependency-tree check (no host-only crate in an image crate's tree), clippy with warnings as errors on every target, the apps' keys (each everyday app's `F1` table has `F1` and `Ctrl+Q`, and a chord means the same in every app that lists it), and the host unit tests. |
+| `cargo xtask lint` | The unsafe-code gate (`unsafe-allowlist.toml`), the dependency-tree check (no host-only crate in an image crate's tree, nor in a package app's tree when it is built for VROS), clippy with warnings as errors on every target, the apps' keys (each everyday app's `F1` table has `F1` and `Ctrl+Q`, and a chord means the same in every app that lists it), and the host unit tests. |
 
 Environment overrides: `VROS_QEMU`, `VROS_OVMF_CODE`, `VROS_OVMF_VARS`,
 `VROS_ACCEL`, `VROS_QEMU_CPU`, `VROS_DISPLAY`, `VROS_TEST_TIMEOUT` (seconds, default 30),

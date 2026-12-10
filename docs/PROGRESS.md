@@ -1022,6 +1022,47 @@ only the page counter beside it.
 Local, TCG. Not tried: a range request inside VROS (no program asks for
 one yet), HTTPS on the host.
 
+#### The browser as a normal desktop program (2026-12-10)
+
+Andre: "Lets switch towards the browser and lets test it locally". `web`
+now also builds for Windows, Linux and macOS and opens a normal window:
+`cargo run --release -p web -- https://example.com`
+(docs/DEV_SETUP.md, "The browser as a normal program"). It is the same
+program; three things learned what a desktop is:
+
+- `vros-app` has two back ends behind one `Window`: `vros.rs` (the
+  shell's window, as before) and `host.rs` (a `winit` window shown with
+  `softbuffer`; keys as HID usages, mouse, wheel, double click, resize,
+  scale; the two fonts built in; the clipboard through the desktop's own
+  programs). `winit` and `softbuffer` are dependencies for
+  `cfg(not(target_os = "vros"))` only; lint checks that no package app
+  has them when built for VROS.
+- `vros-fetch` does HTTPS outside VROS (`place.rs`): random numbers
+  from `/dev/urandom` and from the keys std draws from the system's
+  generator for `RandomState`, through SHA-512 (no dependency, no
+  `unsafe`); `HTTPS_PROXY` and `NO_PROXY`; the browser's folder for
+  `certs/`.
+- `web` keeps bookmarks and the search setting in that folder, saves to
+  the user's Downloads, and reads Windows paths (`D:\pages\a.html`).
+
+| Check | Result |
+|---|---|
+| Runs on Linux (X11, a virtual display, driven with xdotool) | The window opens at 1200x820; wheel, `F1`, a click in the address, a typed address and Enter, resize to 800x600 (laid out again at 790 wide), copy (`y`) and paste (`Ctrl+V`, through `xclip`) all work; page 11's 18 pictures show; `tests/pages` look as they do inside VROS |
+| A real HTTPS site from the desktop build | `https://github.com/NsUnKnowNZ/vros` loaded (246,894 bytes, 152 links) through this machine's proxy, whose certificate was put in `certs/`. Its style sheets are on a host this machine may not reach, so the page showed unstyled. No other real site could be tried here |
+| `cargo check --target x86_64-pc-windows-msvc -p web`, and `aarch64-apple-darwin` | Both pass (types only: nothing was linked or run for Windows or macOS here) |
+| `cargo test -p vros-fetch` | PASS, 7 tests (new: random numbers come and differ; proxy settings and `NO_PROXY` rules; a CONNECT tunnel through a made-up proxy, and its refusal) |
+| `cargo xtask test --browser` (inside VROS, the moved window code) | PASS, 15 of 15, every golden screen an exact match |
+| `cargo xtask test --apps` | PASS, 20 of 20 |
+| `cargo xtask lint` | clean; clippy now also checks `vros-fetch`, `vros-app` and `web` as desktop programs |
+
+Local. Not tried: running on Windows or macOS (the first run on Windows
+is Andre's PC), the Windows clipboard programs, a screen scale other
+than 1, Wayland, `cargo xtask test --m16` after this change. Known: on
+Windows the page is drawn again only when a resize drag ends; a
+password in `HTTPS_PROXY` is sent as Basic to the proxy; `edit`,
+`files` and `view` still build for VROS only (they call
+`std::os::vros` themselves).
+
 ### Milestone 18: friendly and tested
 
 Plan docs/plans/M18.md, branch `m18-friendly`. Every step is built and

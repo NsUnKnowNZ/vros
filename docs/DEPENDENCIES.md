@@ -57,11 +57,20 @@ The three crates the apps gave up are still built in two places:
 | IBM Plex Sans (variable, roman) 1.0.0 | `assets/fonts/IBMPlexSans-Variable.ttf` (553 KB) | SIL Open Font License 1.1 (`assets/fonts/OFL.txt`) | npm `@ibm/plex-sans-variable` 1.0.0 | UI typeface (DESIGN.md §7, §10.3); one file covers weights 100-700, so the type scale's 400, 450, 500 and 600 need no extra files. |
 | IBM Plex Mono Regular 2.005 | `assets/fonts/IBMPlexMono-Regular.ttf` (173 KB) | SIL Open Font License 1.1 | github.com/IBM/plex `packages/plex-mono/fonts/complete/ttf` | Monospace face for code, terminal and numbers. |
 
-## Host tools only (`tools/xtask`, `ui/platform-host`, `tools/shell-host`)
+## Host tools only (`tools/xtask`, `ui/platform-host`, `tools/shell-host`), and the desktop build of the apps
 
 `cargo xtask lint` checks that no crate built into an image has any of
 `platform-host`, `shell-host`, `winit`, `softbuffer` or `xtask` in its
 dependency tree (any target).
+
+Since 2026-12-10 `vros-app` (the package apps' window) has a second back
+end for a normal desktop, so the browser runs as a Windows, Linux or
+macOS program (docs/DEV_SETUP.md, "The browser as a normal program"). It
+uses the same `winit` and `softbuffer` as `platform-host`, as
+dependencies for `cfg(not(target_os = "vros"))` only; lint checks that a
+package app built for VROS has neither in its tree. Nothing else was
+added for the desktop build: random numbers, the clipboard and the proxy
+are done with std alone.
 
 | Crate | License | Why |
 |---|---|---|

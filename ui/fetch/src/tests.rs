@@ -1,5 +1,6 @@
 //! Host tests against a small server on 127.0.0.1 (plain HTTP; HTTPS is
-//! checked inside VROS by `cargo xtask test --m16`).
+//! checked inside VROS by `cargo xtask test --m16`), and of what
+//! [`crate::place`] does on a normal desktop.
 
 use crate::Net;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -207,12 +208,118 @@ fn byte_ranges() {
 }
 
 #[test]
-fn https_is_refused_outside_vros() {
-    let net = Net::new("test");
-    let (port, _) = server();
-    let url = Url::parse(&format!("https://127.0.0.1:{port}/")).unwrap();
-    let e = net.fetch(&url, None, false, 1000).err().unwrap();
-    assert!(e.contains("HTTPS is only done inside VROS"), "{e}");
+fn random_numbers_come_and_differ() {
+    let a = crate::place::random().unwrap();
+    let b = crate::place::random().unwrap();
+    assert_ne!(a, b);
+    assert_ne!(a, [0u8; 64]);
+    // Not a few values repeated.
+    let mut seen = [false; 256];
+    for byte in a.iter().chain(&b) {
+        seen[usize::from(*byte)] = true;
+    }
+    assert!(seen.iter().filter(|s| **s).count() > 60);
+}
+
+#[test]
+fn proxy_settings_are_read() {
+    use crate::place::proxy_from;
+    let plain = Some(("proxy.test".to_string(), 3128, None));
+    assert_eq!(
+        proxy_from("http://proxy.test:3128", None, "a.example"),
+        plain
+    );
+    assert_eq!(proxy_from("proxy.test:3128/", None, "a.example"), plain);
+    assert_eq!(
+        proxy_from("http://me:secret@proxy.test", None, "a.example"),
+        Some(("proxy.test".to_string(), 80, Some("me:secret".to_string())))
+    );
+    let no = Some("localhost, 127.0.0.1,.internal.test,*.corp.test,example.org");
+    for spared in [
+        "localhost",
+        "127.0.0.1",
+        "a.internal.test",
+        "x.y.corp.test",
+        "www.example.org",
+        "EXAMPLE.org",
+    ] {
+        assert_eq!(
+            proxy_from("http://proxy.test:3128", no, spared),
+            None,
+            "{spared}"
+        );
+    }
+    for through in [
+        "a.example",
+        "notexample.org",
+        "internal.test.evil",
+        "127.0.0.10",
+    ] {
+        assert_eq!(
+            proxy_from("http://proxy.test:3128", no, through),
+            plain,
+            "{through}"
+        );
+    }
+    assert_eq!(crate::place::to_base64(b"me:secret"), "bWU6c2VjcmV0");
+    assert_eq!(crate::place::to_base64(b"a"), "YQ==");
+    assert_eq!(crate::place::to_base64(b"ab"), "YWI=");
+}
+
+/// A proxy that answers one CONNECT with `answer` and then sends back
+/// what it is sent.
+fn proxy(answer: &'static str) -> (u16, Arc<Mutex<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked: Arc<Mutex<String>> = Arc::default();
+    let log = asked.clone();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut out = stream;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                break;
+            }
+            *log.lock().unwrap() += &line;
+        }
+        out.write_all(answer.as_bytes()).unwrap();
+        let mut buf = [0u8; 64];
+        while let Ok(n) = reader.read(&mut buf) {
+            if n == 0 || out.write_all(&buf[..n]).is_err() {
+                break;
+            }
+        }
+    });
+    (port, asked)
+}
+
+#[test]
+fn a_proxy_is_asked_for_a_tunnel() {
+    let to = Url::parse("https://www.example.org/").unwrap();
+    let (port, asked) = proxy("HTTP/1.1 200 Connection established\r\nVia: test\r\n\r\n");
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    crate::tunnel(&mut s, &to, Some("me:secret")).unwrap();
+    assert_eq!(
+        *asked.lock().unwrap(),
+        "CONNECT www.example.org:443 HTTP/1.1\r\nHost: www.example.org:443\r\n\
+         Proxy-Authorization: Basic bWU6c2VjcmV0\r\n"
+    );
+    // Nothing after the proxy's blank line was taken: the next bytes
+    // are the server's.
+    s.write_all(b"hello").unwrap();
+    let mut back = [0u8; 5];
+    s.read_exact(&mut back).unwrap();
+    assert_eq!(&back, b"hello");
+
+    let (port, _) = proxy("HTTP/1.1 403 Forbidden\r\n\r\n");
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let e = crate::tunnel(&mut s, &to, None).unwrap_err();
+    assert!(
+        e.contains("refused www.example.org:443") && e.contains("403"),
+        "{e}"
+    );
 }
 
 #[test]

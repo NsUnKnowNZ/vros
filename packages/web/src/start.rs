@@ -9,14 +9,31 @@ use vros_html::form;
 pub const START: &str = "about:start";
 /// The action of the start page's search form.
 pub const SEARCH: &str = "about:search";
-const BOOKMARKS: &str = "/web/bookmarks.txt";
-const SEARCH_FILE: &str = "/web/search.txt";
+/// The browser's own files: `web/` in the home directory (inside VROS
+/// that is `/web`; on a normal desktop see `vros_fetch::place::home`).
+fn own(name: &str) -> std::path::PathBuf {
+    vros_fetch::place::home().join("web").join(name)
+}
+const BOOKMARKS: &str = "bookmarks.txt";
+const SEARCH_FILE: &str = "search.txt";
+
+/// Whether `address` is the path of a file: it starts with `/`, or on
+/// Windows with a drive (`D:/pages/a.html`).
+pub fn is_path(address: &str) -> bool {
+    let b = address.as_bytes();
+    address.starts_with('/')
+        || (cfg!(windows)
+            && b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && b[2] == b'/')
+}
 /// A search that answers with plain HTML (no scripts needed).
 const SEARCH_DEFAULT: &str = "https://html.duckduckgo.com/html/?q=%s";
 
 /// The address that searches the web for `words`.
 pub fn search_address(words: &str) -> String {
-    let pattern = std::fs::read_to_string(SEARCH_FILE)
+    let pattern = std::fs::read_to_string(own(SEARCH_FILE))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| s.contains("%s"))
@@ -28,8 +45,20 @@ pub fn search_address(words: &str) -> String {
 /// address, or words to search for.
 pub fn typed(text: &str) -> String {
     let text = text.trim();
+    // A Windows path is kept with `/`, which Windows reads as well.
+    let drive = text.as_bytes();
+    let text = &if cfg!(windows)
+        && drive.len() >= 3
+        && drive[0].is_ascii_alphabetic()
+        && drive[1] == b':'
+        && drive[2] == b'\\'
+    {
+        text.replace('\\', "/")
+    } else {
+        text.to_string()
+    };
     let first = text.split(['/', '?']).next().unwrap_or("");
-    let address = text.starts_with('/')
+    let address = is_path(text)
         || text.starts_with("about:")
         || text.contains("://")
         || (!text.contains(' ')
@@ -43,7 +72,7 @@ pub fn typed(text: &str) -> String {
 
 /// The bookmarks: (address, title).
 pub fn bookmarks() -> Vec<(String, String)> {
-    let text = std::fs::read_to_string(BOOKMARKS).unwrap_or_default();
+    let text = std::fs::read_to_string(own(BOOKMARKS)).unwrap_or_default();
     text.lines()
         .filter_map(|l| {
             let (address, title) = l.split_once('\t').unwrap_or((l, l));
@@ -68,8 +97,11 @@ pub fn toggle_bookmark(address: &str, title: &str) -> Result<bool, String> {
         all.push((address.to_string(), title));
     }
     let text: String = all.iter().map(|(a, t)| format!("{a}\t{t}\n")).collect();
-    std::fs::create_dir_all("/web").map_err(|e| format!("cannot make /web: {e}"))?;
-    std::fs::write(BOOKMARKS, text).map_err(|e| format!("cannot write {BOOKMARKS}: {e}"))?;
+    let file = own(BOOKMARKS);
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    }
+    std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     Ok(!had)
 }
 

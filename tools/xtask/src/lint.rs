@@ -222,6 +222,11 @@ fn clippy() -> Result<()> {
                 "vros-layout",
                 "vros-tls",
                 "vros-codec",
+                // The desktop build of the browser (the same three are
+                // checked for VROS below).
+                "vros-fetch",
+                "vros-app",
+                "web",
             ],
             "",
             &[],
@@ -341,22 +346,28 @@ const HOST_ONLY: [&str; 5] = [
     "xtask",
 ];
 
-/// No image crate depends, on any target, on a host-only crate.
-fn dependency_tree() -> Result<()> {
+/// The package apps, and the crates only they use. They also build for
+/// a normal desktop, where their window is winit's (`vros-app`'s desktop
+/// back end): so their rule is about the VROS target alone.
+const PACKAGE_CRATES: [&str; 9] = [
+    "hello",
+    "notes",
+    "edit",
+    "files",
+    "tools",
+    "view",
+    "web",
+    "vros-app",
+    "vros-fetch",
+];
+
+/// The host-only crates in what `cargo tree` lists with these arguments.
+fn host_only_in(target: &[&str], crates: &[&str]) -> Result<Vec<String>> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let mut args = vec![
-        "tree",
-        "--locked",
-        "--target",
-        "all",
-        "-e",
-        "normal,build",
-        "--prefix",
-        "none",
-        "--format",
-        "{p}",
-    ];
-    for c in IMAGE_CRATES {
+    let mut args = vec!["tree", "--locked"];
+    args.extend(target);
+    args.extend(["-e", "normal,build", "--prefix", "none", "--format", "{p}"]);
+    for c in crates {
         args.extend(["-p", c]);
     }
     let out = Command::new(cargo)
@@ -371,21 +382,43 @@ fn dependency_tree() -> Result<()> {
         ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    let mut found: Vec<&str> = text
+    let mut found: Vec<String> = text
         .lines()
         .filter_map(|l| l.split_whitespace().next())
         .filter(|name| HOST_ONLY.contains(name))
+        .map(str::to_string)
         .collect();
     found.sort_unstable();
     found.dedup();
-    if found.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
+    Ok(found)
+}
+
+/// No image crate depends, on any target, on a host-only crate; no
+/// package app does when built for VROS.
+fn dependency_tree() -> Result<()> {
+    let found = host_only_in(&["--target", "all"], &IMAGE_CRATES)?;
+    if !found.is_empty() {
+        return Err(format!(
             "host-only crates in an image crate's dependency tree: {}",
             found.join(", ")
-        ))
+        ));
     }
+    let user_target = root().join("targets").join("x86_64-unknown-vros.json");
+    let user_target = user_target
+        .to_str()
+        .ok_or("the target file's path is not UTF-8")?
+        .to_string();
+    let found = host_only_in(
+        &["--target", &user_target, "-Zjson-target-spec"],
+        &PACKAGE_CRATES,
+    )?;
+    if !found.is_empty() {
+        return Err(format!(
+            "host-only crates in a package app's dependency tree for VROS: {}",
+            found.join(", ")
+        ));
+    }
+    Ok(())
 }
 
 /// Host-side unit tests of the shared crates that have them.
