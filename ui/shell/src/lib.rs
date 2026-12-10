@@ -604,7 +604,7 @@ pub type Theme = (Tokens, Option<&'static [u8]>, &'static [u8]);
 pub trait Host {
     /// Starts `app` as window `win` in task `task`, with the intent of the
     /// key press that asked for it; false if it could not.
-    fn launch(&mut self, app: &App, task: usize, win: WinId) -> bool;
+    fn launch(&mut self, app: &App, task: usize, win: WinId, args: &[String]) -> bool;
     /// A key for window `win`'s app.
     fn key(&mut self, win: WinId, key: &Key);
     /// Window `win` was closed (`Super+W`): its app should end.
@@ -657,7 +657,7 @@ pub trait Host {
 pub struct NoApps;
 
 impl Host for NoApps {
-    fn launch(&mut self, _: &App, _: usize, _: WinId) -> bool {
+    fn launch(&mut self, _: &App, _: usize, _: WinId, _: &[String]) -> bool {
         false
     }
     fn key(&mut self, _: WinId, _: &Key) {}
@@ -905,6 +905,19 @@ impl<'a> Shell<'a> {
         });
         self.unsettled = true;
         Ok(())
+    }
+
+    /// The installed packages' apps with a window (M16), offered after
+    /// the boot archive's; one whose name a boot archive app has is left
+    /// out.
+    pub fn set_store_apps(&mut self, list: Vec<App>) {
+        self.apps.retain(|a| !a.store);
+        for mut a in list {
+            if !self.apps.iter().any(|b| b.name == a.name) {
+                a.store = true;
+                self.apps.push(a);
+            }
+        }
     }
 
     /// Takes the theme's icons from its package (`vros_ui::icons`); drawn
@@ -1976,9 +1989,14 @@ impl<'a> Shell<'a> {
     pub fn execute(&mut self, p: &mut dyn Platform, host: &mut dyn Host, cmd: &Command) -> Answer {
         // The logged line names the task, so it means the same on replay.
         let cmd = match cmd {
-            Command::Run { app, task: None } => &Command::Run {
+            Command::Run {
+                app,
+                task: None,
+                args,
+            } => &Command::Run {
                 app: app.clone(),
                 task: Some(self.model.current as u32 + 1),
+                args: args.clone(),
             },
             other => other,
         };
@@ -2015,7 +2033,7 @@ impl<'a> Shell<'a> {
                 }
                 Ok(String::new())
             }
-            Command::Run { app, task } => {
+            Command::Run { app, task, args } => {
                 let Some(app) = self.apps.iter().find(|a| &a.name == app).cloned() else {
                     // Not a boot-archive app: maybe an installed package's
                     // (M14), run as `vros exec APP`.
@@ -2037,7 +2055,7 @@ impl<'a> Shell<'a> {
                 };
                 let win = self.model.open(task, &app.name);
                 let target = self.model.target_of(win);
-                if !host.launch(&app, task, win) {
+                if !host.launch(&app, task, win, args) {
                     self.model.close(win);
                     return Err((Fail::Failed, alloc::format!("{} did not start", app.name)));
                 }
@@ -2893,6 +2911,7 @@ impl<'a> Shell<'a> {
             Item::App(i) => Command::Run {
                 app: self.apps[i].name.clone(),
                 task: Some(self.model.current as u32 + 1),
+                args: Vec::new(),
             },
             Item::Task(n) if n != self.model.current => Command::TaskSwitch(n as u32 + 1),
             _ => return,

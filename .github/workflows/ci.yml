@@ -55,7 +55,7 @@ jobs:
       - name: Rebuild the test image for comparison
         run: cargo xtask build --test
       - name: Build the M14 test packages for comparison
-        run: cargo xtask package packages/hello packages/notes && cargo xtask package-base
+        run: cargo xtask package packages/hello packages/notes packages/edit packages/files packages/tools packages/view && cargo xtask package-base
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -105,7 +105,7 @@ jobs:
           VROS_ACCEL: tcg
           VROS_TEST_TIMEOUT: "90"
       - name: Build the M14 test packages for comparison
-        run: cargo xtask package packages/hello packages/notes && cargo xtask package-base
+        run: cargo xtask package packages/hello packages/notes packages/edit packages/files packages/tools packages/view && cargo xtask package-base
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -138,6 +138,7 @@ jobs:
           - { name: "M10", tests: "m10" }
           - { name: "M14", tests: "m14" }
           - { name: "M15", tests: "m15" }
+          - { name: "M16", tests: "m16" }
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -181,6 +182,7 @@ jobs:
           - { name: "M10", tests: "m10" }
           - { name: "M14", tests: "m14" }
           - { name: "M15", tests: "m15" }
+          - { name: "M16", tests: "m16" }
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2

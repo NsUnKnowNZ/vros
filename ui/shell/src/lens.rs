@@ -166,6 +166,7 @@ pub fn verb(item: &Item, key: char, model: &Model, facts: &Facts) -> Option<Resu
                 'i' => Some(Ok(Command::Run {
                     app: "monitor".into(),
                     task: Some(model.current as u32 + 1),
+                    args: alloc::vec::Vec::new(),
                 })),
                 'k' => Some(Ok(Command::Proc(Verb::Stop, t))),
                 'p' if paused => Some(Ok(Command::Proc(Verb::Resume, t))),

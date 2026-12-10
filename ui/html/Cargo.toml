@@ -1,0 +1,10 @@
+[package]
+name = "vros-html"
+description = "HTML for the browser (docs/plans/M16.md step 6): a lenient tokenizer and a reader that turns a page into blocks of styled text and links; no layout, no scripts, no dependencies, tested on the host."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

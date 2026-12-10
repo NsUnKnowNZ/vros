@@ -1,0 +1,16 @@
+[package]
+name = "vros-app"
+description = "What a package app with a window repeats (docs/plans/M16.md): start-up handles, fonts, theme, size, keys and close from the shell, and a painter for text."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vros-ui = { path = "../ui" }
+vros-archive = { path = "../../shared/archive" }
+platform-vros = { path = "../platform-vros", default-features = false, features = ["std"] }
+libm = "0.2"
+
+[lints]
+workspace = true

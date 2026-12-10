@@ -7,9 +7,15 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-vros-rt = { path = "../../user/rt" }
+vros-rt = { path = "../../user/rt", optional = true }
 vros-ui = { path = "../ui" }
 libm = "0.2"
+
+[features]
+default = ["vros-rt"]
+# For std programs (package apps, M16): `std::os::vros::rt` in place of a
+# second copy of `vros-rt`.
+std = []
 
 [lints]
 workspace = true

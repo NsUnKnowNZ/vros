@@ -1,0 +1,183 @@
+use super::*;
+use syntax::{Kind, Language, spans};
+
+fn typed(e: &mut Editor, keys: &str) {
+    for c in keys.chars() {
+        let k = match c {
+            '\u{1b}' => Key::Escape,
+            '\n' => Key::Enter,
+            '\u{8}' => Key::Backspace,
+            c => Key::Char(c),
+        };
+        e.key(k);
+    }
+}
+
+fn file(text: &str) -> Editor {
+    let mut e = Editor::new();
+    e.load("a.txt", text);
+    e
+}
+
+#[test]
+fn insert_and_escape() {
+    let mut e = Editor::new();
+    typed(&mut e, "ihello\nworld\u{1b}");
+    typed(&mut e, "u");
+    assert_eq!(e.lines, [""]);
+    e.key(Key::Ctrl('r'));
+    assert_eq!(e.lines, ["hello", "world"]);
+    assert_eq!((e.row, e.col), (1, 4));
+    assert!(e.modified);
+    assert_eq!(e.mode, Mode::Normal);
+}
+
+#[test]
+fn enter_keeps_indent_and_backspace_joins() {
+    let mut e = file("    fn a() {");
+    typed(&mut e, "A\nx\u{1b}");
+    assert_eq!(e.lines, ["    fn a() {", "    x"]);
+    typed(&mut e, "I\u{8}\u{8}\u{8}\u{8}\u{8}\u{1b}");
+    assert_eq!(e.lines, ["    fn a() {x"]);
+}
+
+#[test]
+fn delete_yank_put_and_undo() {
+    let mut e = file("one\ntwo\nthree\nfour");
+    typed(&mut e, "j2dd");
+    assert_eq!(e.lines, ["one", "four"]);
+    typed(&mut e, "P");
+    assert_eq!(e.lines, ["one", "two", "three", "four"]);
+    typed(&mut e, "uu");
+    assert_eq!(e.lines, ["one", "two", "three", "four"]);
+    e.key(Key::Ctrl('r'));
+    assert_eq!(e.lines, ["one", "four"]);
+    typed(&mut e, "ggyyGp");
+    assert_eq!(e.lines, ["one", "four", "one"]);
+    typed(&mut e, "ggx");
+    assert_eq!(e.lines[0], "ne");
+    typed(&mut e, "$p");
+    assert_eq!(e.lines[0], "neo");
+}
+
+#[test]
+fn words_and_dw() {
+    let mut e = file("let total = a + b;\nnext");
+    typed(&mut e, "w");
+    assert_eq!(e.col, 4);
+    typed(&mut e, "dw");
+    assert_eq!(e.lines[0], "let = a + b;");
+    typed(&mut e, "e");
+    assert_eq!(e.col, 6);
+    typed(&mut e, "$b");
+    assert_eq!(e.col, 10);
+    typed(&mut e, "w");
+    assert_eq!(e.col, 11);
+    typed(&mut e, "w");
+    assert_eq!((e.row, e.col), (1, 0));
+    typed(&mut e, "b");
+    assert_eq!((e.row, e.col), (0, 11));
+}
+
+#[test]
+fn search_wraps_and_goes_back() {
+    let mut e = file("alpha\nbeta\nalphabet\ngamma");
+    typed(&mut e, "/alpha\n");
+    assert_eq!((e.row, e.col), (2, 0));
+    typed(&mut e, "n");
+    assert_eq!((e.row, e.col), (0, 0));
+    assert_eq!(e.message, "search wrapped around");
+    typed(&mut e, "N");
+    assert_eq!(e.row, 2);
+    typed(&mut e, "/zeta\n");
+    assert_eq!(e.message, "not found: zeta");
+}
+
+#[test]
+fn commands() {
+    let mut e = Editor::new();
+    typed(&mut e, "ix\u{1b}");
+    let run = |e: &mut Editor, s: &str| {
+        typed(e, ":");
+        let mut last = Action::None;
+        for c in s.chars() {
+            last = e.key(Key::Char(c));
+        }
+        let _ = last;
+        e.key(Key::Enter)
+    };
+    assert_eq!(run(&mut e, "w"), Action::None);
+    assert_eq!(e.message, "no file name: :w NAME");
+    assert_eq!(run(&mut e, "q"), Action::None);
+    assert!(e.message.starts_with("unsaved changes"));
+    assert_eq!(
+        run(&mut e, "w notes.txt"),
+        Action::Write("notes.txt".into())
+    );
+    e.written("notes.txt", 2);
+    assert!(!e.modified);
+    assert_eq!(e.file.as_deref(), Some("notes.txt"));
+    assert_eq!(run(&mut e, "q"), Action::Quit);
+    assert_eq!(run(&mut e, "e other.md"), Action::Open("other.md".into()));
+    assert_eq!(run(&mut e, "wq"), Action::WriteQuit("notes.txt".into()));
+    assert_eq!(e.text(), "x\n");
+}
+
+#[test]
+fn counts_and_goto() {
+    let mut e = file("1\n2\n3\n4\n5\n6");
+    typed(&mut e, "3j");
+    assert_eq!(e.row, 3);
+    typed(&mut e, "2G");
+    assert_eq!(e.row, 1);
+    typed(&mut e, "G");
+    assert_eq!(e.row, 5);
+    typed(&mut e, ":3\n");
+    assert_eq!(e.row, 2);
+    typed(&mut e, "J");
+    assert_eq!(e.lines[2], "3 4");
+}
+
+#[test]
+fn utf8_is_counted_in_characters() {
+    let mut e = file("héllo wörld");
+    typed(&mut e, "wx");
+    assert_eq!(e.lines[0], "héllo örld");
+    typed(&mut e, "0lx");
+    assert_eq!(e.lines[0], "hllo örld");
+}
+
+#[test]
+fn rust_colours() {
+    let line = r#"    let n = foo("a\"b", 42); // done"#;
+    let s = spans(Language::Rust, line);
+    let kind_of = |text: &str| {
+        let at = line.find(text).unwrap();
+        s.iter().find(|(a, b, _)| *a <= at && at < *b).unwrap().2
+    };
+    assert_eq!(kind_of("let"), Kind::Keyword);
+    assert_eq!(kind_of("foo"), Kind::Plain);
+    assert_eq!(kind_of("\"a"), Kind::String);
+    assert_eq!(kind_of("42"), Kind::Number);
+    assert_eq!(kind_of("// done"), Kind::Comment);
+    // The pieces cover the line in order.
+    let mut at = 0;
+    for (a, b, _) in &s {
+        assert_eq!(*a, at);
+        at = *b;
+    }
+    assert_eq!(at, line.len());
+}
+
+#[test]
+fn toml_and_markdown_colours() {
+    let s = spans(Language::Toml, "name = \"vros\" # the name");
+    assert_eq!(s[0], (0, 5, Kind::Type));
+    assert!(s.iter().any(|x| x.2 == Kind::String));
+    assert_eq!(s.last().unwrap().2, Kind::Comment);
+    assert_eq!(spans(Language::Toml, "[package]")[0].2, Kind::Type);
+    assert_eq!(spans(Language::Markdown, "## Title")[0].2, Kind::Heading);
+    let m = spans(Language::Markdown, "run `cargo` now");
+    assert_eq!(m[1], (4, 11, Kind::String));
+    assert_eq!(Language::of("a/b/main.rs"), Language::Rust);
+}

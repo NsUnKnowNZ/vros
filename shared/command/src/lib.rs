@@ -9,7 +9,7 @@
 //! vros task switch N
 //! vros task stop N
 //! vros task limit N --cpu P%
-//! vros run APP [--task N]
+//! vros run APP [--task N] [-- ARGS...]
 //! vros proc stop|pause|resume|why|log TARGET
 //! vros proc limit TARGET --cpu P%
 //! vros proc pin TARGET --cpus LIST
@@ -115,6 +115,8 @@ pub enum Command {
     Run {
         app: String,
         task: Option<u32>,
+        /// Arguments for the app (after `--`), such as a file to open.
+        args: Vec<String>,
     },
     Proc(Verb, Target),
     Limit {
@@ -534,19 +536,27 @@ impl Command {
             },
             "run" => {
                 let app = w.next("an app name")?.to_string();
-                let task = if w.words.get(w.at).is_some() {
+                let mut task = None;
+                let mut args = Vec::new();
+                while let Some(&word) = w.words.get(w.at) {
+                    if word == "--" {
+                        args = w.words[w.at + 1..].iter().map(|a| a.to_string()).collect();
+                        w.at = w.words.len();
+                        break;
+                    }
+                    if task.is_some() {
+                        return w.err("expected -- before the app's arguments");
+                    }
                     let n = w.option("--task")?;
                     match n.parse::<u32>() {
-                        Ok(t) if t > 0 => Some(t),
+                        Ok(t) if t > 0 => task = Some(t),
                         _ => {
                             w.at -= 1;
                             return w.err("expected a task number");
                         }
                     }
-                } else {
-                    None
-                };
-                Command::Run { app, task }
+                }
+                Command::Run { app, task, args }
             }
             "proc" => {
                 let verb = w.next("a verb")?;
@@ -867,8 +877,16 @@ impl fmt::Display for Command {
             Command::TaskLimit { task, cpu_permille } => {
                 write!(f, "vros task limit {task} --cpu {}", percent(*cpu_permille))
             }
-            Command::Run { app, task: None } => write!(f, "vros run {app}"),
-            Command::Run { app, task: Some(t) } => write!(f, "vros run {app} --task {t}"),
+            Command::Run { app, task, args } => {
+                write!(f, "vros run {app}")?;
+                if let Some(t) = task {
+                    write!(f, " --task {t}")?;
+                }
+                if !args.is_empty() {
+                    write!(f, " -- {}", args.join(" "))?;
+                }
+                Ok(())
+            }
             Command::Proc(v, t) => write!(f, "vros proc {} {t}", v.word()),
             Command::Limit {
                 target,

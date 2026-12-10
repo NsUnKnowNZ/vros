@@ -1,0 +1,349 @@
+//! `cargo xtask test --m16`: everyday apps (docs/plans/M16.md step 7).
+//!
+//! A USB stick carries a signed repository with the M16 packages. One
+//! boot installs them from it, approves, and drives each app with keys:
+//!
+//! - `edit`: opens in a window from Command (`vros run edit`), takes
+//!   text in insert mode, writes it with `:w hello.txt`, quits with `:q`.
+//! - `tools` in a terminal: `ls -l`, `cat`, `grep -n`, `mkdir`, `cp`,
+//!   `find -name`, `wc` on the home directory, by name.
+//! - `files`: makes a folder, then opens `hello.txt` in `edit` (`vros run
+//!   edit -- /hello.txt` through `control`).
+//! - `view`: shows a picture copied from the stick
+//!   (`vros run view -- /pic.png`).
+//!
+//! Screens of each app are kept in `build/m16-<app>.png` (not compared:
+//! they are for looking at).
+
+use super::m13::{command, lines, open_command, quit, settled, typed};
+use super::m14::{answer, drive, has, line_steps, plug_stick};
+use super::{Check, accel_label, print_report, session_report};
+use crate::screen::Rgb;
+use crate::{Result, build, package, qemu, root, volume};
+use std::path::Path;
+
+type Step = super::m13::Step;
+
+/// The M16 packages.
+const PACKAGES: [&str; 4] = ["edit", "files", "tools", "view"];
+
+/// The repository on the stick: (path, bytes).
+fn repository() -> Result<Vec<(String, Vec<u8>)>> {
+    let out = root().join("build").join("m16-packages");
+    let _ = std::fs::remove_dir_all(&out);
+    let dir = out.join("repo");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{e}"))?;
+    for p in PACKAGES {
+        let built = package::build_in(&Path::new("packages").join(p), &out, &|t: &str| {
+            t.to_string()
+        })?;
+        let file = built.path.file_name().unwrap_or_default();
+        std::fs::copy(&built.path, dir.join(file)).map_err(|e| format!("{e}"))?;
+    }
+    package::sign_index(&dir, &root().join(package::TEST_KEY))?;
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(&dir)
+        .map_err(|e| format!("{e}"))?
+        .flatten()
+    {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let data = std::fs::read(e.path()).map_err(|e| format!("{e}"))?;
+        files.push((format!("repo/{n}"), data));
+    }
+    // A picture for `view`: a 640x400 gradient.
+    let (w, h) = (640, 400);
+    let mut data = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            data.extend([(x * 255 / w) as u8, (y * 255 / h) as u8, 160]);
+        }
+    }
+    let pic = root().join("build").join("m16-pic.png");
+    Rgb {
+        width: w,
+        height: h,
+        data,
+    }
+    .save_png(&pic)?;
+    files.push((
+        "pic.png".into(),
+        std::fs::read(&pic).map_err(|e| format!("{e}"))?,
+    ));
+    files.sort();
+    Ok(files)
+}
+
+/// A screendump step to `build/<name>.ppm`; the path.
+fn dump(name: &str) -> (std::path::PathBuf, String) {
+    let ppm = root().join("build").join(format!("{name}.ppm"));
+    let _ = std::fs::remove_file(&ppm);
+    let file = ppm.to_string_lossy().replace('\\', "\\\\");
+    (
+        ppm,
+        format!("{{\"execute\":\"screendump\",\"arguments\":{{\"filename\":\"{file}\"}}}}"),
+    )
+}
+
+/// The shell's answer line for `vros exec LINE` (a command typed in a
+/// terminal).
+fn answered_exec(line: &str) -> Box<dyn Fn(&str) -> bool> {
+    let at = format!("shell: vros exec {line} ");
+    Box::new(move |l: &str| l.contains(&at) && (l.contains("answered:") || l.contains("refused:")))
+}
+
+fn keep_png(ppm: &Path, name: &str) {
+    if let Some(rgb) = std::fs::read(ppm)
+        .ok()
+        .and_then(|b| Rgb::parse_ppm(&b).ok())
+    {
+        let _ = rgb.save_png(&root().join("build").join(format!("{name}.png")));
+    }
+}
+
+const INSTALL: &str = "vros install edit files tools view --from /media/stick/repo";
+const COPY: &str = "vros copy /media/stick/pic.png /volume/home/pic.png";
+/// What is typed in the terminal, and the line the shell logs for it.
+const TERM: [&str; 7] = [
+    "ls -l",
+    "cat hello.txt",
+    "grep -n main hello.txt",
+    "mkdir notes",
+    "cp hello.txt notes",
+    "find -name *.txt",
+    "wc hello.txt",
+];
+
+pub fn run() -> Result<()> {
+    let image = build::image(build::Kind::M14, None)?;
+    println!("M16 image: {}", image.summary());
+    let build_dir = root().join("build");
+    let disk = build_dir.join("m16-volume.img");
+    let stick = build_dir.join("m16-stick.img");
+    volume::mkfs(&disk, Some(96))?;
+    let files = repository()?;
+    let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, d)| (p.as_str(), d.clone())).collect();
+    volume::fat_media(&stick, 64, b"STICK      ", &refs)?;
+    qemu::set_disks(vec![disk.clone()]);
+    qemu::set_usb(Some(qemu::Usb {
+        stick: Some(stick.clone()),
+    }));
+    let result = scenario(&image);
+    qemu::set_disks(Vec::new());
+    qemu::set_usb(None);
+    let (report, ok) = result?;
+    print_report("m16-report.txt", &report, ok);
+    if ok {
+        println!("M16 checks: PASSED (reports in build/)");
+        Ok(())
+    } else {
+        Err("M16 checks FAILED (reports in build/)".into())
+    }
+}
+
+fn scenario(image: &build::Image) -> Result<(String, bool)> {
+    let mut steps: Vec<Step> = vec![(
+        settled("command open"),
+        vec!["sleep:500".into(), plug_stick()],
+    )];
+    let mut first = line_steps(INSTALL);
+    first[0].0 = has("fs: FAT32 on usb-storage");
+    steps.extend(first);
+    steps.extend(line_steps("vros approve"));
+    // edit: a window from Command; once Command is closed the window
+    // has the keys.
+    let mut run = line_steps("vros run edit");
+    run.pop();
+    steps.extend(run);
+    let (edit_ppm, edit_dump) = dump("m16-edit");
+    steps.push((settled("command closed"), {
+        let mut k = vec!["sleep:2000".into()];
+        k.extend(typed("i"));
+        k.extend(typed("hello from vros"));
+        k.push(super::qmp_keys(&["ret"], 40));
+        k.extend(typed("fn main() {}"));
+        k.push(super::qmp_keys(&["esc"], 40));
+        k.push("sleep:300".into());
+        k.extend(command(":w hello.txt"));
+        k
+    }));
+    steps.push((has("edit: wrote hello.txt"), {
+        let mut k = vec!["sleep:800".into(), edit_dump.clone()];
+        k.extend(command(":q"));
+        k
+    }));
+    steps.push((has("edit: quit"), {
+        let mut k = vec!["sleep:500".into()];
+        k.extend(open_command());
+        k
+    }));
+    // A picture into the home directory, then the tools in a terminal.
+    steps.extend(line_steps(COPY));
+    let mut run = line_steps("vros run term");
+    run.pop();
+    steps.extend(run);
+    let mut wait: Box<dyn Fn(&str) -> bool> = settled("command closed");
+    for (i, t) in TERM.iter().enumerate() {
+        let mut k = vec![if i == 0 { "sleep:2000" } else { "sleep:300" }.to_string()];
+        k.extend(command(t));
+        steps.push((wait, k));
+        wait = answered_exec(t);
+    }
+    let (term_ppm, term_dump) = dump("m16-term");
+    steps.push((wait, {
+        let mut k = vec!["sleep:800".into(), term_dump];
+        k.extend(open_command());
+        k
+    }));
+    // files: a new folder, then hello.txt opens in edit.
+    let mut run = line_steps("vros run files");
+    run.pop();
+    steps.extend(run);
+    steps.push((settled("command closed"), {
+        let mut k = vec!["sleep:2000".into()];
+        k.extend(typed("n"));
+        k.extend(command("docs"));
+        k
+    }));
+    let (files_ppm, files_dump) = dump("m16-files");
+    steps.push((has("files: made folder docs"), {
+        // docs/ notes/ hello.txt pic.png: hello.txt is two down.
+        let mut k = vec!["sleep:500".into()];
+        k.extend(typed("jj"));
+        k.push("sleep:500".into());
+        k.push(files_dump);
+        k.push(super::qmp_keys(&["ret"], 40));
+        k
+    }));
+    steps.push((has("edit: opened /hello.txt"), {
+        let mut k = vec!["sleep:1500".into()];
+        k.extend(open_command());
+        k
+    }));
+    // view: the picture (the logged line gains `--task 1`, so wait for
+    // view itself).
+    let (view_ppm, view_dump) = dump("m16-view");
+    steps.push((
+        settled("command open \"\""),
+        command("vros run view -- /pic.png"),
+    ));
+    steps.push((
+        has("view: started"),
+        vec!["sleep:1500".into(), super::qmp_keys(&["esc"], 40)],
+    ));
+    steps.push((settled("command closed"), {
+        let mut k = vec!["sleep:2500".into(), view_dump, "sleep:500".into()];
+        k.extend(open_command());
+        k
+    }));
+    steps.push((settled("command open \"\""), quit()));
+    let (s, at, n) = drive(image, steps, 300)?;
+    for (ppm, name) in [
+        (&edit_ppm, "m16-edit"),
+        (&term_ppm, "m16-term"),
+        (&files_ppm, "m16-files"),
+        (&view_ppm, "m16-view"),
+    ] {
+        keep_png(ppm, name);
+    }
+    let mut checks = Vec::new();
+    let install = answer(&s, INSTALL);
+    checks.push(Check {
+        name: "the M16 packages install from the signed USB repository",
+        ok: ["edit", "files", "tools", "view"]
+            .iter()
+            .all(|p| install.contains(&format!("+ {p} 1.0.0"))),
+        detail: install,
+    });
+    let approve = answer(&s, "vros approve");
+    checks.push(Check {
+        name: "approved (display, home, control)",
+        ok: approve.contains("generation 1 is current"),
+        detail: approve,
+    });
+    let apps = lines(&s, "shell: apps from the store").join(" / ");
+    checks.push(Check {
+        name: "Command offers the installed apps with a window",
+        ok: ["edit", "files", "view"].iter().all(|a| apps.contains(a)) && !apps.contains(" ls"),
+        detail: apps,
+    });
+    let started = lines(&s, "shell: started edit").join(" / ");
+    checks.push(Check {
+        name: "vros run edit opens it in a window, from the store",
+        ok: started.contains("as window"),
+        detail: started,
+    });
+    let wrote = lines(&s, "edit: wrote").join(" / ");
+    checks.push(Check {
+        name: "edit takes text in insert mode and writes it with :w (2 lines, 29 bytes)",
+        ok: wrote.contains("edit: wrote hello.txt (29 bytes)"),
+        detail: wrote,
+    });
+    checks.push(Check {
+        name: "edit quits with :q",
+        ok: !lines(&s, "edit: quit").is_empty(),
+        detail: String::new(),
+    });
+    let t = |l: &str| answer(&s, &format!("vros exec {l}"));
+    let ls = t("ls -l");
+    checks.push(Check {
+        name: "ls -l in a terminal lists the home directory",
+        ok: ls.contains("29  hello.txt") && ls.contains("pic.png"),
+        detail: ls,
+    });
+    let cat = t("cat hello.txt");
+    checks.push(Check {
+        name: "cat prints the file edit wrote",
+        ok: cat.contains("hello from vros | fn main() {}"),
+        detail: cat,
+    });
+    let grep = t("grep -n main hello.txt");
+    checks.push(Check {
+        name: "grep -n finds the line",
+        ok: grep.contains("2:fn main() {}"),
+        detail: grep,
+    });
+    let made = [t("mkdir notes"), t("cp hello.txt notes")].join(" / ");
+    checks.push(Check {
+        name: "mkdir and cp into a folder",
+        ok: made.contains("made notes") && made.contains("copied hello.txt to notes (29 bytes)"),
+        detail: made,
+    });
+    let find = t("find -name *.txt");
+    checks.push(Check {
+        name: "find -name finds both copies",
+        ok: find.contains("/hello.txt") && find.contains("/notes/hello.txt"),
+        detail: find,
+    });
+    let wc = t("wc hello.txt");
+    checks.push(Check {
+        name: "wc counts 2 lines, 6 words, 29 bytes",
+        ok: wc.contains("2       6        29 hello.txt"),
+        detail: wc,
+    });
+    let files = lines(&s, "files: ").join(" / ");
+    checks.push(Check {
+        name: "files makes a folder and opens hello.txt in edit (vros run edit -- /hello.txt)",
+        ok: files.contains("made folder docs")
+            && files.contains("opened /hello.txt in edit")
+            && !lines(&s, "edit: opened /hello.txt (2 lines)").is_empty(),
+        detail: files,
+    });
+    let view = lines(&s, "view: ").join(" / ");
+    checks.push(Check {
+        name: "view shows the picture from the stick (640x400)",
+        ok: view.contains("view: /pic.png 640x400"),
+        detail: view,
+    });
+    checks.push(Check {
+        name: "the boot reached every step",
+        ok: at == n,
+        detail: format!("{at} of {n} steps"),
+    });
+    let ok = checks.iter().all(|c| c.ok);
+    let report = session_report(
+        &format!("M16 everyday apps ({})", accel_label()),
+        &s,
+        &checks,
+    );
+    Ok((report, ok))
+}

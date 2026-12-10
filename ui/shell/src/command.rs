@@ -26,6 +26,10 @@ pub struct App {
     /// The capabilities the shell gives it (only ones the shell knows).
     #[serde(default)]
     pub capabilities: Vec<String>,
+    /// An installed package's app with a window (M16): its program comes
+    /// from the store, not the boot archive (`image` is unused).
+    #[serde(skip)]
+    pub store: bool,
 }
 
 #[derive(Deserialize)]

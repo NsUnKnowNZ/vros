@@ -22,6 +22,7 @@ mod m12;
 mod m13;
 mod m14;
 mod m15;
+mod m16;
 mod m7;
 mod m8;
 mod m9;
@@ -1852,6 +1853,11 @@ pub fn run_m15() -> Result<()> {
     m15::run()
 }
 
+/// `cargo xtask test --m16` (docs/plans/M16.md step 7).
+pub fn run_m16() -> Result<()> {
+    m16::run()
+}
+
 /// `cargo xtask test --m11` (docs/plans/M11.md step 7). `bless`
 /// replaces golden images.
 pub fn run_m11(bless: bool) -> Result<()> {
@@ -1949,7 +1955,50 @@ pub(super) fn qcode(c: char) -> String {
         '/' => "slash".into(),
         '.' => "dot".into(),
         '-' => "minus".into(),
+        '=' => "equal".into(),
+        ',' => "comma".into(),
+        ';' => "semicolon".into(),
+        '\'' => "apostrophe".into(),
+        '[' => "bracket_left".into(),
+        ']' => "bracket_right".into(),
+        '\\' => "backslash".into(),
+        '`' => "grave_accent".into(),
         c => c.to_string(),
+    }
+}
+
+/// The QMP keys for `c` on a US keyboard: Shift and a key for capitals
+/// and shifted symbols, else [`qcode`].
+pub(super) fn keys_for(c: char) -> Vec<String> {
+    const SHIFTED: [(char, char); 21] = [
+        ('!', '1'),
+        ('@', '2'),
+        ('#', '3'),
+        ('$', '4'),
+        ('%', '5'),
+        ('^', '6'),
+        ('&', '7'),
+        ('*', '8'),
+        ('(', '9'),
+        (')', '0'),
+        ('_', '-'),
+        ('+', '='),
+        ('{', '['),
+        ('}', ']'),
+        (':', ';'),
+        ('"', '\''),
+        ('<', ','),
+        ('>', '.'),
+        ('?', '/'),
+        ('|', '\\'),
+        ('~', '`'),
+    ];
+    if c.is_ascii_uppercase() {
+        return vec!["shift".into(), c.to_ascii_lowercase().to_string()];
+    }
+    match SHIFTED.iter().find(|(s, _)| *s == c) {
+        Some((_, base)) => vec!["shift".into(), qcode(*base)],
+        None => vec![qcode(c)],
     }
 }
 

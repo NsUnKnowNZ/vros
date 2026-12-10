@@ -1,0 +1,12 @@
+[package]
+name = "view"
+version = "1.0.0"
+description = "An image viewer: PNG, JPEG and QOI"
+license = "MIT OR Apache-2.0"
+source = "https://github.com/NsUnKnowNZ/vros/tree/main/packages/view"
+
+[[app]]
+name = "view"
+description = "Look at pictures in your home directory (n/p next, +/- zoom, 0 fit)"
+image = "bin/view"
+permissions = ["display", "home"]

@@ -345,6 +345,7 @@ impl App<'_> {
                  ps          processes: pid, name, cause, CPU time, memory\n\
                  why PID     how a process came to run (its provenance)\n\
                  vros ...    a shell command (vros help lists them)\n\
+                 NAME ...    an installed command (such as ls, cat, grep)\n\
                  a; b        run a, then b",
             ),
             Some("echo") => {
@@ -369,9 +370,20 @@ impl App<'_> {
                 };
                 self.out(&text);
             }
+            // Anything else: an installed package's command (M16), such
+            // as `ls` from the `tools` package, run as `vros exec`.
             Some(other) => {
-                let text = alloc::format!("{other}: no such command (try help)");
-                self.out(&text);
+                let text = self.vros(&alloc::format!("vros exec {line}"));
+                let text = if text.contains("no installed package has it")
+                    || text.contains("no package is installed")
+                {
+                    alloc::format!("{other}: no such command (try help)")
+                } else {
+                    quiet_why(&text)
+                };
+                if !text.is_empty() {
+                    self.out(&text);
+                }
             }
         }
     }
@@ -479,3 +491,15 @@ impl App<'_> {
 }
 
 use vros_inspect::cause_name;
+
+/// An installed command's output without its `why:` line when it ran
+/// cleanly (exit 0, nothing refused); `why PID` still tells.
+fn quiet_why(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    match lines.last() {
+        Some(l) if l.starts_with("why: ") && l.ends_with("; exit 0") => {
+            lines[..lines.len() - 1].join("\n")
+        }
+        _ => String::from(text),
+    }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "vros-editor"
+description = "The text editor's state (docs/plans/M16.md): a modal, Vim-style buffer with undo, search and commands, and syntax colours; no I/O, so it is tested on the host."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

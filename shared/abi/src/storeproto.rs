@@ -40,7 +40,9 @@ pub const GENERATIONS: &[u8] = b"generations";
 pub const ROLLBACK: &[u8] = b"rollback";
 /// Delete what no kept generation uses.
 pub const GC: &[u8] = b"gc";
-/// The current generation's apps.
+/// The current generation's apps, one per line: name, package, version,
+/// approved permissions (comma-separated, `-` for none) and description,
+/// separated by tabs.
 pub const APPS: &[u8] = b"apps";
 /// An app's program, runnable.
 pub const EXEC: &[u8] = b"exec ";

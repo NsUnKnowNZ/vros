@@ -1,0 +1,12 @@
+[package]
+name = "edit"
+version = "1.0.0"
+description = "A modal, Vim-style text editor"
+license = "MIT OR Apache-2.0"
+source = "https://github.com/NsUnKnowNZ/vros/tree/main/packages/edit"
+
+[[app]]
+name = "edit"
+description = "Edit text files in your home directory (Vim keys: i, Esc, :w, :q)"
+image = "bin/edit"
+permissions = ["display", "home"]

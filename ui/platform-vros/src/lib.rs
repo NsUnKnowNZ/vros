@@ -4,10 +4,17 @@
 //! the other buffer, so a component only ever repaints what it damages.
 //! Window-manager requests (M6) are methods of [`VrosPlatform`] outside the
 //! trait: only the shell makes them.
-#![no_std]
+#![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
+// `std::os::vros::rt` is std's own dependency: its items need
+// `rustc_private`.
+#![cfg_attr(feature = "std", feature(rustc_private))]
+#![cfg_attr(feature = "std", allow(exported_private_dependencies))]
 
 extern crate alloc;
+
+#[cfg(feature = "std")]
+use std::os::vros::rt as vros_rt;
 
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;

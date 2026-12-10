@@ -216,6 +216,8 @@ fn clippy() -> Result<()> {
                 "vros-command",
                 "vros-vrfs",
                 "vros-fat",
+                "vros-editor",
+                "vros-html",
             ],
             "",
             &[],
@@ -225,7 +227,7 @@ fn clippy() -> Result<()> {
     let std_run: (&[&str], &str, &[&str]) = (
         &[
             "stdcheck", "fs", "m3exit", "mkfs", "m8check", "m9check", "theme", "store", "hello",
-            "notes",
+            "notes", "vros-app", "edit", "files", "tools", "view",
         ],
         &user_target,
         &[
@@ -418,6 +420,10 @@ fn host_tests() -> Result<()> {
             "vros-command",
             "-p",
             "vros-vrfs",
+            "-p",
+            "vros-editor",
+            "-p",
+            "vros-html",
             "-p",
             "vros-fat",
             "-p",

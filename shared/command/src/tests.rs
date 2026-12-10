@@ -18,6 +18,8 @@ fn every_form_round_trips() {
         "vros task limit 3 --cpu 25%",
         "vros run hog",
         "vros run hog --task 2",
+        "vros run edit --task 1 -- notes.txt",
+        "vros run edit -- a b",
         "vros proc stop task2/hog",
         "vros proc pause task2/hog#2",
         "vros proc resume pid:413",

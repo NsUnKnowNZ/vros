@@ -79,7 +79,7 @@ struct Apps {
 }
 
 impl Host for Apps {
-    fn launch(&mut self, app: &App, task: usize, win: WinId) -> bool {
+    fn launch(&mut self, app: &App, task: usize, win: WinId, _: &[String]) -> bool {
         self.launched.push((app.name.clone(), task, win));
         true
     }
@@ -372,6 +372,7 @@ fn ui_actions_log_command_lines_that_replay_the_same_state() {
     let run = Command::Run {
         app: "nope".into(),
         task: None,
+        args: Vec::new(),
     };
     assert_eq!(
         s2.execute(&mut p2, &mut NoApps, &run).unwrap_err().0,

@@ -165,13 +165,9 @@ fn host_check(files: &[(String, Vec<u8>)], dir: &str) -> vros_theme::Checked {
 pub(super) fn typed(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for c in text.chars() {
-        out.push(if c == ':' {
-            super::qmp_keys(&["shift", "semicolon"], 40)
-        } else if c == '@' {
-            super::qmp_keys(&["shift", "2"], 40)
-        } else {
-            super::qmp_keys(&[&super::qcode(c)], 40)
-        });
+        let keys = super::keys_for(c);
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        out.push(super::qmp_keys(&keys, 40));
         out.push("sleep:120".into());
     }
     out

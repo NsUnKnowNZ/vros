@@ -1,0 +1,84 @@
+[package]
+name = "tools"
+version = "1.0.0"
+description = "Command-line tools for files: ls, cat, head, tail, wc, grep, find, cp, mv, rm, mkdir, touch, du"
+license = "MIT OR Apache-2.0"
+source = "https://github.com/NsUnKnowNZ/vros/tree/main/packages/tools"
+
+[[app]]
+name = "ls"
+description = "List a folder: ls [-l] [PATH...]"
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "cat"
+description = "Print files: cat FILE..."
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "head"
+description = "First lines: head [-n N] FILE..."
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "tail"
+description = "Last lines: tail [-n N] FILE..."
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "wc"
+description = "Count lines, words, bytes: wc FILE..."
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "grep"
+description = "Find text in files: grep [-i] [-n] [-r] TEXT PATH..."
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "find"
+description = "Find by name: find [PATH] [-name PATTERN] [-type f|d]"
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "cp"
+description = "Copy: cp [-r] FROM TO"
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "mv"
+description = "Move or rename: mv FROM TO"
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "rm"
+description = "Delete: rm [-r] PATH..."
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "mkdir"
+description = "Make folders: mkdir [-p] DIR..."
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "touch"
+description = "Make empty files: touch FILE..."
+image = "bin/tools"
+permissions = ["home"]
+
+[[app]]
+name = "du"
+description = "Space used: du [PATH...]"
+image = "bin/tools"
+permissions = ["home"]

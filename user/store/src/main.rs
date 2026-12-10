@@ -784,9 +784,24 @@ fn apps() -> Reply {
             continue;
         };
         for a in &meta.app {
+            // The approved ones only, as `exec` gives them.
+            let perms: Vec<&str> = a
+                .permissions
+                .iter()
+                .filter(|x| p.permissions.contains(x))
+                .map(String::as_str)
+                .collect();
             out.push(format!(
-                "{} {} {} {}",
-                a.name, p.name, p.version, a.description
+                "{}\t{}\t{}\t{}\t{}",
+                a.name,
+                p.name,
+                p.version,
+                if perms.is_empty() {
+                    "-".to_string()
+                } else {
+                    perms.join(",")
+                },
+                a.description
             ));
         }
     }

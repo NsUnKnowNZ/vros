@@ -1,0 +1,15 @@
+[package]
+name = "tools"
+description = "Package (M16): command-line tools for files (ls, cat, head, tail, wc, grep, find, cp, mv, rm, mkdir, touch, du), one program."
+version = "1.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tools"
+test = false
+bench = false
+
+[lints]
+workspace = true

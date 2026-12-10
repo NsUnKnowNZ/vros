@@ -211,7 +211,14 @@ struct Apps {
     /// The command running came from a program and is a query: its
     /// answer is not echoed to the log.
     quiet: bool,
+    /// The store's apps may have changed (a package command ran): Command
+    /// asks it again (M16).
+    apps_changed: bool,
 }
+
+/// An installed app's program: image, its length, where it comes from,
+/// the capabilities to give (M16).
+type StoreProgram = (Handle, u64, Option<String>, Vec<String>);
 
 /// Sends the theme (`appproto::THEME`): a read-only handle to its
 /// package (`theme.toml`, icons), which every app maps, not copies.
@@ -282,16 +289,34 @@ impl Apps {
         true
     }
 
-    fn start(&mut self, app: &App, task: usize, win: WinId) -> Result<AppWindow, &'static str> {
-        let path = app.image.as_bytes();
-        let Some(Node::File(f)) = self.archive.lookup(path) else {
-            return Err("its program is not in the boot archive");
+    fn start(
+        &mut self,
+        app: &App,
+        task: usize,
+        win: WinId,
+        args: &[String],
+    ) -> Result<AppWindow, &'static str> {
+        let (image, image_len, from_store, capabilities) = if app.store {
+            self.store_program(&app.name)?
+        } else {
+            let path = app.image.as_bytes();
+            let Some(Node::File(f)) = self.archive.lookup(path) else {
+                return Err("its program is not in the boot archive");
+            };
+            let image = sys::mo_copy(self.archive_mo, f.offset as u64, f.data.len() as u64)
+                .map_err(|_| "cannot copy its program")?;
+            (image, f.data.len() as u64, None, app.capabilities.clone())
         };
-        let task_account = self.account(task).ok_or("no account to start it in")?;
-        let account =
-            sys::account_create(task_account, &app.name).map_err(|_| "cannot make its account")?;
-        let image = sys::mo_copy(self.archive_mo, f.offset as u64, f.data.len() as u64)
-            .map_err(|_| "cannot copy its program")?;
+        let task_account = self.account(task).ok_or("no account to start it in");
+        let account = task_account
+            .and_then(|t| sys::account_create(t, &app.name).map_err(|_| "cannot make its account"));
+        let account = match account {
+            Ok(a) => a,
+            Err(e) => {
+                let _ = sys::handle_close(image);
+                return Err(e);
+            }
+        };
         let display =
             process::open_device(self.devmgr, "display").map_err(|_| "cannot open the display")?;
         let client = client_id(display).map_err(|_| "the display did not answer")?;
@@ -302,7 +327,7 @@ impl Apps {
         let mut home = None;
         let mut network = None;
         let mut caps: Vec<(&str, Handle)> = Vec::new();
-        for c in &app.capabilities {
+        for c in &capabilities {
             let h = match c.as_str() {
                 "display" => Some(display),
                 "app" => Some(theirs),
@@ -349,17 +374,25 @@ impl Apps {
             }
         }
         let task_arg = format!("{task}");
+        let how = if self.intent.is_some() {
+            "started from the Command surface"
+        } else {
+            "started by a vros run command"
+        };
+        let reason = match &from_store {
+            Some(what) => format!("{what}, {how}"),
+            None => String::from(how),
+        };
         let s = Spawn {
             image,
-            image_len: f.data.len() as u64,
+            image_len,
             account,
             name: app.name.as_bytes(),
-            reason: if self.intent.is_some() {
-                b"started from the Command surface"
-            } else {
-                b"started by a vros run command"
-            },
-            args: &[app.name.as_bytes(), b"--task", task_arg.as_bytes()],
+            reason: reason.as_bytes(),
+            args: &[app.name.as_bytes(), b"--task", task_arg.as_bytes()]
+                .into_iter()
+                .chain(args.iter().map(|a| a.as_bytes()))
+                .collect::<Vec<_>>(),
             env: &[],
             stdio: [
                 Stdio::Null,
@@ -773,6 +806,62 @@ impl Apps {
             });
         }
         Ok(out)
+    }
+
+    /// An installed app's program, runnable (the store's `exec`), its
+    /// length, where it comes from (for its provenance) and the
+    /// capabilities to give: a window's (`display`, `app`, `boot-archive`
+    /// for fonts and theme) and its package's approved permissions.
+    fn store_program(&mut self, app: &str) -> Result<StoreProgram, &'static str> {
+        let (text, handles) = self
+            .ask_store(format!("exec {app}").as_bytes(), &[])
+            .map_err(|_| "the store did not give its program")?;
+        let Some(&image) = handles.first() else {
+            return Err("the store sent no program");
+        };
+        // package version generation unsigned length permissions
+        let f: Vec<&str> = text.split(' ').collect();
+        let [package, version, generation, unsigned, len, perms] = f[..] else {
+            let _ = sys::handle_close(image);
+            return Err("malformed answer from the store");
+        };
+        let mut caps: Vec<String> = ["display", "app", "boot-archive"]
+            .map(String::from)
+            .to_vec();
+        caps.extend(
+            perms
+                .split(',')
+                .filter(|p| !matches!(*p, "-" | "display"))
+                .map(String::from),
+        );
+        let what = format!(
+            "{package} {version} from the store (generation {generation}{})",
+            if unsigned == "1" { ", unsigned" } else { "" }
+        );
+        Ok((image, len.parse().unwrap_or(0), Some(what), caps))
+    }
+
+    /// The installed apps that have a window (permission `display`), for
+    /// Command (M16).
+    fn store_apps(&mut self) -> Vec<App> {
+        let Ok((text, _)) = self.ask_store(storeproto::APPS, &[]) else {
+            return Vec::new();
+        };
+        text.lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.splitn(5, '\t').collect();
+                let [name, _package, _version, perms, description] = f[..] else {
+                    return None;
+                };
+                perms.split(',').any(|p| p == "display").then(|| App {
+                    name: name.into(),
+                    description: description.into(),
+                    image: String::new(),
+                    capabilities: Vec::new(),
+                    store: true,
+                })
+            })
+            .collect()
     }
 
     /// `vros exec APP ARGS`: the store makes the app's program runnable;
@@ -1418,8 +1507,8 @@ fn read_file(path: &str) -> Result<Vec<u8>, Error> {
 }
 
 impl Host for Apps {
-    fn launch(&mut self, app: &App, task: usize, win: WinId) -> bool {
-        match self.start(app, task, win) {
+    fn launch(&mut self, app: &App, task: usize, win: WinId, args: &[String]) -> bool {
+        match self.start(app, task, win, args) {
             Ok(w) => {
                 println!(
                     "shell: started {} as window {} in task {} (pid {})",
@@ -1560,6 +1649,7 @@ impl Host for Apps {
                 self.ask_supervisor(request, name)
             }
             Command::Pkg(change) => {
+                self.apps_changed = true;
                 let mut request = Vec::from(storeproto::PLAN);
                 request.extend_from_slice(change.request().as_bytes());
                 self.ask_store(&request, &[]).map(|(t, _)| t)
@@ -1568,6 +1658,7 @@ impl Host for Apps {
                 // Only the key press that typed it can approve; a line from
                 // a program carries none (serve_control drops it).
                 let intent: Vec<Handle> = self.intent.take().into_iter().collect();
+                self.apps_changed = true;
                 let r = self.ask_store(storeproto::APPROVE, &intent).map(|(t, _)| t);
                 for h in intent {
                     let _ = sys::handle_close(h);
@@ -1576,6 +1667,7 @@ impl Host for Apps {
             }
             Command::Generations => self.generations(),
             Command::Rollback(n) => {
+                self.apps_changed = true;
                 let request = match n {
                     Some(n) => format!("rollback {n}"),
                     None => String::from("rollback"),
@@ -1953,6 +2045,7 @@ fn run() -> Result<(), &'static str> {
         theme_name: String::from(THEME),
         loaded: BTreeMap::new(),
         quiet: false,
+        apps_changed: false,
     };
     let start = clock_ns();
     let (tokens, wallpaper, package) = match apps.read_theme(THEME) {
@@ -2026,6 +2119,7 @@ fn run() -> Result<(), &'static str> {
                 // The current generation started well: boots fall back
                 // to it (M14).
                 if apps.store.is_some() {
+                    apps.apps_changed = true;
                     if never_good {
                         println!("shell: --never-good: not telling the store");
                     } else {
@@ -2113,6 +2207,15 @@ fn run() -> Result<(), &'static str> {
             None => {}
         }
         apps.apply(&mut p);
+        if apps.apps_changed {
+            apps.apps_changed = false;
+            let list = apps.store_apps();
+            if !list.is_empty() {
+                let names: Vec<&str> = list.iter().map(|a| a.name.as_str()).collect();
+                println!("shell: apps from the store: {}", names.join(" "));
+            }
+            shell.set_store_apps(list);
+        }
         let now = clock_ns();
         if now >= next_stats {
             let interval = now - next_stats + STATS_NS;
