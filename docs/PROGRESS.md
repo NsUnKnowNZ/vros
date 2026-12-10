@@ -333,6 +333,7 @@ driven by keys through QMP) on CI with KVM (run 48222459252, commit
 | Measured 9-11% over 10 s | PASS: 10.0% over 10.97 s (two `vros ps` in `term`) |
 | The log drawer shows its output with one keystroke | PASS: `` Super+` `` slides up the hog's log (16 lines, last `hog: second 14, spinning`); golden `tests/golden/m7-drawer.png` exact, its lines blanked |
 | Stopping the task ends every process it started | PASS: the Lens's `k` on task 2 runs `vros task stop 2`; the hog and its child exit, `vros ps` shows no task 2 process |
+| The stopped task leaves the rail and the Lens (fix, 2026-12-10) | PASS: after `vros task stop 2` the shell shows `task 1 of 1`; later tasks move down one, "task N" names follow; the last task stays |
 | Each UI action logged its command form | PASS: `vros run term --task 1`, `vros task new`, `vros run hog --task 2`, `vros proc limit task2/hog --cpu 10%`, `vros task switch 1`, `vros task switch 2`, `vros task stop 2`, `vros task switch 1` |
 | Those commands through the `vros` CLI on a fresh boot reproduce the same state | PASS: typed into `term` in two lines (`a; b; ...`, each ending back in task 1, then `vros ps`); both `vros ps` tables equal the first boot's (task 2 with `hog` at 10.0%, then no task 2 process) |
 

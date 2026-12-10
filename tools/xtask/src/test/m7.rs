@@ -170,7 +170,8 @@ fn first_boot(image: &build::Image, smp: u32, bless: bool) -> Result<(Session, V
             15 if line.contains("shell: command: vros task stop 2") => {
                 vec![Act::Keys(vec!["esc"]), Act::Keys(vec!["meta_l", "1"])]
             }
-            16 if settled(line, "task 1 of 2, 1 window(s), command closed") => {
+            // The stopped task left the rail: task 1 of 1.
+            16 if settled(line, "task 1 of 1, 1 window(s), command closed") => {
                 vec![Act::Type("vros ps\n".into())]
             }
             17 if reports == 3 => vec![Act::Quit],
@@ -272,6 +273,22 @@ fn first_boot(image: &build::Image, smp: u32, bless: bool) -> Result<(Session, V
         "the Lens's k on task 2 stops it, logging the command",
         find("shell: command: vros task stop 2"),
         "shell: command: vros task stop 2",
+    );
+    let after = text
+        .iter()
+        .position(|l| l.contains("shell: command: vros task stop 2"))
+        .and_then(|i| {
+            text[i..]
+                .iter()
+                .find(|l| l.contains("shell: settled") && l.contains("command closed"))
+        });
+    check(
+        &mut checks,
+        "the stopped task leaves the rail (task 1 of 1 after the stop)",
+        after
+            .filter(|l| l.contains("task 1 of 1,"))
+            .map(|l| l.trim().to_string()),
+        "shell: settled ...: task 1 of 1 after the stop",
     );
     // Every process the task started ended: the hog and its child (they
     // end only so; the stop is logged once they are gone).
