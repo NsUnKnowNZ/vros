@@ -29,7 +29,7 @@ fn rail_lights_the_current_task() {
     let t = Tokens::base();
     let mut px = vec![0u32; 4 * 200];
     let mut c = Canvas::new(&mut px, 4, 200, 4).unwrap();
-    draw_rail(&mut c, &t, 1.0, 2, 1);
+    draw_rail(&mut c, &t, 1.0, 2, 1, false);
     let at = |y: i32| c.pixel(0, y).unwrap();
     assert_eq!(at(0), Paint::from(&t.surface.sunken).0);
     assert_eq!(

@@ -213,6 +213,8 @@ Why this combination rather than any one concept alone:
 | **Command** | `Super+Space` | The one search/command surface (§6.3) |
 | **Switcher** | `Super+Tab` | Most-recently-used windows across all tasks |
 | **Log drawer** | `` Super+` `` | Live log of the focused window's process, slides up over the bottom third |
+| **Notification card** | an app, the store or `vros notify` | One line of text and who sent it, top right, for 5 s (§6.4) |
+| **Lock card** | `Super+Escape`, `vros lock`, the idle lock, start with a password set | The time, the date and the password line, centred on every output; no window shows (§6.7) |
 
 Holding `Super` shows Spine and Lens together as a read-only peek (it's a
 quasimode: releasing returns to work). Latching with `Super+I` keeps it open and
@@ -238,7 +240,7 @@ enables hint letters and verbs.
 | `Super+Enter` | Terminal in the current task |
 | `Super+W` | Close window (the app is asked; force-quit is in the Lens); as a command `vros close [TARGET]` |
 | `Super+Tab` | Switcher; `Tab`/`Shift+Tab` to cycle, typing filters |
-| `Super+Escape` | Lock |
+| `Super+Escape` | Lock (once `vros password` has set one; until then a notification says so) |
 
 Inside the latched Lens: a hint letter selects an item; then `k` stop, `p`
 pause/resume, `m` limit (CPU, memory, network), `c` pin to CPUs, `` ` `` log,
@@ -286,10 +288,22 @@ stop the busiest thing in a task (`Super+I`, letter, `k`); see a log
 
 ### 6.4 Notifications
 
-None pop up by default. Events (a download finished, a service restarted, a
-limit was hit) mark their task's spine entry with a dot and are listed under
-`#journal` in Command. Only events the user marks as urgent, plus system-critical
-ones (battery critical, disk full), interrupt with a banner.
+As built in M17 (docs/plans/M17.md §3; the first sentence of this section
+used to read "None pop up by default", see the plan's departures): a
+notification is one line of text, at most 200 bytes, from an app
+(`appproto::NOTIFY`), the store, or `vros notify TEXT`. The shell shows it
+on a small card at the top right of the focused output for 5 s, with who
+sent it; no sound, no focus change, nothing to dismiss. The rail gets a
+mark at its foot until the Lens is next shown, which lists the unread ones
+above the spine; `vros notifications` lists the last 50. One source shows
+at most one a second (the rest are dropped, counted, and said in its next
+one). A locked screen shows no card.
+
+Still planned: events of the system itself (a service restarted, a limit
+was hit) as notifications, and `#journal` in Command.
+
+The clock is at the foot of the spine (`14:05  Thu 10 Dec`): the wall
+clock plus the setting `vros clock offset +02:00`; `vros clock` prints it.
 
 ### 6.5 Bundled tools in this model
 

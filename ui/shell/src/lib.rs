@@ -28,11 +28,15 @@ use vros_ui::text::{Font, Rasterizer, Style, shape};
 use vros_ui::tokens::{Color, Tokens};
 use vros_ui::{Canvas, Paint, Rect, Scale};
 
+pub mod clock;
 pub mod command;
 pub mod drawer;
+mod everyday;
 pub mod geometry;
 pub mod lens;
+pub mod lock;
 pub mod model;
+pub mod notes;
 pub mod settings;
 
 pub use command::{App, Group, Item, Service};
@@ -67,6 +71,9 @@ pub(crate) const SANS: usize = 0;
 pub const SWITCHER_PLACEHOLDER: &str = "Switch to a window: type to filter";
 /// Most result rows the Command surface and the switcher show.
 pub const MAX_ROWS: usize = 8;
+/// What the Command surface says while the shell waits for the store.
+pub const STORE_WORKING: &str =
+    "working: the store is reading and checking packages (this can take a minute)…";
 /// Most characters a paste may bring the Command input to.
 const QUERY_MAX: usize = 512;
 /// Stacking: windows (frame, then content above it), rail, Command.
@@ -142,8 +149,16 @@ impl Layout {
 }
 
 /// The rail: `tasks` segments from the top, `current` lit in its task
-/// colour, the others in `line.strong`.
-pub fn draw_rail(c: &mut Canvas<'_>, t: &Tokens, scale: f32, tasks: usize, current: usize) {
+/// colour, the others in `line.strong`; with `mark`, a short segment at
+/// its foot in `state.info` (unread notifications).
+pub fn draw_rail(
+    c: &mut Canvas<'_>,
+    t: &Tokens,
+    scale: f32,
+    tasks: usize,
+    current: usize,
+    mark: bool,
+) {
     let s = Scale(scale);
     let (w, h) = (c.width(), c.height());
     c.fill(Rect::new(0, 0, w, h), Paint::from(&t.surface.sunken));
@@ -157,6 +172,13 @@ pub fn draw_rail(c: &mut Canvas<'_>, t: &Tokens, scale: f32, tasks: usize, curre
             t.line.strong
         };
         c.fill(Rect::new(0, r.y, w, r.h), Paint::from(&color));
+    }
+    if mark {
+        let side = s.px(SEGMENT / 4.0);
+        c.fill(
+            Rect::new(0, h - s.px(t.space[5]) - side, w, side),
+            Paint::from(&t.state.info),
+        );
     }
 }
 
@@ -662,6 +684,21 @@ pub trait Host {
     fn save_settings(&mut self, text: &str) {
         let _ = text;
     }
+    /// Whether a password is set (M17): only then does the screen lock.
+    fn has_password(&mut self) -> bool {
+        false
+    }
+    /// Whether `entry` is the password.
+    fn check_password(&mut self, entry: &str) -> bool {
+        let _ = entry;
+        false
+    }
+    /// Keeps a new password (its salted hash), or none; why not, if it
+    /// could not be kept.
+    fn set_password(&mut self, new: Option<&str>) -> Result<(), String> {
+        let _ = new;
+        Err(String::from("this host keeps no password"))
+    }
 }
 
 /// A host without apps (the development window, tests).
@@ -696,6 +733,9 @@ enum Panel {
     Command,
     /// The switcher: the window list is the MRU order when it opened.
     Switcher(Vec<WinId>),
+    /// `vros password` asking in the Command surface; what is typed is
+    /// shown as dots.
+    Password(lock::Ask),
 }
 
 /// An opacity fade of the panel.
@@ -811,6 +851,8 @@ pub struct Shell<'a> {
     walls_shown: Vec<u32>,
     /// The theme's icons (from its package).
     icons: Icons<&'a [u8]>,
+    /// The clock, notifications and the lock (M17).
+    ev: everyday::Everyday,
 }
 
 impl<'a> Shell<'a> {
@@ -886,6 +928,7 @@ impl<'a> Shell<'a> {
             wall_job: None,
             walls_shown: Vec::new(),
             icons: Icons::new(&[]),
+            ev: everyday::Everyday::default(),
         };
         for at in outputs {
             shell.add_screen(p, at)?;
@@ -1012,6 +1055,7 @@ impl<'a> Shell<'a> {
         for id in retired {
             let _ = p.destroy_surface(id);
         }
+        self.everyday_outputs(p);
         self.set_wallpaper(p, wallpaper);
     }
 
@@ -1195,6 +1239,7 @@ impl<'a> Shell<'a> {
         for id in retired {
             let _ = p.destroy_surface(id);
         }
+        self.everyday_outputs(p);
         self.unsettled = true;
     }
 
@@ -1341,6 +1386,7 @@ impl<'a> Shell<'a> {
     fn draw_rails(&mut self, p: &mut dyn Platform) {
         let t = &self.tokens;
         let tasks = self.model.tasks.len();
+        let mark = self.ev_unread();
         for s in &self.screens {
             let layout = Layout::new(t, &s.at.output);
             let scale = s.at.output.scale;
@@ -1348,7 +1394,7 @@ impl<'a> Shell<'a> {
             let _ = p.draw(
                 s.rail,
                 &[Rect::new(0, 0, layout.rail.w, layout.rail.h)],
-                &mut |c| draw_rail(c, t, scale, tasks, lit),
+                &mut |c| draw_rail(c, t, scale, tasks, lit, mark),
             );
             let _ = p.place(
                 s.rail,
@@ -1366,6 +1412,14 @@ impl<'a> Shell<'a> {
     fn rows(&self) -> Vec<Row> {
         match &self.panel {
             Panel::Closed => Vec::new(),
+            Panel::Password(a) if a.said.is_empty() => Vec::new(),
+            Panel::Password(a) => alloc::vec![Row {
+                group: None,
+                name: a.said.clone(),
+                detail: String::new(),
+                hue: None,
+                icon: None,
+            }],
             Panel::Command if self.answer.is_some() => self
                 .answer
                 .iter()
@@ -1576,20 +1630,27 @@ impl<'a> Shell<'a> {
 
     fn draw_panel(&mut self, p: &mut dyn Platform) -> Result<(), Error> {
         let rows = self.rows();
-        let placeholder = match self.panel {
+        let placeholder = match &self.panel {
             Panel::Switcher(_) => SWITCHER_PLACEHOLDER,
+            Panel::Password(a) => a.prompt(),
             _ => PLACEHOLDER,
+        };
+        // A password being typed shows as dots.
+        let dots = match &self.panel {
+            Panel::Password(a) => Some(lock::dots(a.entry.chars().count())),
+            _ => None,
         };
         let scale = self.output.scale;
         let (t, fonts, raster, icons) =
             (&self.tokens, &self.fonts, &mut self.raster, &mut self.icons);
         // An answer has no selection.
-        let selected = if self.answer.is_some() && self.panel == Panel::Command {
+        let selected = if (self.answer.is_some() && self.panel == Panel::Command) || dots.is_some()
+        {
             usize::MAX
         } else {
             self.selected
         };
-        let (query, task) = (&self.query, self.model.task().hue);
+        let (query, task) = (dots.as_ref().unwrap_or(&self.query), self.model.task().hue);
         let r = self.panel_rect;
         p.draw(self.panel_surface, &[Rect::new(0, 0, r.w, r.h)], &mut |c| {
             draw_panel(
@@ -1665,15 +1726,16 @@ impl<'a> Shell<'a> {
         } else {
             None
         };
-        match (own, peek) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [own, peek, self.everyday_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Advances fades; true once everything has come to rest after a
     /// change (the program may then say so, for screenshots).
     pub fn tick(&mut self, p: &mut dyn Platform, now: u64) -> bool {
+        self.everyday_tick(p, now);
         if self.lens.is_none()
             && self.panel == Panel::Closed
             && self.super_down.is_some_and(|t| now >= t + lens::PEEK_NS)
@@ -1728,6 +1790,7 @@ impl<'a> Shell<'a> {
             let top = drawer::text_top(&self.tokens, self.output.scale);
             out.push(Rect::new(r.x, r.y + top, r.w, r.h - top));
         }
+        out.extend(self.lock_live());
         out
     }
 
@@ -1887,6 +1950,7 @@ impl<'a> Shell<'a> {
             self.lens_surface = p.create_surface(o.width, o.height, false).ok();
         }
         self.want_facts = true;
+        self.lens_opened(p);
         self.draw_lens(p);
         if let Some(id) = self.lens_surface {
             let _ = p.place(
@@ -1914,6 +1978,7 @@ impl<'a> Shell<'a> {
     }
 
     fn draw_lens(&mut self, p: &mut dyn Platform) {
+        let clock = self.civil(p.now_ns()).map(|c| c.line());
         let (Some(l), Some(id)) = (self.lens.as_mut(), self.lens_surface) else {
             return;
         };
@@ -1925,6 +1990,7 @@ impl<'a> Shell<'a> {
         }
         let scale = self.output.scale;
         let rail_w = Layout::new(&self.tokens, &self.output).rail.w;
+        let notes = &self.ev.lens_notes;
         let (t, fonts, raster, grid, model, facts) = (
             &self.tokens,
             &self.fonts,
@@ -1935,7 +2001,20 @@ impl<'a> Shell<'a> {
         );
         let full = Rect::new(0, 0, self.output.width as i32, self.output.height as i32);
         let _ = p.draw(id, &[full], &mut |c| {
-            lens::draw(c, t, scale, fonts, raster, grid, rail_w, model, facts, l)
+            lens::draw(
+                c,
+                t,
+                scale,
+                fonts,
+                raster,
+                grid,
+                rail_w,
+                model,
+                facts,
+                l,
+                clock.as_deref(),
+                notes,
+            )
         });
         self.unsettled = true;
     }
@@ -2060,6 +2139,9 @@ impl<'a> Shell<'a> {
     }
 
     fn carry_out(&mut self, p: &mut dyn Platform, host: &mut dyn Host, cmd: &Command) -> Answer {
+        if let Some(answer) = self.everyday_command(p, host, cmd) {
+            return answer;
+        }
         match cmd {
             Command::TaskNew => {
                 let n = self.model.new_task();
@@ -2251,7 +2333,22 @@ impl<'a> Shell<'a> {
                     vros_command::print_scale(mode.refresh_mhz)
                 ))
             }
-            other => host.system(other, &self.model),
+            other => {
+                if matches!(other, Command::Pkg(_) | Command::Rollback(_) | Command::Gc) {
+                    self.working(p);
+                }
+                host.system(other, &self.model)
+            }
+        }
+    }
+
+    /// The store is about to be asked, and the shell waits for it: the
+    /// open Command surface says so first, so a slow source (a USB stick,
+    /// a download) does not look like a freeze.
+    fn working(&mut self, p: &mut dyn Platform) {
+        if self.panel == Panel::Command {
+            self.answer = Some(alloc::vec![String::from(STORE_WORKING)]);
+            let _ = self.draw_panel(p);
         }
     }
 
@@ -2328,6 +2425,7 @@ impl<'a> Shell<'a> {
                 &Command::Svc(verb, svc.name),
             ));
         }
+        out.extend(self.everyday_settings());
         out
     }
 
@@ -2488,7 +2586,8 @@ impl<'a> Shell<'a> {
             // The screen showing the task; a hidden task's windows stay on
             // the screen they were on (or the focused one), transparent.
             let showing = self.screens.iter().position(|s| s.task == ti);
-            let shown = showing.is_some();
+            // A locked screen shows no window.
+            let shown = showing.is_some() && self.ev.lock.is_none();
             for w in &task.windows {
                 seen.push(w.id);
                 let si = showing
@@ -2597,11 +2696,14 @@ impl<'a> Shell<'a> {
         match event {
             Event::Close => return false,
             Event::Key(k) => self.key(p, host, k),
-            Event::Pointer { x, y } => self.pointer(p, x, y),
+            Event::Pointer { x, y } => {
+                self.input_at(p.now_ns());
+                self.pointer(p, x, y)
+            }
             Event::Button {
                 button: 1,
                 pressed: true,
-            } => self.click(p, host),
+            } if !self.locked() => self.click(p, host),
             _ => {}
         }
         true
@@ -2685,6 +2787,11 @@ impl<'a> Shell<'a> {
     }
 
     fn key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, k: Key) {
+        self.input_at(p.now_ns());
+        if self.locked() {
+            self.lock_key(p, host, k);
+            return;
+        }
         let sup = k.modifiers & modifier::SUPER != 0;
         let shift = k.modifiers & modifier::SHIFT != 0;
         let is_super = matches!(k.usage, usage::LEFT_SUPER | usage::RIGHT_SUPER);
@@ -2736,6 +2843,11 @@ impl<'a> Shell<'a> {
             }
             return;
         }
+        if matches!(self.panel, Panel::Password(_)) {
+            self.keep(k.usage);
+            self.password_key(p, host, k);
+            return;
+        }
         if self.panel == Panel::Command {
             self.keep(k.usage);
             self.typing(p, host, k);
@@ -2761,6 +2873,9 @@ impl<'a> Shell<'a> {
     /// why not. Only the focused window's app, and only just after a key
     /// press went to it, so no app reads the clipboard unseen.
     pub fn paste(&self, win: WinId, now: u64) -> Result<&str, &'static str> {
+        if self.locked() {
+            return Err("the screen is locked");
+        }
         if self.panel != Panel::Closed || self.model.focused() != Some(win) {
             return Err("the window does not have the keyboard");
         }
@@ -2834,6 +2949,12 @@ impl<'a> Shell<'a> {
             usage::I => {
                 self.set_panel(p, Panel::Closed);
                 self.open_lens(p, true);
+            }
+            // Lock (DESIGN.md §6); without a password it says why not.
+            usage::ESCAPE => {
+                if let Err((_, why)) = self.execute(p, host, &Command::Lock) {
+                    self.notify(p, "lock", &why);
+                }
             }
             usage::GRAVE => match (&self.drawer, self.model.focused()) {
                 (Some(_), _) => self.close_drawer(p),

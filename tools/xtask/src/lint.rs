@@ -416,6 +416,8 @@ fn host_tests() -> Result<()> {
             "-p",
             "vros-shell",
             "-p",
+            "vros-password",
+            "-p",
             "vros-term",
             "-p",
             "vros-command",

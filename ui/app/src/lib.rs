@@ -156,6 +156,19 @@ impl Window {
         }
     }
 
+    /// Shows a notification (M17): one line, cut at `NOTIFY_MAX` bytes.
+    /// The shell names the app on it and shows at most one a second.
+    pub fn notify(&mut self, text: &str) {
+        let line = text.lines().next().unwrap_or("");
+        let mut end = line.len().min(appproto::NOTIFY_MAX);
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut m = Vec::from(appproto::NOTIFY.to_le_bytes());
+        m.extend_from_slice(&line.as_bytes()[..end]);
+        let _ = sys::channel_send(self.app, &m, &[]);
+    }
+
     /// Asks the shell for the clipboard. Call it on the key press that
     /// pastes: the shell answers only the focused window, just after a
     /// key went to it. The answer comes as [`Input::Pasted`].

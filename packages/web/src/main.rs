@@ -209,6 +209,9 @@ struct Hint {
     h: i32,
 }
 
+/// A load that takes this long ends with a notification (M17).
+const SLOW: std::time::Duration = std::time::Duration::from_secs(3);
+
 struct Browser {
     page: Option<Page>,
     /// Addresses visited, with where they were scrolled to.
@@ -235,7 +238,16 @@ impl Browser {
         self.message = format!("loading {address}…");
         self.mode = Mode::Read;
         w.paint(|p| paint(p, self));
-        match load(address) {
+        let start = std::time::Instant::now();
+        let loaded = load(address);
+        // A slow load: the user may be elsewhere by now, so say it ended.
+        if start.elapsed() >= SLOW {
+            match &loaded {
+                Ok(page) => w.notify(&format!("Loaded: {}", page.doc.title)),
+                Err(e) => w.notify(&format!("Not loaded: {e}")),
+            }
+        }
+        match loaded {
             Ok(page) => {
                 println!(
                     "web: loaded {} (title {}, {} links, {} bytes{}{})",

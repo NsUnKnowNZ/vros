@@ -42,6 +42,15 @@ fn every_form_round_trips() {
         "vros copy /media/stick/data.bin /volume/home/data.bin",
         "vros clip",
         "vros clip clear",
+        "vros clock",
+        "vros clock offset +02:00",
+        "vros clock offset -03:30",
+        "vros notify the download is done",
+        "vros notifications",
+        "vros lock",
+        "vros lock after 10",
+        "vros password",
+        "vros password --off",
     ] {
         round_trip(line);
     }

@@ -214,6 +214,9 @@ struct Apps {
     /// The store's apps may have changed (a package command ran): Command
     /// asks it again (M16).
     apps_changed: bool,
+    /// The password's record once its file was read (`Some(None)`: none
+    /// is set).
+    password: Option<Option<vros_password::Record>>,
 }
 
 /// An installed app's program: image, its length, where it comes from,
@@ -246,6 +249,8 @@ enum AppMessage {
     Copy(String),
     /// It asks for the clipboard.
     Paste,
+    /// A notification's text (M17).
+    Notify(String),
 }
 
 /// Most bytes one `mo_read` or `mo_write` moves.
@@ -604,6 +609,9 @@ impl Apps {
                                 }
                             }
                             appproto::PASTE => out.push(AppMessage::Paste),
+                            appproto::NOTIFY => out.push(AppMessage::Notify(
+                                String::from_utf8_lossy(body).into_owned(),
+                            )),
                             _ => {}
                         }
                     }
@@ -1604,6 +1612,33 @@ fn read_file(path: &str) -> Result<Vec<u8>, Error> {
     result.map(|()| out)
 }
 
+impl Apps {
+    /// The password's record, read from its file once the volume is
+    /// there (and kept: only `vros password` changes it).
+    fn password(&mut self) -> Option<vros_password::Record> {
+        if let Some(known) = &self.password {
+            return known.clone();
+        }
+        let record = match read_file(vros_password::FILE) {
+            Ok(bytes) => {
+                let record = vros_password::Record::parse(&String::from_utf8_lossy(&bytes));
+                if record.is_none() {
+                    println!(
+                        "shell: {} is not a password record: no password is set",
+                        vros_password::FILE
+                    );
+                }
+                record
+            }
+            // No volume yet: asked again later.
+            Err(Error::NotFound) if vros_rt::fs::stat(b"volume").is_err() => return None,
+            Err(_) => None,
+        };
+        self.password = Some(record.clone());
+        record
+    }
+}
+
 impl Host for Apps {
     fn launch(&mut self, app: &App, task: usize, win: WinId, args: &[String]) -> bool {
         match self.start(app, task, win, args) {
@@ -1873,6 +1908,53 @@ impl Host for Apps {
             None => println!("shell: command: {line}"),
             Some(why) => println!("shell: command failed: {line}: {why}"),
         }
+    }
+
+    fn has_password(&mut self) -> bool {
+        self.password().is_some()
+    }
+
+    fn check_password(&mut self, entry: &str) -> bool {
+        let Some(record) = self.password() else {
+            return false;
+        };
+        let start = clock_ns();
+        let right = record.matches(entry);
+        println!(
+            "shell: password checked in {} ms: {}",
+            (clock_ns() - start) / 1_000_000,
+            if right { "right" } else { "wrong" }
+        );
+        right
+    }
+
+    fn set_password(&mut self, new: Option<&str>) -> Result<(), String> {
+        let path = vros_password::FILE;
+        let Some(new) = new else {
+            return match vros_rt::fs::remove(path.trim_start_matches('/').as_bytes(), false) {
+                Ok(()) | Err(Error::NotFound) => {
+                    self.password = Some(None);
+                    println!("shell: password removed ({path})");
+                    Ok(())
+                }
+                Err(e) => Err(format!("{path}: {}", e.describe())),
+            };
+        };
+        let mut salt = [0u8; vros_password::SALT];
+        sys::random_get(&mut salt).map_err(|e| format!("no random salt: {}", e.describe()))?;
+        let start = clock_ns();
+        let record =
+            vros_password::Record::new(new, salt).map_err(|e| format!("cannot hash it: {e:?}"))?;
+        let ms = (clock_ns() - start) / 1_000_000;
+        match vros_rt::fs::mkdir(b"volume/etc") {
+            Ok(()) | Err(Error::AlreadyExists) => {}
+            Err(e) => return Err(format!("/volume/etc: {}", e.describe())),
+        }
+        write_file(path, record.to_text().as_bytes())
+            .map_err(|e| format!("{path}: {}", e.describe()))?;
+        println!("shell: password kept in {path} (Argon2id, hashed in {ms} ms)");
+        self.password = Some(Some(record));
+        Ok(())
     }
 
     fn save_settings(&mut self, text: &str) {
@@ -2158,6 +2240,7 @@ fn run() -> Result<(), &'static str> {
         loaded: BTreeMap::new(),
         quiet: false,
         apps_changed: false,
+        password: None,
     };
     let start = clock_ns();
     let (tokens, wallpaper, package) = match apps.read_theme(THEME) {
@@ -2187,6 +2270,19 @@ fn run() -> Result<(), &'static str> {
         .map_err(|_| "cannot make surfaces")?;
     shell.set_wallpaper(&mut p, wallpaper);
     shell.set_icons(package);
+    // The wall clock, read once: it runs with the monotonic one (M17).
+    let wall = vros_rt::wall_ns();
+    shell.set_wall(wall.map(|ns| (ns / 1_000_000_000) as i64), clock_ns());
+    // A machine with a password shows the lock before any window. The
+    // password is on the root volume; if that is not there yet, this is
+    // asked again when it is (with the settings).
+    let mut password_asked = vros_rt::fs::stat(b"volume").is_ok();
+    if password_asked {
+        shell.start_locked(&mut p, &mut apps);
+        if shell.locked() {
+            println!("shell: a password is set: starting locked");
+        }
+    }
     p.request_frame();
     let mut shown = false;
     let mut settled = 0u32;
@@ -2202,6 +2298,13 @@ fn run() -> Result<(), &'static str> {
             && now >= at
         {
             settings_at = if apply_settings(&mut shell, &mut p, &mut apps) {
+                if !password_asked {
+                    password_asked = true;
+                    shell.start_locked(&mut p, &mut apps);
+                    if shell.locked() {
+                        println!("shell: a password is set: locked");
+                    }
+                }
                 None
             } else if now >= until {
                 println!("shell: no root volume: settings are not read or kept");
@@ -2317,6 +2420,15 @@ fn run() -> Result<(), &'static str> {
                                     }
                                     apps.answer_paste(win, answer);
                                 }
+                                AppMessage::Notify(text) => {
+                                    let shown = shell.notify_from(&mut p, win, &text);
+                                    println!(
+                                        "shell: window {} notified{}: {}",
+                                        win.0,
+                                        if shown { "" } else { " (not shown)" },
+                                        text.lines().next().unwrap_or("")
+                                    );
+                                }
                             }
                         }
                     }
@@ -2365,6 +2477,10 @@ fn run() -> Result<(), &'static str> {
             }
             next_stats = now + STATS_NS;
         }
+        if shell.idle_lock_due(now) {
+            println!("shell: no key for the set time: locking");
+            let _ = shell.execute(&mut p, &mut apps, &Command::Lock);
+        }
         say_settled |= shell.tick(&mut p, now);
         for output in shell.take_walls_shown() {
             println!(
@@ -2405,6 +2521,21 @@ fn run() -> Result<(), &'static str> {
                 drawer
             } else {
                 format!("{drawer}, settings {found:?}")
+            };
+            let drawer = match shell.lock_state() {
+                Some((typed, wrong)) => {
+                    format!("{drawer}, locked ({typed} typed, {wrong} wrong)")
+                }
+                None => drawer,
+            };
+            let drawer = match shell.asking() {
+                Some((what, typed)) => format!("{drawer}, asking {what:?} ({typed} typed)"),
+                None => drawer,
+            };
+            let drawer = match (shell.note_shown(), shell.unread()) {
+                (true, n) => format!("{drawer}, notification shown ({n} unread)"),
+                (false, 0) => drawer,
+                (false, n) => format!("{drawer}, {n} unread"),
             };
             // With more than one output: each one's task, size and scale.
             let screens = shell.screens();

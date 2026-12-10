@@ -196,6 +196,25 @@ pub enum Command {
     Clip,
     /// Empties the clipboard.
     ClipClear,
+    /// The local time and date (M17).
+    Clock,
+    /// Sets local time's offset from UTC, in minutes east (`+02:00` is
+    /// 120).
+    ClockOffset(i32),
+    /// Shows a notification: one line of text, at most [`NOTIFY_MAX`]
+    /// bytes.
+    Notify(String),
+    /// The notifications kept, the newest first.
+    Notifications,
+    /// Locks the screen (`Super+Escape`); needs a password to be set.
+    Lock,
+    /// Locks after this many minutes without a key (0: never).
+    LockAfter(u32),
+    /// Asks for a new password in the Command surface (`off`: removes
+    /// it).
+    Password {
+        off: bool,
+    },
     /// Sets output `output`'s mode (refresh in millihertz; `None` keeps
     /// the rate).
     DisplayMode {
@@ -460,6 +479,37 @@ pub fn parse_target(w: &str) -> Result<Target, &'static str> {
         name: name.into(),
         nth,
     })
+}
+
+/// Most bytes of a notification's text.
+pub const NOTIFY_MAX: usize = 200;
+
+/// Parses an offset from UTC such as `+02:00` or `-03:30` into minutes
+/// east (from -12:00 to +14:00).
+pub fn parse_offset(w: &str) -> Option<i32> {
+    let (sign, rest) = match w.as_bytes().first()? {
+        b'+' => (1, &w[1..]),
+        b'-' => (-1, &w[1..]),
+        _ => return None,
+    };
+    let (h, m) = rest.split_once(':')?;
+    if h.len() != 2 || m.len() != 2 {
+        return None;
+    }
+    let (h, m) = (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?);
+    let minutes = sign * (h * 60 + m);
+    (m < 60 && (-720..=840).contains(&minutes)).then_some(minutes)
+}
+
+/// Minutes east of UTC as `+02:00`.
+pub fn print_offset(minutes: i32) -> String {
+    let a = minutes.unsigned_abs();
+    alloc::format!(
+        "{}{:02}:{:02}",
+        if minutes < 0 { '-' } else { '+' },
+        a / 60,
+        a % 60
+    )
 }
 
 /// Parses a CPU list such as `0-1,3` into a mask.
@@ -728,6 +778,55 @@ impl Command {
                     return w.err("expected list, check, install or use");
                 }
             },
+            "clock" => match w.words.get(w.at).copied() {
+                None => Command::Clock,
+                Some("offset") => {
+                    w.at += 1;
+                    match parse_offset(w.next("an offset from UTC such as +02:00")?) {
+                        Some(minutes) => Command::ClockOffset(minutes),
+                        None => {
+                            w.at -= 1;
+                            return w.err("expected an offset from -12:00 to +14:00");
+                        }
+                    }
+                }
+                Some(_) => return w.err("expected offset, or nothing"),
+            },
+            "notify" => {
+                let text = w.words[w.at..].join(" ");
+                w.at = w.words.len();
+                if text.is_empty() {
+                    return w.err("expected the text to show");
+                }
+                if text.len() > NOTIFY_MAX {
+                    w.at -= 1;
+                    return w.err("a notification is at most 200 bytes");
+                }
+                Command::Notify(text)
+            }
+            "notifications" => Command::Notifications,
+            "lock" => match w.words.get(w.at).copied() {
+                None => Command::Lock,
+                Some("after") => {
+                    w.at += 1;
+                    match w.next("minutes, such as 10 (0: never)")?.parse::<u32>() {
+                        Ok(n) if n <= 1440 => Command::LockAfter(n),
+                        _ => {
+                            w.at -= 1;
+                            return w.err("expected minutes from 0 (never) to 1440");
+                        }
+                    }
+                }
+                Some(_) => return w.err("expected after, or nothing"),
+            },
+            "password" => match w.words.get(w.at).copied() {
+                None => Command::Password { off: false },
+                Some("--off") => {
+                    w.at += 1;
+                    Command::Password { off: true }
+                }
+                Some(_) => return w.err("expected --off, or nothing"),
+            },
             "clip" => match w.words.get(w.at).copied() {
                 None => Command::Clip,
                 Some("clear") => {
@@ -872,6 +971,8 @@ impl Command {
                 | Command::ThemeList
                 | Command::Settings
                 | Command::Clip
+                | Command::Clock
+                | Command::Notifications
                 | Command::ThemeCheck(_)
                 | Command::Generations
                 | Command::SvcList
@@ -927,6 +1028,14 @@ impl fmt::Display for Command {
             Command::Settings => write!(f, "vros settings"),
             Command::Clip => write!(f, "vros clip"),
             Command::ClipClear => write!(f, "vros clip clear"),
+            Command::Clock => write!(f, "vros clock"),
+            Command::ClockOffset(m) => write!(f, "vros clock offset {}", print_offset(*m)),
+            Command::Notify(text) => write!(f, "vros notify {text}"),
+            Command::Notifications => write!(f, "vros notifications"),
+            Command::Lock => write!(f, "vros lock"),
+            Command::LockAfter(n) => write!(f, "vros lock after {n}"),
+            Command::Password { off: false } => write!(f, "vros password"),
+            Command::Password { off: true } => write!(f, "vros password --off"),
             Command::Close(None) => write!(f, "vros close"),
             Command::Close(Some(t)) => write!(f, "vros close {t}"),
             Command::ThemeCheck(dir) => write!(f, "vros theme check {dir}"),

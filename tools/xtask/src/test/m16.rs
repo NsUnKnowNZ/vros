@@ -118,6 +118,9 @@ const PAGE2: &str = "<html><head><title>Second page</title></head><body><h2>Seco
 <p>Sent in chunks. <a href=\"/\">Back to the start</a>.</p></body></html>";
 
 /// Serves [`INDEX`] and [`PAGE2`] on a free port of 127.0.0.1; the port.
+const SLOW: &str = "<html><head><title>Slow page</title></head><body>\
+<p>It took a while.</p></body></html>";
+
 pub(super) fn web_server() -> Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("cannot listen: {e}"))?;
     let port = listener.local_addr().map_err(|e| format!("{e}"))?.port();
@@ -150,6 +153,14 @@ pub(super) fn web_server() -> Result<u16> {
                         a.push_str(&format!("{:x}\r\n{}\r\n", part.len(), String::from_utf8_lossy(part)));
                     }
                     a + "0\r\n\r\n"
+                }
+                // A slow server (M17: web says when such a load ends).
+                "/slow.html" => {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SLOW}",
+                        SLOW.len()
+                    )
                 }
                 _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
             };

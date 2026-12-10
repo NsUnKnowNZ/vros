@@ -76,6 +76,11 @@ struct Apps {
     system: Vec<String>,
     /// Settings files kept.
     saved: Vec<String>,
+    /// The password kept (M17), and how often one was checked.
+    password: Option<String>,
+    checked: u32,
+    /// Commands may fail (tests of refusals).
+    may_fail: bool,
 }
 
 impl Host for Apps {
@@ -99,8 +104,19 @@ impl Host for Apps {
         Ok("done".into())
     }
     fn ran(&mut self, line: &str, failed: Option<&str>) {
-        assert_eq!(failed, None, "{line}");
+        assert!(failed.is_none() || self.may_fail, "{line}: {failed:?}");
         self.ran.push(line.into());
+    }
+    fn has_password(&mut self) -> bool {
+        self.password.is_some()
+    }
+    fn check_password(&mut self, entry: &str) -> bool {
+        self.checked += 1;
+        self.password.as_deref() == Some(entry)
+    }
+    fn set_password(&mut self, new: Option<&str>) -> Result<(), String> {
+        self.password = new.map(String::from);
+        Ok(())
     }
     fn services(&mut self) -> Vec<Service> {
         let off = self
@@ -580,8 +596,8 @@ fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
     let mut s = start(&mut p);
     tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
     type_any(&mut s, &mut p, &mut h, ":");
-    // The panels, then the theme, the one output's scale and the one
-    // service.
+    // The panels, then the theme, the one output's scale, the one
+    // service, the clock's offset and the idle lock.
     assert_eq!(
         s.results(),
         [
@@ -591,7 +607,9 @@ fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
             Item::Panel(3),
             Item::Setting(0),
             Item::Setting(1),
-            Item::Setting(2)
+            Item::Setting(2),
+            Item::Setting(3),
+            Item::Setting(4)
         ]
     );
     let names: Vec<String> = s.rows().into_iter().map(|r| r.name).collect();
@@ -604,7 +622,8 @@ fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
             "services",
             "theme  base",
             "display 0 scale  1",
-            "service net  on"
+            "service net  on",
+            "clock offset  +00:00"
         ]
     );
     // `:net` offers the network panel first; Enter shows it.
@@ -635,7 +654,7 @@ fn colon_lists_settings_enter_edits_one_and_the_change_is_kept() {
     // `vros settings` answers the same list as a table.
     let table = s.execute(&mut p, &mut h, &Command::Settings).unwrap();
     assert!(
-        table.contains("service net      off   vros svc off net"),
+        table.contains("service net      off     vros svc off net"),
         "{table}"
     );
     // At start the file's commands run again (the theme in use is skipped);
@@ -769,4 +788,242 @@ fn the_clipboard_is_given_only_to_the_window_a_key_just_went_to() {
         "the clipboard is empty"
     );
     assert_eq!(s.clipboard(), "");
+}
+
+/// Lets fades end and the shell come to rest at the platform's time.
+fn rest(s: &mut Shell<'_>, p: &mut Fake) {
+    p.now += 1_000_000_000;
+    let now = p.now;
+    while s.tick(p, now) {}
+    s.tick(p, now);
+}
+
+fn run(s: &mut Shell<'_>, p: &mut Fake, h: &mut Apps, line: &str) -> Answer {
+    s.execute(p, h, &Command::parse(line).unwrap())
+}
+
+#[test]
+fn the_clock_is_the_wall_clock_plus_the_offset_setting() {
+    let mut p = fake();
+    let mut h = Apps {
+        may_fail: true,
+        ..Apps::default()
+    };
+    let mut s = start(&mut p);
+    assert!(
+        run(&mut s, &mut p, &mut h, "vros clock").is_err(),
+        "no time"
+    );
+    // 2026-12-10 12:05:30 UTC, read when the monotonic clock said 2 s.
+    s.set_wall(Some(1_796_904_330), 2_000_000_000);
+    p.now = 2_000_000_000;
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros clock").unwrap(),
+        "12:05  Thu 10 Dec 2026  UTC+00:00"
+    );
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros clock offset +02:00").unwrap(),
+        "local time is UTC+02:00: 14:05  Thu 10 Dec"
+    );
+    assert!(h.saved.last().unwrap().contains("utc_offset = \"+02:00\""));
+    // Ten hours on, it is the next day.
+    p.now += 10 * 3600 * 1_000_000_000;
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros clock").unwrap(),
+        "00:05  Fri 11 Dec 2026  UTC+02:00"
+    );
+    let rows = settings::table(&s.setting_list(&mut h));
+    assert!(rows.contains("vros clock offset +02:00"), "{rows}");
+    assert!(rows.contains("vros lock after 0"), "{rows}");
+}
+
+#[test]
+fn a_notification_shows_for_five_seconds_marks_the_rail_and_is_kept() {
+    let mut p = fake();
+    let mut h = Apps {
+        may_fail: true,
+        ..Apps::default()
+    };
+    let mut s = start(&mut p);
+    s.set_wall(Some(1_796_904_330), 0);
+    rest(&mut s, &mut p);
+    assert_eq!(s.deadline(p.now), None, "idle: nothing to wait for");
+    run(&mut s, &mut p, &mut h, "vros notify the page is there").unwrap();
+    let until = p.now + notes::SHOW_NS;
+    assert!(s.note_shown());
+    assert_eq!(s.unread(), 1);
+    // The card: top right of the output, over the windows.
+    let card = p.placed.values().find(|pl| pl.z == 1800).copied().unwrap();
+    assert_eq!((card.x, card.y), (1280 - 16 - 360, 16));
+    // A second one within the second is refused and counted.
+    assert!(run(&mut s, &mut p, &mut h, "vros notify too soon").is_err());
+    // One deadline for its end; then it is gone and nothing is waited for.
+    rest(&mut s, &mut p);
+    assert_eq!(s.deadline(p.now), Some(until));
+    p.now = until;
+    rest(&mut s, &mut p);
+    assert!(!s.note_shown());
+    assert!(!p.placed.values().any(|pl| pl.z == 1800));
+    assert_eq!(s.deadline(p.now), None);
+    // An app's notification names its window.
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    assert!(s.notify_from(&mut p, WinId(1), "done\nsecond line"));
+    let kept = run(&mut s, &mut p, &mut h, "vros notifications").unwrap();
+    assert_eq!(
+        kept,
+        "12:05  task1/term  done\n12:05  vros notify  the page is there"
+    );
+    // The Lens lists the unread ones; they are read from then on.
+    assert_eq!(s.unread(), 2);
+    tap(&mut s, &mut p, &mut h, usage::I, modifier::SUPER, None);
+    assert_eq!(s.unread(), 0);
+    assert_eq!(s.ev.lens_notes.len(), 2);
+    tap(&mut s, &mut p, &mut h, usage::ESCAPE, 0, None);
+    tap(&mut s, &mut p, &mut h, usage::I, modifier::SUPER, None);
+    assert!(s.ev.lens_notes.is_empty());
+}
+
+#[test]
+fn a_password_is_asked_twice_and_nothing_typed_is_shown() {
+    let mut p = fake();
+    let mut h = Apps {
+        may_fail: true,
+        ..Apps::default()
+    };
+    let mut s = start(&mut p);
+    // No password: the screen does not lock, and says why.
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros lock").unwrap_err().1,
+        "no password is set: vros password sets one"
+    );
+    tap(&mut s, &mut p, &mut h, usage::ESCAPE, modifier::SUPER, None);
+    assert!(!s.locked());
+    assert!(s.note_shown(), "Super+Escape says why it did not lock");
+    assert!(run(&mut s, &mut p, &mut h, "vros password --off").is_err());
+    run(&mut s, &mut p, &mut h, "vros password").unwrap();
+    assert_eq!(s.asking(), Some(("New password", 0)));
+    type_text(&mut s, &mut p, &mut h, "abc");
+    assert_eq!(s.asking(), Some(("New password", 3)));
+    assert_eq!(s.query(), "", "what is typed is not the query");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.rows()[0].name, "too short: at least 4 characters");
+    type_text(&mut s, &mut p, &mut h, "hunter");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.asking(), Some(("New password again", 0)));
+    type_text(&mut s, &mut p, &mut h, "hunted");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.asking(), Some(("New password", 0)));
+    assert_eq!(h.password, None);
+    for _ in 0..2 {
+        type_text(&mut s, &mut p, &mut h, "hunter");
+        tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    }
+    assert_eq!(h.password.as_deref(), Some("hunter"));
+    assert_eq!(s.asking(), None);
+    assert!(s.command_open());
+    assert_eq!(
+        s.rows()[0].name,
+        "the password is set: Super+Escape locks the screen"
+    );
+    assert!(h.keys.is_empty(), "no key of it went to an app");
+    // Changing it asks for the current one first; a wrong one waits.
+    run(&mut s, &mut p, &mut h, "vros password --off").unwrap();
+    assert_eq!(s.asking(), Some(("Current password", 0)));
+    type_text(&mut s, &mut p, &mut h, "wrong");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.rows()[0].name, "wrong password; next try in 1 s");
+    type_text(&mut s, &mut p, &mut h, "hunter");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.rows()[0].name, "next try in 1 s");
+    assert_eq!(h.checked, 1, "not even checked while waiting");
+    p.now += lock::WAIT_NS;
+    type_text(&mut s, &mut p, &mut h, "hunter");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(h.password, None);
+    assert_eq!(
+        s.rows()[0].name,
+        "the password is off: the screen no longer locks"
+    );
+}
+
+#[test]
+fn a_locked_screen_shows_no_window_and_passes_no_key_until_the_password() {
+    let mut p = fake();
+    let mut h = Apps {
+        password: Some("hunter".into()),
+        ..Apps::default()
+    };
+    let mut s = start(&mut p);
+    s.set_wall(Some(1_796_904_330), 0);
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    let win = WinId(1);
+    assert!(s.copy("secret".into()));
+    type_text(&mut s, &mut p, &mut h, "a");
+    assert_eq!(h.keys.len(), 1);
+    tap(&mut s, &mut p, &mut h, usage::ESCAPE, modifier::SUPER, None);
+    assert!(s.locked());
+    assert_eq!(h.ran.last().unwrap(), "vros lock");
+    assert!(!h.arranged[&win].shown, "the window is hidden");
+    // The card: centred, over everything but the pointer.
+    let card = p.placed.values().find(|pl| pl.z == 2500).copied().unwrap();
+    assert_eq!(card.x, (1280 - 360) / 2);
+    assert_eq!(s.live_regions().len(), 1, "its clock changes by itself");
+    // The clock on it changes at the next whole minute (12:05:30 now).
+    rest(&mut s, &mut p);
+    assert_eq!(s.deadline(p.now), Some(30_000_000_000));
+    // Keys go to the password line only; Super combinations do nothing.
+    type_text(&mut s, &mut p, &mut h, "wrong");
+    assert_eq!(s.lock_state(), Some((5, 0)));
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    assert!(!s.command_open());
+    tap(&mut s, &mut p, &mut h, usage::I, modifier::SUPER, None);
+    assert!(!s.lens_open());
+    assert_eq!(h.keys.len(), 1, "no key reached the app");
+    assert!(s.paste(win, p.now).is_err(), "nor the clipboard");
+    // Space and i were typed into the line too (7 characters).
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert_eq!(s.lock_state(), Some((0, 1)));
+    assert!(s.locked());
+    // The right password during the wait is not taken.
+    type_text(&mut s, &mut p, &mut h, "hunter");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(s.locked());
+    assert_eq!(h.checked, 1);
+    // A notification while locked shows no card.
+    assert!(s.notify(&mut p, "store", "installed edit"));
+    assert!(!s.note_shown());
+    assert_eq!(s.unread(), 1);
+    // After the wait it unlocks, and the window is back.
+    p.now += lock::WAIT_NS;
+    tap(&mut s, &mut p, &mut h, usage::ESCAPE, 0, None);
+    type_text(&mut s, &mut p, &mut h, "hunter");
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(!s.locked());
+    assert!(h.arranged[&win].shown);
+    assert!(!p.placed.values().any(|pl| pl.z == 2500));
+    type_text(&mut s, &mut p, &mut h, "b");
+    assert_eq!(h.keys.len(), 2);
+    // Without a key for the set time, the idle lock is due.
+    run(&mut s, &mut p, &mut h, "vros lock after 2").unwrap();
+    assert!(h.saved.last().unwrap().contains("lock_after_minutes = 2"));
+    let set = p.now;
+    rest(&mut s, &mut p);
+    assert_eq!(s.deadline(p.now), Some(set + 120_000_000_000));
+    assert!(!s.idle_lock_due(set + 119_000_000_000));
+    p.now += 60_000_000_000;
+    type_text(&mut s, &mut p, &mut h, "c");
+    assert!(
+        !s.idle_lock_due(p.now + 119_000_000_000),
+        "a key re-arms it"
+    );
+    p.now += 120_000_000_000;
+    assert!(s.idle_lock_due(p.now));
+    run(&mut s, &mut p, &mut h, "vros lock").unwrap();
+    assert!(s.locked());
+    assert!(!s.idle_lock_due(p.now + 1_000_000_000_000));
+    // A machine with a password starts locked.
+    let mut p2 = fake();
+    let mut s2 = start(&mut p2);
+    s2.start_locked(&mut p2, &mut h);
+    assert!(s2.locked());
 }

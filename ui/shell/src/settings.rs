@@ -27,6 +27,10 @@ pub struct Settings {
     pub volume: Option<u32>,
     /// Services turned on (true) or off (false) by name.
     pub services: BTreeMap<String, bool>,
+    /// Local time's offset from UTC, minutes east (M17).
+    pub utc_offset: Option<i32>,
+    /// Minutes without a key before the screen locks (0: never).
+    pub lock_after: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +38,8 @@ pub struct Settings {
 struct FileForm {
     theme: Option<String>,
     volume: Option<u32>,
+    utc_offset: Option<String>,
+    lock_after_minutes: Option<u32>,
     #[serde(default)]
     scale: BTreeMap<String, f64>,
     #[serde(default)]
@@ -53,6 +59,19 @@ impl Settings {
             && v > 100
         {
             return Err(alloc::format!("volume = {v}: expected 0 to 100"));
+        }
+        if let Some(o) = &f.utc_offset {
+            s.utc_offset = Some(vros_command::parse_offset(o).ok_or_else(|| {
+                alloc::format!("utc_offset = \"{o}\": expected -12:00 to +14:00")
+            })?);
+        }
+        if let Some(n) = f.lock_after_minutes {
+            if n > 1440 {
+                return Err(alloc::format!(
+                    "lock_after_minutes = {n}: expected 0 (never) to 1440"
+                ));
+            }
+            s.lock_after = Some(n);
         }
         for (output, scale) in f.scale {
             let n: u32 = output
@@ -94,6 +113,12 @@ impl Settings {
         if let Some(v) = self.volume {
             let _ = writeln!(out, "volume = {v}");
         }
+        if let Some(m) = self.utc_offset {
+            let _ = writeln!(out, "utc_offset = \"{}\"", vros_command::print_offset(m));
+        }
+        if let Some(n) = self.lock_after {
+            let _ = writeln!(out, "lock_after_minutes = {n}");
+        }
         if !self.scales.is_empty() {
             out.push_str("\n[scale]\n");
             for (n, s) in &self.scales {
@@ -124,6 +149,8 @@ impl Settings {
             Command::AudioVolume { target, percent } if target == "master" => {
                 self.volume.replace(*percent) != Some(*percent)
             }
+            Command::ClockOffset(m) => self.utc_offset.replace(*m) != Some(*m),
+            Command::LockAfter(n) => self.lock_after.replace(*n) != Some(*n),
             Command::Svc(verb @ (SvcVerb::On | SvcVerb::Off), name) => {
                 let on = *verb == SvcVerb::On;
                 self.services.insert(name.clone(), on) != Some(on)
@@ -133,7 +160,8 @@ impl Settings {
     }
 
     /// The commands that set these values, in the order they run at
-    /// start (services first, then the theme, scales and volume).
+    /// start (services first, then the theme, scales, volume, the clock's
+    /// offset and the idle lock).
     pub fn commands(&self) -> Vec<Command> {
         let mut out: Vec<Command> = self
             .services
@@ -156,6 +184,8 @@ impl Settings {
             target: "master".into(),
             percent,
         }));
+        out.extend(self.utc_offset.map(Command::ClockOffset));
+        out.extend(self.lock_after.map(Command::LockAfter));
         out
     }
 }
@@ -259,8 +289,16 @@ mod tests {
         assert!(s.record(&set("vros svc off net")));
         assert!(!s.record(&set("vros svc log net")));
         assert!(!s.record(&set("vros ps")));
+        assert!(s.record(&set("vros clock offset +02:00")));
+        assert!(s.record(&set("vros lock after 10")));
+        assert!(!s.record(&set("vros lock")));
         let text = s.to_toml();
-        assert!(text.contains("theme = \"paper\"\nvolume = 40\n"), "{text}");
+        assert!(
+            text.contains(
+                "theme = \"paper\"\nvolume = 40\nutc_offset = \"+02:00\"\nlock_after_minutes = 10\n"
+            ),
+            "{text}"
+        );
         assert!(text.contains("[scale]\n0 = 2.0\n1 = 1.25\n"), "{text}");
         assert!(text.contains("[services]\nnet = \"off\"\n"), "{text}");
         assert_eq!(Settings::parse(&text).unwrap(), s);
@@ -273,6 +311,8 @@ mod tests {
                 "vros display 0 scale 2",
                 "vros display 1 scale 1.25",
                 "vros audio volume master 40%",
+                "vros clock offset +02:00",
+                "vros lock after 10",
             ]
         );
     }
@@ -281,6 +321,14 @@ mod tests {
     fn bad_values_name_the_key() {
         for (text, why) in [
             ("volume = 140", "volume = 140: expected 0 to 100"),
+            (
+                "utc_offset = \"2\"",
+                "utc_offset = \"2\": expected -12:00 to +14:00",
+            ),
+            (
+                "lock_after_minutes = 5000",
+                "lock_after_minutes = 5000: expected 0 (never) to 1440",
+            ),
             (
                 "[scale]\n0 = 1.27",
                 "scale.0 = 1.27: expected 1 to 3 in steps of 0.05",

@@ -31,6 +31,10 @@
 //! - [`PASTE`]: asks for the clipboard; answered with [`CLIPBOARD`] or
 //!   [`REFUSED`]. An app can read the clipboard only when the user has
 //!   just pressed a key in its focused window.
+//! - [`NOTIFY`]: a notification (M17): one line of UTF-8 text, at most
+//!   [`NOTIFY_MAX`] bytes. The shell shows it on a card for a few
+//!   seconds, names the app, and keeps it; an app's second within a
+//!   second is dropped and counted.
 //!
 //! [`inputproto::Record`]: crate::inputproto::Record
 
@@ -44,6 +48,10 @@ pub const REFUSED: u32 = 7;
 pub const TITLE: u32 = 16;
 pub const COPY: u32 = 17;
 pub const PASTE: u32 = 18;
+pub const NOTIFY: u32 = 19;
+
+/// Most bytes of a notification's text.
+pub const NOTIFY_MAX: usize = 200;
 
 /// Most bytes of text the clipboard holds.
 pub const CLIPBOARD_MAX: usize = 1 << 20;

@@ -285,6 +285,8 @@ pub fn draw(
     model: &Model,
     facts: &Facts,
     lens: &Lens,
+    clock: Option<&str>,
+    notes: &[String],
 ) {
     let s = Scale(scale);
     let (w, h) = (c.width(), c.height());
@@ -427,9 +429,9 @@ pub fn draw(
         text(c, strip.x + pad, strip.y + pad + line, &line_text, primary);
     }
 
-    // The spine: tasks with live totals.
+    // The spine: tasks with live totals, the clock at its foot.
     let spine_w = s.px(260.0);
-    let rows = model.tasks.len() as i32 + 1;
+    let rows = model.tasks.len() as i32 + 1 + i32::from(clock.is_some());
     // Bottom left, above the ground strip, clear of titles and cards.
     let spine_h = rows * line + 2 * pad;
     let spine = Rect::new(rail_w + pad, strip.y - pad - spine_h, spine_w, spine_h);
@@ -470,5 +472,28 @@ pub fn draw(
             ),
             primary,
         );
+    }
+    if let Some(clock) = clock {
+        let top = spine.y + pad + (model.tasks.len() as i32 + 1) * line;
+        text(c, spine.x + pad, top, clock, secondary);
+    }
+
+    // Notifications that came since the Lens was last open, above the
+    // spine.
+    if !notes.is_empty() {
+        let card_h = (notes.len() as i32 + 1) * line + 2 * pad;
+        let r = Rect::new(
+            spine.x,
+            spine.y - pad - card_h,
+            (w - rail_w - 2 * pad).min(s.px(560.0)),
+            card_h,
+        );
+        card(c, r, false);
+        text(c, r.x + pad, r.y + pad, "NOTIFICATIONS", secondary);
+        c.set_clip(Rect::new(r.x, r.y, r.w - pad, r.h));
+        for (i, n) in notes.iter().enumerate() {
+            text(c, r.x + pad, r.y + pad + (i as i32 + 1) * line, n, primary);
+        }
+        c.set_clip(Rect::new(0, 0, w, h));
     }
 }

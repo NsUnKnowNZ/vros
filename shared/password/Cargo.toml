@@ -1,0 +1,15 @@
+[package]
+name = "vros-password"
+description = "The screen lock's password record (docs/plans/M17.md §5): a salted Argon2id hash and the text file the shell keeps it in. no_std, tested on the host."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Decision L1 (Andre, 2026-12-10): Argon2id from RustCrypto. Only the raw
+# function is used, so `password-hash` and `base64ct` are not pulled in.
+argon2 = { version = "0.6", default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true
