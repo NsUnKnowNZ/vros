@@ -115,4 +115,13 @@ longest road.
 
 ## Status
 
-See docs/PROGRESS.md.
+- **B1 done** (2026-12-10): `vros-html` builds a tree, `vros-css` and
+  `vros-layout` are new, `web` uses them. `cargo xtask test --browser`
+  holds ten pages to golden screens. The "saved copies of 10 reading
+  pages" of the table above became ten pages written for the test
+  (`tests/pages/`): real sites cannot be copied into the repository and
+  the test machine's guest has no internet. Size: about 9,400 lines
+  with tests. What B1 leaves to B3 is listed in docs/PROGRESS.md.
+- Next: B2 (our own inflate, PNG, JPEG, SHA-2, X25519, AES-GCM).
+
+Results are in docs/PROGRESS.md.

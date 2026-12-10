@@ -39,8 +39,11 @@ type Step = super::m13::Step;
 /// Where the test clicks: the middle of the screen, a quarter down
 /// (of 0-32767). Both big links of [`rich`] cover it in turn.
 const CLICK: (u32, u32) = (16384, 7282);
-/// Wheel notches between the two clicks.
-const NOTCHES: usize = 2;
+/// Wheel notches between the two clicks: a notch moves the page three
+/// lines of body text (66 pixels here); the first link is eleven
+/// heading lines of 42, and six notches bring a line of the second
+/// one under the pointer.
+const NOTCHES: usize = 6;
 
 /// A page whose first screen is one big link, with a second big link
 /// below it and text after that.

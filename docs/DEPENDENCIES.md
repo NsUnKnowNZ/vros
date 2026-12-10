@@ -35,8 +35,12 @@ added to `Cargo.lock` for the apps.
 | `miniz_oxide` 0.8 (direct use; the copy `png` builds) | `web` | MIT OR Zlib OR Apache-2.0 | none | Inflates `Content-Encoding: gzip` answers, with a size limit. The gzip wrapper is read by `web` itself (header and length; its CRC-32 is not checked). |
 
 QOI and GIF pictures are decoded by VROS's own code (`vros-qoi`,
-`vros-app`'s `picture.rs`). HTML, HTTP, cookies, forms and TLS are VROS's
-own (`vros-html`, `vros-tls`).
+`vros-app`'s `picture.rs`). HTML, CSS, page layout, HTTP, cookies, forms
+and TLS are VROS's own (`vros-html`, `vros-css`, `vros-layout`,
+`vros-tls`); `vros-css` and `vros-layout` build nothing from outside the
+repository. The crates in the table above and `sha2` and
+`curve25519-dalek` under `vros-tls` are to be replaced by our own code
+in stage B2 of docs/plans/browser.md.
 
 ## Fonts (data, not code)
 

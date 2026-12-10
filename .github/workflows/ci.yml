@@ -143,6 +143,7 @@ jobs:
           - { name: "M16", tests: "m16" }
           - { name: "M17", tests: "m17" }
           - { name: "Apps", tests: "apps" }
+          - { name: "Browser", tests: "browser" }
     steps:
       - uses: actions/checkout@v4
       - name: Enable KVM
@@ -192,6 +193,7 @@ jobs:
           - { name: "M16", tests: "m16" }
           - { name: "M17", tests: "m17" }
           - { name: "Apps", tests: "apps" }
+          - { name: "Browser", tests: "browser" }
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2

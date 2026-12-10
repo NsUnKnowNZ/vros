@@ -235,9 +235,7 @@ fn html_samples() -> Vec<Vec<u8>> {
 fn html(data: &[u8]) {
     let text = String::from_utf8_lossy(data);
     let doc = vros_html::parse(&text);
-    for b in &doc.blocks {
-        let _ = b.text();
-    }
+    lay_out(&doc, &text);
     let _ = vros_html::tokens(&text);
     if let Ok(r) = vros_html::http::parse(data) {
         deep();
@@ -256,6 +254,76 @@ fn html(data: &[u8]) {
                     "{j} does not read back"
                 );
             }
+        }
+    }
+}
+
+/// A font for laying out without one: every letter half its size
+/// wide.
+struct Letters;
+
+impl vros_layout::Host for Letters {
+    fn width(&mut self, font: &vros_layout::Font, text: &str) -> f32 {
+        text.chars().count() as f32 * font.size * 0.5
+    }
+
+    fn metrics(&mut self, font: &vros_layout::Font) -> (f32, f32) {
+        (font.size * 0.8, font.size * 0.2)
+    }
+
+    fn image(&mut self, i: usize) -> vros_layout::Nat {
+        match i % 3 {
+            0 => vros_layout::Nat::Size(320, 200),
+            1 => vros_layout::Nat::Waiting,
+            _ => vros_layout::Nat::Missing,
+        }
+    }
+
+    fn control(&mut self, _: usize, font: &vros_layout::Font) -> (f32, f32) {
+        (font.size * 5.0, font.size * 1.5)
+    }
+}
+
+/// Styles a page and lays it out as the browser does: its own style
+/// sheets, and the whole input read as one more.
+fn lay_out(doc: &vros_html::Document, text: &str) {
+    use vros_css::sheet::Media;
+    use vros_css::value::Color;
+    let mut sheets: Vec<vros_css::sheet::Sheet> = doc
+        .sheets
+        .iter()
+        .filter_map(|s| match s {
+            vros_html::Sheet::Text(t, _) => Some(vros_css::parse(t)),
+            vros_html::Sheet::Link(..) => None,
+        })
+        .collect();
+    sheets.push(vros_css::parse(text));
+    let refs: Vec<&vros_css::sheet::Sheet> = sheets.iter().collect();
+    let user_agent = vros_css::default_sheet();
+    for (width, dark) in [(800.0, false), (97.0, true)] {
+        let env = vros_css::cascade::Env {
+            media: Media {
+                width,
+                height: 600.0,
+                dark,
+            },
+            text: Color::BLACK,
+            link: Color::rgb(0, 0, 238),
+        };
+        let scene = vros_css::select::Scene {
+            dom: &doc.dom,
+            hover: None,
+            focus: None,
+            checked: &|_| false,
+        };
+        let styles = vros_css::cascade::cascade(&doc.dom, &user_agent, &refs, &env, &scene);
+        let page = vros_layout::layout(doc, &styles, &mut Letters, width, 1.0);
+        // Nothing is placed nowhere.
+        for it in &page.items {
+            assert!(
+                it.x.is_finite() && it.y.is_finite() && it.w.is_finite() && it.h.is_finite(),
+                "an item without a place: {it:?}"
+            );
         }
     }
 }

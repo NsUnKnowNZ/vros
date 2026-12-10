@@ -141,6 +141,10 @@ const SCOPE: &[&str] = &[
 /// Parts of a table that hold other parts, not content.
 const TABLE_PARTS: &[&str] = &["table", "tbody", "thead", "tfoot", "tr", "colgroup"];
 
+/// How many open formatting elements are opened again in a new block
+/// (the standard sets no limit; pages made by hand stay far below).
+const FORMATS: usize = 24;
+
 /// An open formatting element, or the mark a cell or caption leaves so
 /// what was open outside is not opened again inside.
 enum Fmt {
@@ -357,6 +361,35 @@ impl Builder {
         }
     }
 
+    /// Notes an open formatting element. Of elements that are alike
+    /// only the last three are kept (the standard's "Noah's Ark"
+    /// rule), and of all of them the last [`FORMATS`]: a page that
+    /// never closes its `<b>` does not get deeper with every
+    /// paragraph.
+    fn push_formatting(&mut self, name: &str, attrs: Vec<(String, String)>, node: NodeId) {
+        let from = self
+            .formatting
+            .iter()
+            .rposition(|f| matches!(f, Fmt::Mark))
+            .map_or(0, |i| i + 1);
+        let alike = |f: &Fmt| match f {
+            Fmt::Open(n, a, _) => {
+                n == name && a.len() == attrs.len() && a.iter().all(|pair| attrs.contains(pair))
+            }
+            Fmt::Mark => false,
+        };
+        let same = self.formatting[from..].iter().filter(|f| alike(f)).count();
+        if same >= 3
+            && let Some(first) = self.formatting[from..].iter().position(alike)
+        {
+            self.formatting.remove(from + first);
+        }
+        if self.formatting.len() - from >= FORMATS {
+            self.formatting.remove(from);
+        }
+        self.formatting.push(Fmt::Open(name.into(), attrs, node));
+    }
+
     fn clear_to_mark(&mut self) {
         while let Some(f) = self.formatting.pop() {
             if matches!(f, Fmt::Mark) {
@@ -552,7 +585,7 @@ impl Builder {
                 }
                 self.reconstruct();
                 let n = self.insert(name, attrs.clone());
-                self.formatting.push(Fmt::Open(name.into(), attrs, n));
+                self.push_formatting(name, attrs, n);
             }
             "hr" => {
                 self.close_p();
@@ -576,7 +609,7 @@ impl Builder {
             n if FORMATTING.contains(&n) => {
                 self.reconstruct();
                 let node = self.insert(name, attrs.clone());
-                self.formatting.push(Fmt::Open(name.into(), attrs, node));
+                self.push_formatting(name, attrs, node);
             }
             n if VOID.contains(&n) => {
                 self.reconstruct();

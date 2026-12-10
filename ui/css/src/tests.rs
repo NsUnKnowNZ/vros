@@ -483,3 +483,32 @@ fn old_attributes_count_as_styles() {
     assert_eq!(s("p").text_align, Align::Center);
     assert_eq!(s("o").list_style, ListStyle::LowerAlpha);
 }
+
+#[test]
+fn a_selector_tries_higher_ancestors_and_gives_up_in_time() {
+    let doc = page(
+        "<section><div><p><div><b id=x>x</b></div></p></div></section>\
+         <ul><li><ol><li><ul><li id=y>y</ul></ol></ul>",
+    );
+    let s = |q: &str| selects(&doc, q).join(" ");
+    // The nearest `div` is not a child of the section; the next is.
+    assert_eq!(s("section > div b"), "x");
+    assert_eq!(s("div > div b"), "x");
+    assert_eq!(s("body > section > div b"), "x");
+    // The paragraph ended where the inner `div` began.
+    assert_eq!(s("p > div b"), "");
+    assert_eq!(s("div > section b"), "");
+    assert_eq!(s("ul ol ul li"), "y");
+    assert_eq!(s("ol ol li"), "");
+    assert_eq!(s("ul li ~ li li"), "");
+    // A thousand lists deep, and a selector that needs an `ol` that
+    // is not there: each try ends at the first missing ancestor.
+    let mut html = String::new();
+    for _ in 0..1000 {
+        html.push_str("<ul><li>");
+    }
+    let deep = page(&html);
+    for q in ["ol ul ul li", "ul ol ul li", "ol li li li li"] {
+        assert!(selects(&deep, q).is_empty());
+    }
+}

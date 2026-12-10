@@ -588,5 +588,5 @@ Full reasoning: the approved roadmap document
 
 Candidates for later, each needing its own proposal: suspend/resume, Wi-Fi
 (requires vendor firmware, a NON_RUST.md decision), video playback,
-JavaScript in the browser, GPU rendering acceleration, input methods for
+GPU rendering acceleration, input methods for
 non-Latin scripts beyond R4, multi-user.

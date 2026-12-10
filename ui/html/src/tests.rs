@@ -417,3 +417,45 @@ fn character_references() {
 fn the_names_are_in_order_for_the_search() {
     assert!(crate::entities::names_sorted());
 }
+
+#[test]
+fn formatting_left_open_does_not_pile_up() {
+    // Three alike are opened again in the next paragraph, not more.
+    let doc = crate::parse("<p><b><b><b><b><b>x<p>y");
+    let dom = &doc.dom;
+    let depth = |mut n: usize| {
+        let mut d = 0;
+        while let Some(p) = dom.parent(n) {
+            d += 1;
+            n = p;
+        }
+        d
+    };
+    let deepest = (0..dom.nodes.len()).map(depth).max().unwrap();
+    // html, body, p, five b, the text; in the second p three b.
+    assert_eq!(deepest, 9);
+    let last = dom.nodes.len() - 1;
+    assert_eq!(depth(last), 7);
+    // Thousands of paragraphs that never close their <b> and <i>.
+    let mut html = alloc::string::String::new();
+    for i in 0..4000 {
+        html.push_str("<p>Some <b>bold <i class=c");
+        html.push_str(&alloc::format!("{}", i % 40));
+        html.push_str(">and");
+    }
+    let doc = crate::parse(&html);
+    let dom = &doc.dom;
+    let deepest = (0..dom.nodes.len())
+        .map(|mut n| {
+            let mut d = 0;
+            while let Some(p) = dom.parent(n) {
+                d += 1;
+                n = p;
+            }
+            d
+        })
+        .max()
+        .unwrap();
+    // The page, html, body, p; 24 opened again and the new one; text.
+    assert!(deepest <= 4 + 25 + 1, "{deepest}");
+}

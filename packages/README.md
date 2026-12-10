@@ -34,7 +34,9 @@ the mouse and the wheel, and list their keys on `F1`:
   zooms, a drag or `h j k l` moves, a double click or `0` fits, `n p`
   next and previous.
 - `web` (display, network, home): a browser for HTTP and HTTPS pages and
-  HTML files: text, tables, pictures, forms, links; no scripts. Click the
+  HTML files, laid out by VROS's own engine (`vros-html`, `vros-css`,
+  `vros-layout`): pages' style sheets, tables, pictures, forms, links;
+  no scripts yet. Click the
   address (or `o`, `Ctrl+L`) and type an address or words to search for;
   click links, or `f` then a link's letters; `Tab` through links and
   fields; Back/Forward buttons or `H`/`L`; `/` or `Ctrl+F` finds on the

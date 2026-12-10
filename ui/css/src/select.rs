@@ -594,42 +594,58 @@ fn pseudo_matches(p: &Pseudo, s: &Scene<'_>, node: NodeId) -> bool {
     }
 }
 
+/// How matching what is around the subject went.
+#[derive(PartialEq)]
+enum Around {
+    Yes,
+    /// Not from here; another element in this place may do.
+    No,
+    /// An ancestor that is needed is not there at all: starting
+    /// higher up or further left cannot help either. (Without this a
+    /// selector like `a b c` takes time cubed in the depth of the
+    /// page.)
+    Never,
+}
+
 impl Selector {
     /// Whether `node` is selected (the part, if any, is not looked at).
     pub fn matches(&self, s: &Scene<'_>, node: NodeId) -> bool {
-        self.subject.matches(s, node) && self.around_matches(s, node, 0)
+        self.subject.matches(s, node) && self.around_matches(s, node, 0) == Around::Yes
     }
 
-    fn around_matches(&self, s: &Scene<'_>, node: NodeId, at: usize) -> bool {
+    fn around_matches(&self, s: &Scene<'_>, node: NodeId, at: usize) -> Around {
         let Some((comb, compound)) = self.around.get(at) else {
-            return true;
+            return Around::Yes;
         };
         let dom = s.dom;
+        let one = |p: Option<NodeId>| match p {
+            Some(p) if compound.matches(s, p) => self.around_matches(s, p, at + 1),
+            _ => Around::No,
+        };
         match comb {
-            Combinator::Child => dom
-                .parent_element(node)
-                .is_some_and(|p| compound.matches(s, p) && self.around_matches(s, p, at + 1)),
+            Combinator::Child => one(dom.parent_element(node)),
+            Combinator::Next => one(prev_element(dom, node)),
             Combinator::Descendant => {
                 let mut up = dom.parent_element(node);
                 while let Some(p) = up {
-                    if compound.matches(s, p) && self.around_matches(s, p, at + 1) {
-                        return true;
+                    match one(Some(p)) {
+                        Around::No => {}
+                        other => return other,
                     }
                     up = dom.parent_element(p);
                 }
-                false
+                Around::Never
             }
-            Combinator::Next => prev_element(dom, node)
-                .is_some_and(|p| compound.matches(s, p) && self.around_matches(s, p, at + 1)),
             Combinator::Later => {
                 let mut before = prev_element(dom, node);
                 while let Some(p) = before {
-                    if compound.matches(s, p) && self.around_matches(s, p, at + 1) {
-                        return true;
+                    match one(Some(p)) {
+                        Around::No => {}
+                        other => return other,
                     }
                     before = prev_element(dom, p);
                 }
-                false
+                Around::No
             }
         }
     }
