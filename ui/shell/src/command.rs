@@ -301,7 +301,7 @@ pub const ACTIONS: &[Act] = &[
     },
     Act {
         name: "keys",
-        what: "Every key the system takes",
+        what: "Every key the system takes (or hold Super)",
         line: "keys",
         key: None,
     },
@@ -333,6 +333,12 @@ pub const ACTIONS: &[Act] = &[
         name: "generations",
         what: "What is installed, and what was before",
         line: "vros generations",
+        key: None,
+    },
+    Act {
+        name: "welcome",
+        what: "The first things to know",
+        line: "vros welcome",
         key: None,
     },
 ];

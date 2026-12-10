@@ -272,6 +272,11 @@ appear from the second letter. Enter starts the app, runs the action,
 shows the setting with its command, or opens the file in the editor (a
 picture in the viewer).
 
+At a volume's first start the surface shows six lines instead of an empty
+list: what `Super+Space`, holding `Super`, `Super+Enter`, `Super+W` and
+`Super+Escape` do. The next key puts them away for good; `vros welcome`
+shows them again.
+
 Verbs work on whatever matches: `stop`, `limit`, `pin`, `open`, `move`,
 `log`, `why` (shows provenance: who started it, when, with what cause and
 claimed reason).

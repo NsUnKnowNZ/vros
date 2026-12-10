@@ -2305,6 +2305,10 @@ fn run() -> Result<(), &'static str> {
                         println!("shell: a password is set: locked");
                     }
                 }
+                // A volume that has not seen a key yet: the welcome lines.
+                if shell.first_start(&mut p) {
+                    println!("shell: first start: the welcome lines are shown");
+                }
                 None
             } else if now >= until {
                 println!("shell: no root volume: settings are not read or kept");

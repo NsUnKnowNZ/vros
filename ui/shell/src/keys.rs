@@ -248,6 +248,26 @@ pub fn keys_for(action: Action) -> Option<&'static str> {
         .map(|b| b.keys)
 }
 
+/// The first things to know, shown once at the first start and by
+/// `vros welcome`. The keys named come from the table.
+pub fn welcome() -> alloc::vec::Vec<alloc::string::String> {
+    let key = |a: Action| keys_for(a).unwrap_or("");
+    alloc::vec![
+        alloc::string::String::from("Welcome to VROS. Five things to know:"),
+        alloc::format!(
+            "{}  opens this: type a name to start or find anything",
+            key(Action::Command)
+        ),
+        alloc::string::String::from("Hold Super  shows what runs, and every key"),
+        alloc::format!("{}  opens a terminal", key(Action::Terminal)),
+        alloc::format!("{}  closes the window in front", key(Action::Close)),
+        alloc::format!(
+            "{}  locks the screen, once `vros password` has set one",
+            key(Action::Lock)
+        ),
+    ]
+}
+
 /// The table as shown: a heading where the group changes, then the keys
 /// and what they do.
 pub fn lines() -> impl Iterator<Item = (Option<&'static str>, &'static str, &'static str)> {

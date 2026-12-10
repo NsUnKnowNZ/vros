@@ -41,6 +41,7 @@ fn every_form_round_trips() {
         "vros audio volume player/music 0%",
         "vros copy /media/stick/data.bin /volume/home/data.bin",
         "vros clip",
+        "vros welcome",
         "vros clip clear",
         "vros clock",
         "vros clock offset +02:00",

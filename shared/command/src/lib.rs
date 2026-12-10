@@ -196,6 +196,8 @@ pub enum Command {
     Clip,
     /// Empties the clipboard.
     ClipClear,
+    /// The first things to know, as shown at the first start (M18).
+    Welcome,
     /// The local time and date (M17).
     Clock,
     /// Sets local time's offset from UTC, in minutes east (`+02:00` is
@@ -827,6 +829,7 @@ impl Command {
                 }
                 Some(_) => return w.err("expected --off, or nothing"),
             },
+            "welcome" => Command::Welcome,
             "clip" => match w.words.get(w.at).copied() {
                 None => Command::Clip,
                 Some("clear") => {
@@ -971,6 +974,7 @@ impl Command {
                 | Command::ThemeList
                 | Command::Settings
                 | Command::Clip
+                | Command::Welcome
                 | Command::Clock
                 | Command::Notifications
                 | Command::ThemeCheck(_)
@@ -1027,6 +1031,7 @@ impl fmt::Display for Command {
             Command::ThemeList => write!(f, "vros theme list"),
             Command::Settings => write!(f, "vros settings"),
             Command::Clip => write!(f, "vros clip"),
+            Command::Welcome => write!(f, "vros welcome"),
             Command::ClipClear => write!(f, "vros clip clear"),
             Command::Clock => write!(f, "vros clock"),
             Command::ClockOffset(m) => write!(f, "vros clock offset {}", print_offset(*m)),

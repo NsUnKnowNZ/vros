@@ -1150,13 +1150,15 @@ fn command_finds_actions_settings_and_home_files_by_name() {
     }
     type_text(&mut s, &mut p, &mut h, "keys");
     assert_eq!(s.results(), [Item::Action(3)]);
+    // Enter shows the peek (spine, Lens, every key), which the next key
+    // puts away.
     tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
-    assert_eq!(s.rows()[0].name, "Super+Space  Command: start, find, run");
+    assert!(!s.command_open());
+    assert!(s.lens().is_some_and(|l| !l.latched));
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    assert!(s.lens().is_none() && s.command_open());
     // A picture of the home folder opens in view; without view installed
     // the answer says so, with it the app starts with the file's path.
-    for _ in 0..4 {
-        tap(&mut s, &mut p, &mut h, usage::BACKSPACE, 0, None);
-    }
     type_text(&mut s, &mut p, &mut h, "photo");
     assert_eq!(s.results(), [Item::Home(2)]);
     assert_eq!(s.rows()[0].detail, "in home  Enter opens it in view");
@@ -1177,4 +1179,67 @@ fn command_finds_actions_settings_and_home_files_by_name() {
     type_text(&mut s, &mut p, &mut h, "lett");
     tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
     assert_eq!(s.query(), "/volume/home/letters/");
+}
+
+/// A volume's first start shows the welcome lines in Command; the next key
+/// records it in the settings, and `vros welcome` shows them again.
+#[test]
+fn the_first_start_shows_the_welcome_lines_once() {
+    let fonts = || Fonts {
+        sans: Font::new(SANS_TTF).unwrap(),
+        mono: Font::new(MONO_TTF).unwrap(),
+    };
+    let apps = || command::parse_apps("[[app]]\nname = \"term\"\nimage = \"bin/term\"\n").unwrap();
+    let mut p = fake();
+    let mut h = Apps::default();
+    // Command closed at start (a test image): nothing is shown or kept.
+    let mut closed = start(&mut p);
+    assert!(!closed.first_start(&mut p) && !closed.welcoming());
+    // The desktop as it boots: Command open, no settings yet.
+    let mut p = fake();
+    let mut s = Shell::start(&mut p, Tokens::base(), fonts(), apps(), true).unwrap();
+    assert!(s.apply_settings(&mut p, &mut h, "").unwrap().is_empty());
+    assert!(s.first_start(&mut p) && s.welcoming());
+    let rows: Vec<String> = s.rows().into_iter().map(|r| r.name).collect();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(rows[0], "Welcome to VROS. Five things to know:");
+    assert_eq!(
+        rows[1],
+        "Super+Space  opens this: type a name to start or find anything"
+    );
+    assert_eq!(
+        rows[5],
+        "Super+Escape  locks the screen, once `vros password` has set one"
+    );
+    // Holding Super is not "a key": the peek can be tried from here.
+    s.handle(
+        &mut p,
+        &mut h,
+        key(usage::LEFT_SUPER, modifier::SUPER, None, true),
+    );
+    s.handle(&mut p, &mut h, key(usage::LEFT_SUPER, 0, None, false));
+    assert!(s.welcoming() && h.saved.is_empty());
+    // Enter puts the lines away and starts nothing; it is recorded.
+    tap(&mut s, &mut p, &mut h, usage::ENTER, 0, None);
+    assert!(!s.welcoming() && s.command_open() && h.launched.is_empty());
+    assert!(s.rows().is_empty());
+    assert_eq!(h.saved.len(), 1);
+    assert!(h.saved[0].contains("welcomed = true\n"));
+    // The next start reads that and shows nothing; the command still does.
+    let mut p = fake();
+    let mut s = Shell::start(&mut p, Tokens::base(), fonts(), apps(), true).unwrap();
+    let kept = h.saved[0].clone();
+    s.apply_settings(&mut p, &mut h, &kept).unwrap();
+    assert!(!s.first_start(&mut p));
+    let said = run(&mut s, &mut p, &mut h, "vros welcome").unwrap();
+    assert_eq!(said.lines().count(), 6);
+    // A letter typed over the lines starts a search, and is recorded too.
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = Shell::start(&mut p, Tokens::base(), fonts(), apps(), true).unwrap();
+    assert!(s.first_start(&mut p));
+    type_text(&mut s, &mut p, &mut h, "t");
+    assert_eq!(s.query(), "t");
+    assert_eq!(s.rows()[0].name, "term");
+    assert_eq!(h.saved.len(), 1);
 }

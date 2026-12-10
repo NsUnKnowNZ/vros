@@ -841,6 +841,8 @@ pub struct Shell<'a> {
     /// The home folder's entries, listed once two characters are typed
     /// (plain text finds files by name; M18).
     home: Option<Vec<command::Entry>>,
+    /// The welcome lines are showing; the next key records that.
+    welcoming: bool,
     /// What the last command run from the Command surface answered.
     answer: Option<Vec<String>>,
     /// The log drawer: whose log, its surface, and the text shown.
@@ -926,6 +928,7 @@ impl<'a> Shell<'a> {
             setting_rows: Vec::new(),
             files: None,
             home: None,
+            welcoming: false,
             answer: None,
             drawer: None,
             drawer_surface: None,
@@ -1382,6 +1385,30 @@ impl<'a> Shell<'a> {
     /// What was typed into the open Command surface or switcher.
     pub fn query(&self) -> &str {
         &self.query
+    }
+
+    /// Shows the welcome lines in the Command surface on a volume's first
+    /// start: when the settings (already read) do not say they were shown,
+    /// and Command is open and untouched. The next key records it.
+    pub fn first_start(&mut self, p: &mut dyn Platform) -> bool {
+        if self.settings.welcomed
+            || self.locked()
+            || self.panel != Panel::Command
+            || !self.query.is_empty()
+            || self.answer.is_some()
+        {
+            return false;
+        }
+        self.answer = Some(keys::welcome());
+        self.welcoming = true;
+        let _ = self.draw_panel(p);
+        self.unsettled = true;
+        true
+    }
+
+    /// Whether the welcome lines are showing.
+    pub fn welcoming(&self) -> bool {
+        self.welcoming
     }
 
     /// Whether the Command surface is open.
@@ -2265,6 +2292,7 @@ impl<'a> Shell<'a> {
                     alloc::format!("{target}")
                 }))
             }
+            Command::Welcome => Ok(keys::welcome().join("\n")),
             Command::Display => Ok(self.display_text(p)),
             Command::Settings => Ok(settings::table(&self.setting_list(host))),
             Command::Clip => Ok(if self.clipboard.is_empty() {
@@ -2848,6 +2876,20 @@ impl<'a> Shell<'a> {
         let sup = k.modifiers & modifier::SUPER != 0;
         let shift = k.modifiers & modifier::SHIFT != 0;
         let is_super = matches!(k.usage, usage::LEFT_SUPER | usage::RIGHT_SUPER);
+        if self.welcoming && k.pressed && !is_super {
+            // Seen: not shown at the next start. Enter (which would start
+            // the first app of the list underneath) only puts them away.
+            self.welcoming = false;
+            self.settings.welcomed = true;
+            host.save_settings(&self.settings.to_toml());
+            if k.usage == usage::ENTER && !sup && self.panel == Panel::Command {
+                self.keep(k.usage);
+                self.answer = None;
+                let _ = self.draw_panel(p);
+                self.unsettled = true;
+                return;
+            }
+        }
         let peeking = self.lens.as_ref().is_some_and(|l| !l.latched);
         if is_super && k.pressed {
             if !k.repeat {
@@ -3196,11 +3238,11 @@ impl<'a> Shell<'a> {
                         self.refresh_lists(host);
                     }
                     "keys" => {
-                        self.answer = Some(
-                            keys::lines()
-                                .map(|(_, keys, what)| alloc::format!("{keys}  {what}"))
-                                .collect(),
-                        );
+                        // The peek, as when Super is held: it has room for
+                        // every key, and goes at the next key.
+                        self.set_panel(p, Panel::Closed);
+                        self.open_lens(p, false);
+                        return;
                     }
                     line => {
                         let said = match Command::parse(line) {
