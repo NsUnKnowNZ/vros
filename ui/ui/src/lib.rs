@@ -15,6 +15,7 @@ pub mod icons;
 pub mod motion;
 pub mod platform;
 pub mod rows;
+pub mod video;
 
 pub use canvas::{Canvas, Paint};
 pub use vros_text as text;

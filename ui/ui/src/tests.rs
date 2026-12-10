@@ -336,6 +336,223 @@ fn rows_stop_at_the_shorter_row() {
     assert!(dst[11..].iter().all(|&p| p == 0xFF00_0000));
 }
 
+/// A frame of noise with the given size, planes padded as decoders pad.
+fn noisy_frame(w: u32, h: u32, state: &mut u64) -> (Vec<u8>, Vec<u8>, Vec<u8>, usize, usize) {
+    let (ys, cs) = (
+        w.next_multiple_of(64) as usize,
+        w.div_ceil(2).next_multiple_of(32) as usize,
+    );
+    let mut plane = |n: usize| (0..n).map(|_| noise(state) as u8).collect::<Vec<u8>>();
+    let ch = h.div_ceil(2) as usize;
+    (
+        plane(ys * h as usize),
+        plane(cs * ch),
+        plane(cs * ch),
+        ys,
+        cs,
+    )
+}
+
+#[test]
+fn video_colours_are_within_one_step_of_exact() {
+    use crate::video::{Matrix, convert};
+    // (Kr, Kb) of each standard.
+    let cases = [
+        (Matrix::Bt601, 0.299f64, 0.114f64),
+        (Matrix::Bt709, 0.2126, 0.0722),
+        (Matrix::Bt2020, 0.2627, 0.0593),
+    ];
+    for (matrix, kr, kb) in cases {
+        for full in [false, true] {
+            let kg = 1.0 - kr - kb;
+            let mut worst = 0.0f64;
+            for y in (0..=255u32).step_by(3) {
+                for u in (0..=255u32).step_by(5) {
+                    for v in (0..=255u32).step_by(5) {
+                        let (yf, scale_c) = if full {
+                            (f64::from(y), 1.0)
+                        } else {
+                            (
+                                (f64::from(y) - 16.0).max(0.0) * 255.0 / 219.0,
+                                255.0 / 224.0,
+                            )
+                        };
+                        let (d, e) = (
+                            (f64::from(u) - 128.0) * scale_c,
+                            (f64::from(v) - 128.0) * scale_c,
+                        );
+                        let r = yf + 2.0 * (1.0 - kr) * e;
+                        let b = yf + 2.0 * (1.0 - kb) * d;
+                        let g = yf
+                            - (2.0 * (1.0 - kb) * kb / kg) * d
+                            - (2.0 * (1.0 - kr) * kr / kg) * e;
+                        let got = convert(y as u8, u as u8, v as u8, matrix, full);
+                        assert_eq!(got >> 24, 0xFF);
+                        for (exact, shift) in [(r, 16), (g, 8), (b, 0)] {
+                            let got = f64::from((got >> shift) & 0xFF);
+                            worst = worst.max((got - exact.clamp(0.0, 255.0)).abs());
+                        }
+                    }
+                }
+            }
+            assert!(worst <= 1.0, "{matrix:?} full {full}: {worst} steps off");
+        }
+    }
+    // The fixed points everyone knows.
+    assert_eq!(convert(16, 128, 128, Matrix::Bt709, false), 0xFF00_0000);
+    assert_eq!(convert(235, 128, 128, Matrix::Bt709, false), 0xFFFF_FFFF);
+    assert_eq!(convert(0, 128, 128, Matrix::Bt601, true), 0xFF00_0000);
+    assert_eq!(convert(255, 128, 128, Matrix::Bt601, true), 0xFFFF_FFFF);
+}
+
+#[test]
+fn video_at_its_own_size_is_each_sample_converted() {
+    use crate::video::{Frame, Matrix, convert, draw};
+    let mut state = 0xfeed_5eed_0bad_cafeu64;
+    for (w, h) in [(1, 1), (2, 2), (7, 5), (64, 36), (65, 37), (130, 3)] {
+        let (y, _, _, ys, cs) = noisy_frame(w, h, &mut state);
+        // Flat chroma, so only the luma path decides the pixel.
+        let c = vec![117u8; cs * h.div_ceil(2) as usize];
+        for (matrix, full) in [(Matrix::Bt601, false), (Matrix::Bt709, true)] {
+            let frame = Frame {
+                y: &y,
+                u: &c,
+                v: &c,
+                y_stride: ys,
+                uv_stride: cs,
+                width: w,
+                height: h,
+                matrix,
+                full_range: full,
+            };
+            let stride = w as usize + 3;
+            let mut px = vec![0u32; stride * h as usize];
+            draw(&frame, w, h, 0..h, &mut px, stride);
+            for row in 0..h as usize {
+                for col in 0..w as usize {
+                    let want = convert(y[row * ys + col], 117, 117, matrix, full);
+                    assert_eq!(px[row * stride + col], want, "{w}x{h} at {col},{row}");
+                }
+                assert_eq!(
+                    &px[row * stride + w as usize..(row + 1) * stride],
+                    &[0; 3],
+                    "past the box"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn video_of_one_colour_stays_that_colour_at_any_size() {
+    use crate::video::{Frame, Matrix, convert, draw};
+    for (w, h) in [(1u32, 1u32), (33, 17), (320, 180), (1920, 1080)] {
+        let (ys, cs) = (
+            w.next_multiple_of(64) as usize,
+            w.div_ceil(2).next_multiple_of(32) as usize,
+        );
+        let (y, u, v) = (
+            vec![93u8; ys * h as usize],
+            vec![201u8; cs * h.div_ceil(2) as usize],
+            vec![64u8; cs * h.div_ceil(2) as usize],
+        );
+        let frame = Frame {
+            y: &y,
+            u: &u,
+            v: &v,
+            y_stride: ys,
+            uv_stride: cs,
+            width: w,
+            height: h,
+            matrix: Matrix::for_height(h),
+            full_range: false,
+        };
+        let want = convert(93, 201, 64, Matrix::for_height(h), false);
+        for (bw, bh) in [
+            (1u32, 1u32),
+            (w, h),
+            (w * 2 + 1, h * 3),
+            (w.div_ceil(3), h.div_ceil(5)),
+            (640, 2),
+            (3, 400),
+        ] {
+            let mut px = vec![0u32; (bw * bh) as usize];
+            draw(&frame, bw, bh, 0..bh, &mut px, bw as usize);
+            assert!(px.iter().all(|&p| p == want), "{w}x{h} in {bw}x{bh}");
+        }
+    }
+}
+
+#[test]
+fn video_bands_give_the_pixels_of_the_whole() {
+    use crate::video::{Frame, Matrix, draw};
+    let mut state = 0x0dd_ba11_5eedu64;
+    let (w, h) = (97u32, 55u32);
+    let (y, u, v, ys, cs) = noisy_frame(w, h, &mut state);
+    let frame = Frame {
+        y: &y,
+        u: &u,
+        v: &v,
+        y_stride: ys,
+        uv_stride: cs,
+        width: w,
+        height: h,
+        matrix: Matrix::Bt601,
+        full_range: false,
+    };
+    // Enlarged, shrunk a little, shrunk a lot, and mixed.
+    for (bw, bh) in [(w, h), (230, 131), (60, 40), (20, 11), (300, 9), (13, 200)] {
+        let stride = bw as usize;
+        let mut whole = vec![0u32; stride * bh as usize];
+        draw(&frame, bw, bh, 0..bh, &mut whole, stride);
+        assert!(whole.iter().all(|&p| p >> 24 == 0xFF), "opaque, {bw}x{bh}");
+        let mut banded = vec![0u32; stride * bh as usize];
+        let mut at = 0u32;
+        for (i, rows) in [1u32, 7, 2, 30, 1000].iter().enumerate() {
+            let end = (at + rows).min(bh);
+            draw(
+                &frame,
+                bw,
+                bh,
+                at..end,
+                &mut banded[at as usize * stride..end as usize * stride],
+                stride,
+            );
+            at = end;
+            if at == bh {
+                break;
+            }
+            assert!(i < 4);
+        }
+        assert_eq!(whole, banded, "{bw}x{bh}");
+    }
+}
+
+#[test]
+fn video_reads_nothing_past_short_planes() {
+    use crate::video::{Frame, Matrix, draw};
+    // A caller's mistake must not stop the program: planes too short for
+    // the size they claim.
+    let frame = Frame {
+        y: &[80; 100],
+        u: &[128; 10],
+        v: &[128; 10],
+        y_stride: 64,
+        uv_stride: 32,
+        width: 64,
+        height: 36,
+        matrix: Matrix::Bt709,
+        full_range: false,
+    };
+    let mut px = vec![0u32; 128 * 72];
+    draw(&frame, 128, 72, 0..72, &mut px, 128);
+    draw(&frame, 16, 9, 0..9, &mut px, 128);
+    // A destination too short for its band, an empty box, an empty frame.
+    draw(&frame, 128, 72, 0..72, &mut px[..300], 128);
+    draw(&frame, 0, 72, 0..72, &mut px, 128);
+    draw(&Frame { width: 0, ..frame }, 128, 72, 0..72, &mut px, 128);
+}
+
 /// The drawing benchmark (docs/plans/graphics.md §2): nanoseconds per pixel
 /// for a 1920×1080 layer, the row loops beside the same work one pixel at a
 /// time. Not a test of correctness; run it optimized with
@@ -433,5 +650,35 @@ fn drawing_speed() {
             best * 1e9 / glyphs as f64,
             best * 1e3
         );
+    }
+    // A 1080p video frame to the screen (G2), on one thread.
+    {
+        use crate::video::{Frame, Matrix, draw};
+        let (y, u, v, ys, cs) = noisy_frame(1920, 1080, &mut state);
+        let frame = Frame {
+            y: &y,
+            u: &u,
+            v: &v,
+            y_stride: ys,
+            uv_stride: cs,
+            width: 1920,
+            height: 1080,
+            matrix: Matrix::Bt709,
+            full_range: false,
+        };
+        for (w, h) in [(1920u32, 1080u32), (2560, 1440), (1280, 720), (640, 360)] {
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut best = f64::MAX;
+            for _ in 0..5 {
+                let start = Instant::now();
+                draw(&frame, w, h, 0..h, &mut px, w as usize);
+                best = best.min(start.elapsed().as_secs_f64());
+            }
+            std::println!(
+                "1080p video frame into {w}x{h:<24} {:6.2} ns a pixel  {:7.2} ms a frame",
+                best * 1e9 / f64::from(w * h),
+                best * 1e3
+            );
+        }
     }
 }
