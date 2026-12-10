@@ -330,8 +330,9 @@ hardware runner that boots over USB or network and collects logs over serial
 or the network.
 
 ### H0: Machine and test rig (S)
-**Scope:** the reference machine is Andre's Ryzen 7 8700G desktop (R1),
-booting VROS from a USB stick or a spare SSD so Windows is never touched;
+**Scope:** the reference machine is Andre's Lenovo Legion 5 Pro laptop
+(AMD CPU, Nvidia RTX 3070 Ti; exact model to be recorded) (R1), booting
+VROS from a USB stick or a spare SSD so Windows is never touched;
 logs leave the machine over the network to the Windows PC, so a try costs
 one reboot. No firmware blobs before H5 (R2).
 **Exit criterion:** the M1 image boots on the machine from USB and its log
@@ -345,7 +346,8 @@ serial/network log captured by the harness.
 
 ### H2: Storage and input on hardware (L)
 **Scope:** NVMe (or AHCI), the machine's xHCI with real USB keyboard and mouse,
-USB storage.
+USB storage; the laptop's built-in keyboard and its touchpad (I2C and
+HID over I2C).
 **Exit criterion:** the M4 block, M8 crash and M11 USB tests pass on hardware.
 
 ### H3: Network and audio on hardware (L)
@@ -370,8 +372,8 @@ timestamps from the display engine show 0 flips outside vertical blank over a
 
 ### H6: Power and platform (M)
 **Scope:** user-space AML interpreter service, power button, clean shutdown and
-reboot; battery and lid on laptops if the reference machine is one. Suspend is
-a separate, later decision.
+reboot; battery level, charging and lid on the reference laptop (until H6,
+VROS runs plugged in). Suspend is a separate, later decision.
 **Exit criterion:** 10 of 10 clean shutdowns via the power button, with
 filesystems marked clean on next boot.
 
@@ -427,7 +429,7 @@ A full compiler bootstrap on VROS. Not planned unless Andre asks.
 
 | # | Decision |
 |---|---|
-| R1 | Reference machine: Andre's Ryzen 7 8700G desktop, VROS on USB or a spare SSD |
+| R1 | Reference machine: Andre's Legion 5 Pro laptop, VROS on USB or a spare SSD; wired Ethernet and the firmware screen for 0.2; H5 targets the AMD integrated GPU, since Nvidia display needs firmware |
 | R2 | No firmware blobs for 0.2; each later blob decided when needed, in NON_RUST.md |
 | R3 | No JavaScript in 0.2; revisit after M21 (Boa as an optional package) |
 | R4 | English, Romanian and Russian text and layouts first (to be confirmed by Andre) |
