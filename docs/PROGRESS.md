@@ -1246,6 +1246,32 @@ Measurements at M1:
 | `keel` size | 1,635 non-blank lines (budget at the desktop milestone: 6,000) |
 | Clippy, warnings as errors, every target | clean |
 
+### Where the OS work stopped (2026-12-10)
+
+On 2026-12-10 15:41 UTC Andre moved the project's focus from the OS to
+the browser. No further OS milestone starts until he asks. The state
+left behind:
+
+- **main** holds Milestones 1 to 18 as verified above, plus one fix made
+  after M18: Super+Enter puts Command away when the terminal opens
+  (`d854c09`; 42 shell host tests, lint, and `cargo xtask test --m18`
+  17 of 17 on the second of two runs).
+- **Milestone 19 (trust and speed) is parked on branch `m19`**; none of
+  it is on main. Its design (encrypted home, crash-proof services,
+  decisions T1-T7) was approved by Andre on 2026-12-10 14:45 UTC. Built
+  on the branch: the direct call path in the scheduler and the
+  `channel_orphans` kernel call, neither measured on KVM and neither
+  ready for main. `docs/plans/M19.md` on that branch has the table of
+  what is written, what passed and what did not.
+- **Not run:** the M18 exit criterion's 30 minutes of random use on KVM
+  (local runs were 2 to 4 minutes under TCG), the 3 hour soak, and
+  anything on real hardware.
+- **Open observation:** one of three `cargo xtask test --m18` runs on
+  main stalled in its first boot (after a terminal opened from Command
+  and Escape, a Super+Space sent 1.5 s later produced no settled line
+  and no fault line). The other two runs passed. Not explained; it may
+  be the test harness losing a key or the shell not answering.
+
 ## Planned, not yet done
 
 Deliberate simplifications still in place, each scheduled in the roadmap:
