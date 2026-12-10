@@ -1,8 +1,11 @@
 # VROS Roadmap
 
-Status: M0 to M16 approved 2026-12-08; the daily driver plan (M17 to M21,
-H0, release 0.2, self-hosting S1 to S4) approved 2026-12-10 with decisions
-R1 to R9 as recommended (listed at the end).
+Status: M0 to M16 approved 2026-12-08. The daily driver plan (release 0.2:
+M17 to M25, H0 to H4, S1) and the developer plan (release 0.3: M26 to M28,
+S2, S3, H5, H6) approved 2026-12-10 with decisions R1 to R19 as recommended
+(listed at the end). Version 2 renumbered M18 to M21 of the first version:
+Trust and speed is M19, Software supply M22, Documents and media M24,
+Better web M25.
 
 Milestones run from first boot to a complete desktop in QEMU, then on real
 hardware. Each has a scope, an **exit criterion that is a test**, and the targets
@@ -286,25 +289,88 @@ Cyrillic text (R4: English, Romanian, Russian).
 and unlock with the password, and a wrong password does not unlock; switch
 layout and type text in each chosen layout, golden screenshots match.
 
-### M18: Trust and speed (M)
-**Scope:** encrypted home folder with a key from the login password, using
-the CPU's AES instructions (R9; the system store stays signed and
-unencrypted); the IPC speed-up (PCID and a direct call path, first pass
-parked on branch `ipc-fast`); the postponed soak run.
-**Exit criterion:** IPC round trip at most 2 µs on KVM; the M8 crash test
-passes on the encrypted home; a wrong password reads nothing; a 3 hour soak
-with no crash and RAM growth under 1% after the first hour.
+### M18: Friendly and tested (M)
+**Scope:** random-use testing: the harness presses random keys and clicks
+across every app from a seed (QMP input, as since M6) and checks for no
+crash, no hang, no unexplained refusal and RAM back to baseline; a failure
+prints the seed so it replays. A small fuzzer in `xtask` feeds broken input
+to the HTML, TLS, filesystem and package parsers (R11: own fuzzer, not
+cargo-fuzz). Every limit visible and adjustable: account limits and the
+limits inside services (display memory per client, process and handle
+counts) shown and changeable in the Lens; a refusal becomes a plain-word
+notice naming who refused what and how to raise it. Apps you can find:
+`edit`, `files`, `view`, `web` and the tools preinstalled as store packages
+(R12); holding Super shows every shortcut; Command finds apps, settings,
+actions and files by name, with their keys; a welcome card on first start.
+One set of keys in every app (Escape, Ctrl+C/V, Ctrl+S, Super+W), checked by
+a test, and every main action reachable with the mouse.
+**Exit criterion:** 30 minutes of random use on KVM with no crash, hang or
+unexplained refusal (CI: 10 minutes per run plus a 2 hour weekly run); a
+fresh image reaches every app by name in Command; the shortcut overlay
+matches its golden image; the key-consistency test passes.
 
-### M19: Software supply (M)
+### M19: Trust and speed (L)
+**Scope:** the IPC speed-up first (PCID and a direct call path; first pass
+parked on branch `ipc-fast`); encrypted home folder with a key from the login
+password, using the CPU's AES instructions (R9; the system store stays
+signed and unencrypted); crash-proof services: display, network, audio and
+filesystem keep their state in a memory object the supervisor holds, so a
+restarted service resumes and apps reconnect without noticing (R16, an
+addition to ARCHITECTURE.md §8 and §10); the postponed soak run.
+**Exit criterion:** IPC round trip at most 2 µs on KVM; killing each of those
+four services during use leaves every app running with its windows and
+connections; the M8 crash test passes on the encrypted home; a wrong
+password reads nothing; a 3 hour soak with no crash and RAM growth under 1%
+after the first hour.
+
+### M20: Undo for everything (L)
+**Scope:** copy-on-write snapshots of home every 10 minutes, kept for a day,
+hourly for a week, capped at 10% of the disk (R13); a timeline in `files` to
+restore any file or folder; the filesystem service records which files each
+program run changed, so "undo what this run changed" restores exactly those
+(Lens and `vros undo`), for 24 hours.
+**Exit criterion:** a program that edits, renames and deletes 1,000 files is
+undone in one step, byte for byte, while changes by other programs stay;
+snapshots use under 1% CPU and stay within their disk cap.
+
+### M21: Permissions that follow the data (L)
+**Scope:** a file picker owned by the shell: an app asks to open, the user
+chooses, the app gets a handle to that one file; new packages see only
+picked files, the `home` permission stays explicit for `files`, `term` and
+developer tools (R14), and `edit`, `view` and `web` move to the picker. The
+Lens shows where data went, from provenance and the network's per-client
+accounting ("web read notes.txt, then sent 4 KB to example.com").
+**Exit criterion:** an app without `home` opens the picked file and is
+refused every other path, each refusal recorded; the Lens shows a scripted
+read-then-send as one data flow.
+
+### M22: Software supply (L)
 **Scope:** an online package repository over HTTPS with the M14 signed index,
 hosted on GitHub Releases (R7); `vros update` moves to a new generation;
-a WebAssembly runtime package, wasmi with WASI preview 1 (R6), so programs
-in other languages run sandboxed with package permissions.
+a software window that lists, installs, updates and removes packages with
+the mouse; the WebAssembly runtime, wasmi with WASI preview 1 (R6), for
+other-language and third-party programs under the same permissions (R15;
+core apps and drivers stay native Rust). One file for the whole machine:
+`system.toml` grows from packages to settings, keyboard layouts, theme,
+services and accounts; `vros apply` rebuilds the machine from it and
+`vros export` writes the current machine to it.
 **Exit criterion:** update from the online repository and roll back across
-reboots; a tampered package is refused; a Wasm program can read only the
-folder it was granted.
+reboots; a tampered package is refused; a Wasm program reads only its
+granted folder; two fresh installs given the same `system.toml` end in
+byte-identical generations.
 
-### M20: Documents and media (M)
+### M23: Terminal and shell (M)
+**Scope:** `term` with tabs, splits, scrollback search, mouse selection and
+24-bit colour; the shell with history, completion, pipes, redirects,
+wildcards, environment variables, background jobs, and a small scripting
+language on the `vros` command grammar (R17: our own, no new crates); fast
+search over a folder tree that skips what `.gitignore` lists.
+**Exit criterion:** a scripted session with pipes, a background job and a
+200-line script gives the expected output; searching a 100,000-file tree
+meets a time set from the first measurement; golden screenshots of tabs
+and splits.
+
+### M24: Documents and media (M)
 **Scope:** a PDF viewer (text and images), a music player, more picture
 formats in `view`; own decoders for WAV, FLAC, MP3, PNG, baseline JPEG and
 a PDF subset (R5). No AAC or video.
@@ -312,10 +378,11 @@ a PDF subset (R5). No AAC or video.
 file plays to QEMU's audio capture with no gaps; each picture format matches
 its golden image.
 
-### M21: Better web (L)
+### M25: Better web (L)
 **Scope:** a CSS subset (colours, fonts, spacing, block and inline layout,
 simple flex), images, forms (GET and POST), cookies, downloads, compressed
-responses, AES-GCM in TLS. No JavaScript (R3; revisited after M21).
+responses, AES-GCM in TLS. No JavaScript (R3). Makes offline Rust
+documentation readable.
 **Exit criterion:** saved copies of a fixed list of reading sites render to
 golden images; a login form on a local test server sets and sends its
 cookie; a download lands in home and matches its checksum.
@@ -330,11 +397,16 @@ hardware runner that boots over USB or network and collects logs over serial
 or the network.
 
 ### H0: Machine and test rig (S)
-**Scope:** the reference machine is Andre's Lenovo Legion 5 Pro laptop
-(AMD CPU, Nvidia RTX 3070 Ti; exact model to be recorded) (R1), booting
-VROS from a USB stick or a spare SSD so Windows is never touched;
-logs leave the machine over the network to the Windows PC, so a try costs
-one reboot. No firmware blobs before H5 (R2).
+**Scope:** the reference machine is Andre's Lenovo Legion 5 Pro 16ARH7H
+laptop (R1): AMD Ryzen 6000 H-series with Radeon 660M/680M integrated
+graphics, Nvidia RTX 3070 Ti, 16 inch 2560x1600 panel, two M.2 NVMe slots,
+Realtek ALC3287 audio codec, gigabit Ethernet, 80 Wh battery (Lenovo PSREF).
+Lenovo does not name the Ethernet, Wi-Fi or touchpad chips, so H0 first
+reads the exact devices from Windows on the laptop. VROS boots from a USB
+stick or a spare SSD so Windows is never touched; logs leave the laptop
+over an Ethernet cable to the development desktop (Ryzen 7 8700G), so a try
+costs one reboot. No firmware blobs before H5 (R2); the Radeon integrated
+GPU is the H5 target and probably needs display firmware, decided then.
 **Exit criterion:** the M1 image boots on the machine from USB and its log
 arrives on the Windows PC.
 
@@ -381,12 +453,10 @@ filesystems marked clean on next boot.
 
 ## Release 0.2: daily driver
 
-0.2 ships when HTTPS, M17 to M21, H0 to H4 and S1 are merged and their exit
-tests pass, then the full acceptance suite runs on the reference machine and
-Andre uses it for one normal day. It covers browsing reading-type sites over
-HTTPS, writing, files, pictures, PDFs, music, copy and paste, screen lock,
-online updates and rollback. Recommended order: HTTPS, M17, M18, H0 to H4,
-M19 with S1, M20, M21. H5 and H6 follow 0.2.
+0.2 ships when M17 to M25, H0 to H4 and S1 are merged and their exit tests
+pass on the reference laptop, the full acceptance suite and 2 hours of
+random use pass there, and Andre uses it for one normal day. Recommended
+order: M17, M18, M19, H0 to H4, M20, M21, M22 with S1, M23, M24, M25.
 
 ---
 
@@ -399,7 +469,7 @@ byte-identical to CI's LLVM builds.
 ### S1: Develop on VROS (S), part of 0.2
 **Scope:** a `git` package built on gitoxide (`gix`), with an own push over
 HTTPS until gitoxide has one; CI publishes each green build of main as
-signed packages in the M19 repository.
+signed packages in the M22 repository.
 **Exit criterion:** on VROS, edit a file in the VROS repository, commit,
 push, and boot the CI build of that commit with `vros update`.
 
@@ -425,28 +495,74 @@ A full compiler bootstrap on VROS. Not planned unless Andre asks.
 
 ---
 
-## Decisions R1 to R9 (2026-12-10, all as recommended)
+## Phase 4: Developer's daily driver, release 0.3
+
+### M26: Code editor (L)
+**Scope:** `edit` gets syntax highlighting from our own lexers (Rust, TOML,
+Markdown, JSON, shell, HTML), several files and splits, project-wide search
+and replace, a git change gutter with diff, log and blame views, and a
+language server client.
+**Exit criterion:** golden screenshots of highlighted files; a scripted
+rename across 50 files; the client completes and jumps to a definition
+against a test server.
+
+### M27: Remote work and project environments (M)
+**Scope:** an SSH client with keys, an agent and port forwarding, on the
+crypto VROS already has (R18); `vros dev`, a shell with one project's tools
+from the store, like `nix develop`; an archive tool (tar, zip, gzip) and an
+HTTP command-line tool.
+**Exit criterion:** log in to a test server with a key, run a command,
+forward a port; `vros dev` in two projects gives each its own tool versions.
+
+### M28: Debug and profile (L)
+**Scope:** a debugger (attach, breakpoints, single step, stack traces with
+source lines, variables) using a new kernel right to inspect processes in
+accounts the user manages, every attach shown in the Lens (R19, an addition
+to ARCHITECTURE.md §6); a sampling profiler with a flame view in the Lens;
+rust-analyzer as a package, using S2's proc-macro loader.
+**Exit criterion:** stop a test program at a breakpoint, step and read a
+variable; the profiler finds a planted hot function; rust-analyzer answers
+go-to-definition in the VROS repository.
+
+### Release 0.3
+Ships when M26 to M28, S2, S3, H5 and H6 pass and Andre has done a day of
+VROS development on VROS. Other languages run through the WebAssembly
+runtime or over SSH; native C and C++ toolchains stay out.
+
+---
+
+## Decisions R1 to R19 (2026-12-10, all as recommended)
 
 | # | Decision |
 |---|---|
-| R1 | Reference machine: Andre's Legion 5 Pro laptop, VROS on USB or a spare SSD; wired Ethernet and the firmware screen for 0.2; H5 targets the AMD integrated GPU, since Nvidia display needs firmware |
+| R1 | Reference machine: Andre's Legion 5 Pro 16ARH7H laptop, VROS on USB or a spare SSD; wired Ethernet and the firmware screen for 0.2; H5 targets the AMD integrated GPU, since Nvidia display needs firmware |
 | R2 | No firmware blobs for 0.2; each later blob decided when needed, in NON_RUST.md |
-| R3 | No JavaScript in 0.2; revisit after M21 (Boa as an optional package) |
+| R3 | No JavaScript in 0.2; revisit after M25 (Boa as an optional package) |
 | R4 | English, Romanian and Russian text and layouts first (to be confirmed by Andre) |
 | R5 | Own decoders for WAV, FLAC, MP3, PNG, baseline JPEG, a PDF subset; no AAC or video |
 | R6 | WebAssembly runtime: wasmi with WASI preview 1 |
 | R7 | Online repository on GitHub Releases |
 | R8 | Self-hosting: S1, then S2 and S3 on the all-Rust path; no LLVM on VROS |
 | R9 | Encrypt the home folder only, key from the login password |
+| R10 | Two releases: 0.2 daily driver, 0.3 developer's daily driver |
+| R11 | Random-use testing: 10 minutes per CI run plus 2 hours weekly; own fuzzer in `xtask` (no cargo-fuzz, which brings C++ libFuzzer) |
+| R12 | Everyday apps preinstalled as removable store packages |
+| R13 | Undo: snapshots every 10 minutes for a day, hourly for a week, at most 10% of disk; per-run undo for 24 hours |
+| R14 | New packages see only files picked by the user; `home` stays an explicit permission |
+| R15 | WebAssembly for other-language and third-party programs; core apps and drivers stay native Rust |
+| R16 | Crash-proof services keep state in a supervisor-held memory object (architecture addition) |
+| R17 | Shell scripting: our own small language on the `vros` command grammar |
+| R18 | SSH: our own client on the existing crypto |
+| R19 | Debugger: new kernel right to inspect processes in accounts the user manages, shown in the Lens (architecture addition) |
 
 Full reasoning: the approved roadmap document
 (https://claude.ai/artifact/9mqNWW77vp4zooHxyhtp8Z).
 
 ---
 
-## After 0.2
+## After 0.3
 
 Candidates for later, each needing its own proposal: suspend/resume, Wi-Fi
-(requires vendor firmware, a NON_RUST.md decision), laptops, video playback,
+(requires vendor firmware, a NON_RUST.md decision), video playback,
 JavaScript in the browser, GPU rendering acceleration, input methods for
 non-Latin scripts beyond R4, multi-user.
