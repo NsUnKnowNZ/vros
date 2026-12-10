@@ -2636,6 +2636,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vros-js"
+version = "0.1.0"
+
+[[package]]
 name = "vros-keel"
 version = "0.1.0"
 dependencies = [
