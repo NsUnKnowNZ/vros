@@ -695,7 +695,7 @@ pictures in `web`. Merged 2026-12-10 (main `e6b3ac0`).
 |---|---|
 | `web` reads a page over HTTPS from `openssl s_server` on the host: TLS 1.3, test chain (RSA root, P-384 intermediate, P-256 leaf for 10.0.2.2) trusted through `certs/` in the home directory, dates checked | PASS: `web: loaded https://10.0.2.2:P/index.html (title Secure page, 0 links, 125 bytes)` |
 | `date` tells the time from the firmware clock, within 10 minutes of the host's | PASS: `2026-12-10 06:56:57 UTC` (host 06:57:52) |
-| A real site over the internet with Mozilla's roots (Linux CI only, `VROS_M16_INTERNET=1`) | CI |
+| A real site over the internet with Mozilla's roots (Linux CI only, `VROS_M16_INTERNET=1`) | PASS (CI 48492795294, Linux KVM): `web: loaded https://example.com/ (title Example Domain, 0 links, 577 bytes)`, dates checked |
 
 Host checks (`cargo test -p vros-tls`): RFC 8439 Poly1305 and
 ChaCha20-Poly1305 vectors, RFC 5869 HKDF, RSA PKCS #1 and PSS (2048,
