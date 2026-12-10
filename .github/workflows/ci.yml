@@ -48,6 +48,8 @@ jobs:
         run: cargo xtask lint
       - name: Format check
         run: cargo fmt --all --check
+      - name: Fuzz the readers (a new seed each run; a failure names it)
+        run: cargo xtask fuzz --seconds 20 --seed ${{ github.run_number }}
       - name: Milestone exit test
         run: cargo xtask test
       - name: Reproducibility (two clean builds)

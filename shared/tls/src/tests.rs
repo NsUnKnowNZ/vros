@@ -215,3 +215,141 @@ fn web_roots() {
         "{n} roots, {checked} checked, {unsupported} unsupported"
     );
 }
+
+/// The key of `testdata/leaf.der` (tools/m16/test-tls.key: a test key,
+/// in the repository on purpose).
+const LEAF_KEY: &str = "c9d81d6bc309828ff2b06b19042e665527b9731f43602334db1d5f9b365bb622";
+
+fn leaf_key() -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k.copy_from_slice(&hex(LEAF_KEY));
+    k
+}
+
+#[test]
+fn ecdsa_signing_for_the_test_server() {
+    let c = ec::Curve::p256().unwrap();
+    let h = hash::Alg::Sha256.hash(&[MSG]);
+    let mut k = [7u8; 32];
+    k[0] = 1;
+    let (r, s) = c.sign(&leaf_key(), &h, &k).unwrap();
+    let leaf = x509::parse(LEAF).unwrap();
+    let x509::Key::P256(point) = leaf.key else {
+        panic!("the leaf's key")
+    };
+    assert!(c.verify(point, &h, &r, &s));
+    let other = hash::Alg::Sha256.hash(&[b"another message"]);
+    assert!(!c.verify(point, &other, &r, &s));
+}
+
+/// The client against the test server: a whole handshake, data both
+/// ways, a key update, and the close.
+#[test]
+fn a_whole_connection_with_the_test_server() {
+    let roots: [&[u8]; 1] = [ROOT];
+    let mut c = client::Client::new("vros.test", [5u8; 64], Some(NOW), &roots);
+    let mut s = server::Server::new(&[LEAF, INTER], leaf_key(), [9u8; 64]);
+    let hello = s.hello(&c.take_output()).unwrap();
+    let mut flight = s.send_hello(&hello);
+    for make in [
+        server::Server::extensions,
+        server::Server::certificate,
+        server::Server::certificate_verify,
+        server::Server::finished,
+    ] {
+        let m = make(&s);
+        flight.extend(s.send(&m));
+    }
+    s.established();
+    // In pieces, as a network delivers it.
+    for part in flight.chunks(97) {
+        c.received(part).unwrap();
+    }
+    assert!(c.connected());
+    c.send(b"GET / HTTP/1.1\r\n\r\n");
+    let got = s.open(&c.take_output()).unwrap();
+    assert_eq!(
+        got.last().unwrap(),
+        &(23, b"GET / HTTP/1.1\r\n\r\n".to_vec())
+    );
+    c.received(&s.data(b"HTTP/1.1 200 OK\r\n\r\nhello"))
+        .unwrap();
+    assert_eq!(c.take_plain(), b"HTTP/1.1 200 OK\r\n\r\nhello");
+    // The server changes its keys and asks the client to; both still read.
+    c.received(&s.key_update(true)).unwrap();
+    c.received(&s.data(b"after the update")).unwrap();
+    assert_eq!(c.take_plain(), b"after the update");
+    c.send(b"more");
+    let got = s.open(&c.take_output()).unwrap();
+    assert_eq!(got.last().unwrap(), &(23, b"more".to_vec()));
+    // close_notify.
+    c.received(&s.seal(21, &[1, 0])).unwrap();
+    assert!(c.closed());
+}
+
+/// What the test server makes possible: every changed message is refused
+/// with words, at the step it belongs to.
+#[test]
+fn changed_handshakes_are_refused() {
+    let roots: [&[u8]; 1] = [ROOT];
+    let run =
+        |change: &dyn Fn(usize, &mut Vec<u8>), host: &str| -> Result<(), alloc::string::String> {
+            let mut c = client::Client::new(host, [5u8; 64], Some(NOW), &roots);
+            let mut s = server::Server::new(&[LEAF, INTER], leaf_key(), [9u8; 64]);
+            let hello = s.hello(&c.take_output()).unwrap();
+            c.received(&s.send_hello(&hello))?;
+            for (i, make) in [
+                server::Server::extensions,
+                server::Server::certificate,
+                server::Server::certificate_verify,
+                server::Server::finished,
+            ]
+            .iter()
+            .enumerate()
+            {
+                let mut m = make(&s);
+                change(i, &mut m);
+                c.received(&s.send(&m))?;
+            }
+            Ok(())
+        };
+    run(&|_, _| {}, "vros.test").unwrap();
+    assert!(
+        run(&|_, _| {}, "other.test")
+            .unwrap_err()
+            .contains("not for other.test")
+    );
+    // A changed certificate byte: the chain no longer verifies.
+    assert!(
+        run(
+            &|i, m| if i == 1 {
+                m[100] ^= 1
+            },
+            "vros.test"
+        )
+        .is_err()
+    );
+    // A changed signature.
+    let e = run(
+        &|i, m| {
+            if i == 2 {
+                let at = m.len() - 3;
+                m[at] ^= 1;
+            }
+        },
+        "vros.test",
+    )
+    .unwrap_err();
+    assert!(e.contains("signature"), "{e}");
+    // A changed Finished.
+    let e = run(
+        &|i, m| {
+            if i == 3 {
+                m[10] ^= 1
+            }
+        },
+        "vros.test",
+    )
+    .unwrap_err();
+    assert!(e.contains("Finished"), "{e}");
+}

@@ -106,6 +106,20 @@ fn urls() {
         "http://10.0.2.2:8080/"
     );
     assert_eq!(Url::parse("ftp://x"), None);
+    // Found by `cargo xtask fuzz`: a host cannot hold a colon (this one
+    // printed as an address that did not read back), an empty port is no
+    // port, and an address in brackets keeps them.
+    assert_eq!(Url::parse("http://user@example.com::080/a"), None);
+    assert_eq!(Url::parse("http://example.com:/a"), None);
+    assert_eq!(Url::parse("http://a b/"), None);
+    let v6 = Url::parse("https://[::1]:8443/x").unwrap();
+    assert_eq!((v6.host.as_str(), v6.port), ("[::1]", 8443));
+    assert_eq!(
+        Url::parse("https://[::1]/").unwrap().to_string(),
+        "https://[::1]/"
+    );
+    assert_eq!(Url::parse("https://[::1]x/"), None);
+    assert_eq!(Url::parse("https://[zz]/"), None);
 }
 
 #[test]

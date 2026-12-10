@@ -11,5 +11,9 @@ sha2 = { version = "0.11", default-features = false }
 curve25519-dalek = { version = "5", default-features = false }
 vros-chacha20 = { path = "../chacha20" }
 
+[features]
+# A small TLS 1.3 server for tests and the fuzzer (never built for VROS).
+server = []
+
 [lints]
 workspace = true

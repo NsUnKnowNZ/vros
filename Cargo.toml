@@ -108,6 +108,30 @@ multiple_unsafe_ops_per_block = "deny"
 [profile.dev]
 panic = "abort"
 
+# Only host tools (xtask) are built in the dev profile. The readers the
+# fuzzer runs (`cargo xtask fuzz`) are optimized there, with the dev
+# profile's overflow checks and debug assertions kept.
+[profile.dev.package.vros-tls]
+opt-level = 2
+[profile.dev.package.vros-chacha20]
+opt-level = 2
+[profile.dev.package.vros-blake3]
+opt-level = 2
+[profile.dev.package.vros-vrfs]
+opt-level = 2
+[profile.dev.package.vros-fat]
+opt-level = 2
+[profile.dev.package.vros-html]
+opt-level = 2
+[profile.dev.package.vros-pkg]
+opt-level = 2
+[profile.dev.package.vros-archive]
+opt-level = 2
+[profile.dev.package.curve25519-dalek]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+
 [profile.release]
 panic = "abort"
 debug = false

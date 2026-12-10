@@ -26,15 +26,15 @@ const RETRY: [u8; 32] = [
 ];
 
 /// Keys of one direction.
-struct Keys {
-    secret: Vec<u8>,
-    key: [u8; 32],
+pub(crate) struct Keys {
+    pub(crate) secret: Vec<u8>,
+    pub(crate) key: [u8; 32],
     iv: [u8; 12],
     seq: u64,
 }
 
 impl Keys {
-    fn new(secret: Vec<u8>) -> Keys {
+    pub(crate) fn new(secret: Vec<u8>) -> Keys {
         let mut key = [0u8; 32];
         key.copy_from_slice(&H.expand_label(&secret, "key", &[], 32));
         let mut iv = [0u8; 12];
@@ -47,7 +47,7 @@ impl Keys {
         }
     }
 
-    fn nonce(&mut self) -> [u8; 12] {
+    pub(crate) fn nonce(&mut self) -> [u8; 12] {
         let mut n = self.iv;
         for (b, s) in n[4..].iter_mut().zip(self.seq.to_be_bytes()) {
             *b ^= s;
@@ -56,7 +56,7 @@ impl Keys {
         n
     }
 
-    fn update(&mut self) {
+    pub(crate) fn update(&mut self) {
         *self = Keys::new(H.expand_label(&self.secret, "traffic upd", &[], 32));
     }
 }

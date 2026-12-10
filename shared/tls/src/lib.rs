@@ -11,6 +11,8 @@ pub mod der;
 pub mod ec;
 pub mod hash;
 pub mod rsa;
+#[cfg(any(test, feature = "server"))]
+pub mod server;
 pub mod x509;
 
 #[cfg(test)]

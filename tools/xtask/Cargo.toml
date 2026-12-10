@@ -12,10 +12,13 @@ png = "0.18"
 sha2 = "0.10"
 vros-archive = { path = "../../shared/archive", features = ["alloc"] }
 vros-blake3 = { path = "../../shared/blake3" }
+vros-fat = { path = "../../shared/fat" }
+vros-html = { path = "../../ui/html" }
 vros-manifest = { path = "../../user/manifest" }
 vros-pkg = { path = "../../shared/pkg" }
 vros-qoi = { path = "../../shared/qoi" }
 vros-theme = { path = "../../ui/theme" }
+vros-tls = { path = "../../shared/tls", features = ["server"] }
 vros-tokens = { path = "../../ui/tokens" }
 vros-ui = { path = "../../ui/ui" }
 vros-vrfs = { path = "../../shared/vrfs" }

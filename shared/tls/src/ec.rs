@@ -193,6 +193,42 @@ impl Curve {
         }
         x == r
     }
+
+    /// Signs a message hash with the private key `key` and the per-message
+    /// secret `k` (both big-endian, below `n`): `(r, s)`. Only for the
+    /// test server: not constant-time, and the caller chooses `k`.
+    #[cfg(any(test, feature = "server"))]
+    pub fn sign(&self, key: &[u8], hash: &[u8], k: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let (l, size, p, n) = (self.p.limbs(), self.size, &self.p, &self.n);
+        let (d, k) = (bignum::from_be(key, l)?, bignum::from_be(k, l)?);
+        let below = |a: &[u64], m: &[u64]| bignum::cmp(a, m) == Ordering::Less;
+        if bignum::is_zero(&d) || bignum::is_zero(&k) || !below(&d, &n.m) || !below(&k, &n.m) {
+            return None;
+        }
+        let g: Point = (self.gx.clone(), self.gy.clone(), p.one.clone());
+        let mut acc: Point = (p.one.clone(), p.one.clone(), alloc::vec![0; l]);
+        for i in (0..64 * l).rev() {
+            acc = self.double(&acc);
+            if k[i / 64] >> (i % 64) & 1 == 1 {
+                acc = self.add(&acc, &g);
+            }
+        }
+        let zi = p.inv(&acc.2);
+        let mut r = p.from(&p.mul(&acc.0, &p.mul(&zi, &zi)));
+        if !below(&r, &n.m) {
+            bignum::sub_in(&mut r, &n.m);
+        }
+        let mut e = bignum::from_be(&hash[..hash.len().min(size)], l).unwrap_or_default();
+        if !below(&e, &n.m) {
+            bignum::sub_in(&mut e, &n.m);
+        }
+        let sum = n.add(&n.to(&e), &n.mul(&n.to(&r), &n.to(&d)));
+        let s = n.from(&n.mul(&n.inv(&n.to(&k)), &sum));
+        if bignum::is_zero(&r) || bignum::is_zero(&s) {
+            return None;
+        }
+        Some((bignum::to_be(&r, size), bignum::to_be(&s, size)))
+    }
 }
 
 type Point = (Vec<u64>, Vec<u64>, Vec<u64>);
