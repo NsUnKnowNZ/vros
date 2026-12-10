@@ -382,8 +382,12 @@ its golden image.
 ### M25: Better web (L)
 **Scope:** a CSS subset (colours, fonts, spacing, block and inline layout,
 simple flex), images, forms (GET and POST), cookies, downloads, compressed
-responses, AES-GCM in TLS. No JavaScript (R3). Makes offline Rust
-documentation readable.
+responses, AES-GCM in TLS. Makes offline Rust documentation readable.
+Since 2026-12-10 this is part of the larger plan in
+docs/plans/browser.md (our own CSS, layout, decoders and JavaScript
+engine, built in stages B1 to B5 and J1 to J4; R3 changed); images,
+forms, cookies and compressed responses are done
+(docs/plans/apps-friendly.md).
 **Exit criterion:** saved copies of a fixed list of reading sites render to
 golden images; a login form on a local test server sets and sends its
 cookie; a download lands in home and matches its checksum.
@@ -557,7 +561,7 @@ crash-proof services and random-use testing on real hardware (H4).
 |---|---|
 | R1 | Reference machine: Andre's Legion 5 Pro 16ARH7H laptop, VROS on USB or a spare SSD; wired Ethernet and the firmware screen for 0.2; H5 targets the AMD integrated GPU, since Nvidia display needs firmware |
 | R2 | No firmware blobs for 0.2; each later blob decided when needed, in NON_RUST.md |
-| R3 | No JavaScript in 0.2; revisit after M25 (Boa as an optional package) |
+| R3 | Changed by Andre, 2026-12-10: the browser is built fully from our own code, with a complete JavaScript engine of our own (no Boa), in stages (docs/plans/browser.md). Was: no JavaScript in 0.2, Boa later |
 | R4 | English (US) keyboard layout only (Andre, 2026-12-10) |
 | R5 | Own decoders for WAV, FLAC, MP3, PNG, baseline JPEG, a PDF subset; no AAC or video |
 | R6 | WebAssembly runtime: wasmi with WASI preview 1 |
