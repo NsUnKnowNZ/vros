@@ -1554,6 +1554,20 @@ impl Host for Apps {
         }
     }
 
+    fn task_removed(&mut self, task: usize) -> bool {
+        let Some(slot) = self.accounts.get(task).copied() else {
+            return true;
+        };
+        if let Some(account) = slot {
+            if sys::account_stats(account).is_ok_and(|st| st.processes > 0) {
+                return false;
+            }
+            let _ = sys::handle_close(account);
+        }
+        self.accounts.remove(task);
+        true
+    }
+
     fn arrange(&mut self, win: WinId, a: Arrange) {
         if let Some(w) = self.windows.get_mut(&win) {
             w.want = Some(a);

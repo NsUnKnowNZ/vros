@@ -678,3 +678,55 @@ fn vros_close_closes_the_focused_window_or_a_named_one() {
     assert_eq!(h.closed, [a, b]);
     assert!(s.model().task().windows.is_empty());
 }
+
+#[test]
+fn removing_a_task_renumbers_the_later_ones() {
+    let mut m = crate::model::Model::new(2);
+    m.new_task();
+    m.new_task();
+    assert_eq!(m.tasks.len(), 3);
+    m.tasks[2].name = "music".into();
+    assert!(m.remove_task(1));
+    let names: Vec<&str> = m.tasks.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["task 1", "music"]);
+    assert_eq!(m.current, 1);
+    assert!(m.remove_task(1));
+    assert!(!m.remove_task(0), "the last task stays");
+}
+
+#[test]
+fn a_stopped_task_leaves_the_rail_and_later_tasks_move_down() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    let run = |s: &mut Shell<'_>, p: &mut Fake, h: &mut Apps, line: &str| {
+        s.execute(p, h, &Command::parse(line).unwrap())
+    };
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    tap(&mut s, &mut p, &mut h, usage::N, modifier::SUPER, None);
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    tap(&mut s, &mut p, &mut h, usage::N, modifier::SUPER, None);
+    assert_eq!(s.model().tasks.len(), 3);
+    assert_eq!(s.model().current, 2);
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros task stop 2").unwrap(),
+        "done; task removed"
+    );
+    assert_eq!(h.system.last().unwrap(), "vros task stop 2");
+    let names: Vec<&str> = s.model().tasks.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["task 1", "task 2"]);
+    assert_eq!(s.model().current, 1, "the task shown stays current");
+    assert_eq!(s.screens()[0].1, 1);
+    assert!(s.model().find(WinId(2)).is_none(), "its window went too");
+    // The current task can go; the one before it is shown.
+    run(&mut s, &mut p, &mut h, "vros task stop 2").unwrap();
+    assert_eq!(s.model().tasks.len(), 1);
+    assert_eq!(s.model().current, 0);
+    // The last task stays (empty).
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros task stop 1").unwrap(),
+        "done"
+    );
+    assert_eq!(s.model().tasks.len(), 1);
+    assert!(s.model().task().windows.is_empty());
+}

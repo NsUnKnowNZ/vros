@@ -102,6 +102,27 @@ impl Model {
         n
     }
 
+    /// Removes task `t` (not the last one): its windows leave the
+    /// switcher, later tasks move down one, and those still named
+    /// "task N" by their place are renamed to their new place.
+    pub fn remove_task(&mut self, t: usize) -> bool {
+        if t >= self.tasks.len() || self.tasks.len() < 2 {
+            return false;
+        }
+        let gone: Vec<WinId> = self.tasks[t].windows.iter().map(|w| w.id).collect();
+        self.mru.retain(|w| !gone.contains(w));
+        self.tasks.remove(t);
+        for (i, task) in self.tasks.iter_mut().enumerate().skip(t) {
+            if task.name == alloc::format!("task {}", i + 2) {
+                task.name = alloc::format!("task {}", i + 1);
+            }
+        }
+        if self.current > t || self.current >= self.tasks.len() {
+            self.current = self.current.saturating_sub(1);
+        }
+        true
+    }
+
     /// Makes task `n` current (if it exists).
     pub fn switch(&mut self, n: usize) -> bool {
         if n < self.tasks.len() && n != self.current {

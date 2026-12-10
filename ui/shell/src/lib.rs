@@ -618,6 +618,13 @@ pub trait Host {
         let _ = model;
         Err((Fail::Unsupported, alloc::format!("{cmd}: not on this host")))
     }
+    /// Task `task` was stopped and its windows are gone: drop what the
+    /// host keeps for it (later tasks move down one); false keeps the
+    /// task (something in it still runs).
+    fn task_removed(&mut self, task: usize) -> bool {
+        let _ = task;
+        true
+    }
     /// Command `line` (canonical form) ran, or failed with `failed`
     /// (queries, which change nothing, are not reported).
     fn ran(&mut self, line: &str, failed: Option<&str>) {
@@ -1233,6 +1240,34 @@ impl<'a> Shell<'a> {
             let _ = p.destroy_surface(id);
         }
         self.changed(p, host, false);
+    }
+
+    /// Task `gone` was removed from the model: outputs showing later tasks
+    /// follow them down one, and an output that showed it shows a task no
+    /// other output shows. The focused output's task becomes current.
+    fn task_removed(&mut self, gone: usize) {
+        let mut lost = Vec::new();
+        for (i, s) in self.screens.iter_mut().enumerate() {
+            match s.task.cmp(&gone) {
+                core::cmp::Ordering::Greater => s.task -= 1,
+                core::cmp::Ordering::Equal => lost.push(i),
+                core::cmp::Ordering::Less => {}
+            }
+        }
+        for i in lost {
+            let shown = |t: usize, screens: &[Screen]| {
+                screens
+                    .iter()
+                    .enumerate()
+                    .any(|(j, s)| j != i && s.task == t)
+            };
+            if let Some(t) = (0..self.model.tasks.len()).find(|&t| !shown(t, &self.screens)) {
+                self.screens[i].task = t;
+            }
+        }
+        if let Some(s) = self.screens.get(self.focus) {
+            self.model.current = s.task;
+        }
     }
 
     /// After a model change: a current task shown on another screen moves
@@ -2025,6 +2060,27 @@ impl<'a> Shell<'a> {
                 let n = self.model.new_task();
                 self.changed(p, host, false);
                 Ok(alloc::format!("task {}", n + 1))
+            }
+            Command::TaskStop(n) => {
+                let i = self.task_index(*n)?;
+                let mut said = host.system(cmd, &self.model)?;
+                // Its windows' apps have ended: the windows go, and the
+                // task too unless it is the only one.
+                let wins: Vec<WinId> = self.model.tasks[i].windows.iter().map(|w| w.id).collect();
+                for w in wins {
+                    self.model.close(w);
+                }
+                // Each output keeps a task to show, so a task is removed
+                // only while there are more tasks than outputs.
+                if self.model.tasks.len() > self.screens.len().max(1)
+                    && host.task_removed(i)
+                    && self.model.remove_task(i)
+                {
+                    self.task_removed(i);
+                    said.push_str("; task removed");
+                }
+                self.changed(p, host, true);
+                Ok(said)
             }
             Command::TaskSwitch(n) => {
                 let i = self.task_index(*n)?;
