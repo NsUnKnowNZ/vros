@@ -1,7 +1,8 @@
 //! Settings (DESIGN.md §6.5; M13 step 4). A setting is a value some
 //! `vros` command sets: the theme (`vros theme use`), each output's scale
 //! (`vros display N scale`), the master volume (`vros audio volume
-//! master`) and whether each service runs (`vros svc on|off`). The shell
+//! master`), whether each service runs (`vros svc on|off`) and the
+//! keyboard layout (`vros keymap use`, `vros keymap cycle`; M17). The shell
 //! keeps the last value each command set in one file, [`FILE`], and runs
 //! those commands again at start, so a change made anywhere (a key, the
 //! Command surface, the settings app, `vros` in a terminal) is logged,
@@ -27,6 +28,10 @@ pub struct Settings {
     pub volume: Option<u32>,
     /// Services turned on (true) or off (false) by name.
     pub services: BTreeMap<String, bool>,
+    /// The keyboard layout in use (M17).
+    pub keymap: Option<String>,
+    /// The layouts `Super+Shift+Space` goes through.
+    pub keymaps: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -34,6 +39,8 @@ pub struct Settings {
 struct FileForm {
     theme: Option<String>,
     volume: Option<u32>,
+    keymap: Option<String>,
+    keymaps: Option<Vec<String>>,
     #[serde(default)]
     scale: BTreeMap<String, f64>,
     #[serde(default)]
@@ -49,6 +56,21 @@ impl Settings {
             volume: f.volume,
             ..Settings::default()
         };
+        // Through the command's parser, so a bad name fails here.
+        if let Some(k) = f.keymap {
+            match Command::parse(&alloc::format!("vros keymap use {k}")) {
+                Ok(_) => s.keymap = Some(k),
+                Err(_) => return Err(alloc::format!("keymap = \"{k}\": expected a keymap name")),
+            }
+        }
+        if let Some(list) = f.keymaps {
+            match Command::parse(&alloc::format!("vros keymap cycle {}", list.join(" "))) {
+                Ok(Command::KeymapCycle(names)) if names.len() == list.len() => {
+                    s.keymaps = Some(names)
+                }
+                _ => return Err(String::from("keymaps: expected a list of keymap names")),
+            }
+        }
         if let Some(v) = s.volume
             && v > 100
         {
@@ -94,6 +116,13 @@ impl Settings {
         if let Some(v) = self.volume {
             let _ = writeln!(out, "volume = {v}");
         }
+        if let Some(k) = &self.keymap {
+            let _ = writeln!(out, "keymap = \"{k}\"");
+        }
+        if let Some(list) = &self.keymaps {
+            let names: Vec<String> = list.iter().map(|n| alloc::format!("\"{n}\"")).collect();
+            let _ = writeln!(out, "keymaps = [{}]", names.join(", "));
+        }
         if !self.scales.is_empty() {
             out.push_str("\n[scale]\n");
             for (n, s) in &self.scales {
@@ -123,6 +152,14 @@ impl Settings {
             } => self.scales.insert(*output, *scale_milli) != Some(*scale_milli),
             Command::AudioVolume { target, percent } if target == "master" => {
                 self.volume.replace(*percent) != Some(*percent)
+            }
+            Command::KeymapUse(name) => {
+                let new = Some(name.clone());
+                core::mem::replace(&mut self.keymap, new.clone()) != new
+            }
+            Command::KeymapCycle(names) => {
+                let new = Some(names.clone());
+                core::mem::replace(&mut self.keymaps, new.clone()) != new
             }
             Command::Svc(verb @ (SvcVerb::On | SvcVerb::Off), name) => {
                 let on = *verb == SvcVerb::On;
@@ -156,6 +193,8 @@ impl Settings {
             target: "master".into(),
             percent,
         }));
+        out.extend(self.keymaps.iter().map(|l| Command::KeymapCycle(l.clone())));
+        out.extend(self.keymap.iter().map(|k| Command::KeymapUse(k.clone())));
         out
     }
 }
@@ -259,8 +298,14 @@ mod tests {
         assert!(s.record(&set("vros svc off net")));
         assert!(!s.record(&set("vros svc log net")));
         assert!(!s.record(&set("vros ps")));
+        assert!(s.record(&set("vros keymap cycle us ru")));
+        assert!(s.record(&set("vros keymap use ru")));
+        assert!(!s.record(&set("vros keymap")));
         let text = s.to_toml();
-        assert!(text.contains("theme = \"paper\"\nvolume = 40\n"), "{text}");
+        assert!(
+            text.contains("theme = \"paper\"\nvolume = 40\nkeymap = \"ru\"\nkeymaps = [\"us\", \"ru\"]\n"),
+            "{text}"
+        );
         assert!(text.contains("[scale]\n0 = 2.0\n1 = 1.25\n"), "{text}");
         assert!(text.contains("[services]\nnet = \"off\"\n"), "{text}");
         assert_eq!(Settings::parse(&text).unwrap(), s);
@@ -273,6 +318,8 @@ mod tests {
                 "vros display 0 scale 2",
                 "vros display 1 scale 1.25",
                 "vros audio volume master 40%",
+                "vros keymap cycle us ru",
+                "vros keymap use ru",
             ]
         );
     }
@@ -297,6 +344,8 @@ mod tests {
             assert_eq!(Settings::parse(text).unwrap_err(), why);
         }
         assert!(Settings::parse("colour = 1").is_err());
+        assert!(Settings::parse("keymap = \"RU\"").is_err());
+        assert!(Settings::parse("keymaps = []").is_err());
         assert_eq!(Settings::parse("").unwrap(), Settings::default());
     }
 

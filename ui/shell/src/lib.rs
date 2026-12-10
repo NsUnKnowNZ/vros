@@ -625,6 +625,16 @@ pub trait Host {
         let _ = task;
         true
     }
+    /// The keyboard layouts the system has (`etc/keymaps/` in the boot
+    /// archive), by name.
+    fn keymaps(&mut self) -> Vec<String> {
+        alloc::vec![String::from("us")]
+    }
+    /// Types with keymap `name` from the next key on.
+    fn use_keymap(&mut self, name: &str) -> Result<(), String> {
+        let _ = name;
+        Ok(())
+    }
     /// Command `line` (canonical form) ran, or failed with `failed`
     /// (queries, which change nothing, are not reported).
     fn ran(&mut self, line: &str, failed: Option<&str>) {
@@ -781,6 +791,10 @@ pub struct Shell<'a> {
     services: Vec<Service>,
     /// What the settings file holds (every setting command that ran).
     settings: settings::Settings,
+    /// The keyboard layout in use, and the ones `Super+Shift+Space` goes
+    /// through (`None`: every one the system has).
+    keymap: String,
+    keymap_cycle: Option<Vec<String>>,
     /// The settings `:` lists (made when it is typed).
     setting_rows: Vec<settings::Setting>,
     /// The files scope's directory and its entries (listed once per
@@ -864,6 +878,8 @@ impl<'a> Shell<'a> {
             super_down: None,
             services: Vec::new(),
             settings: settings::Settings::default(),
+            keymap: String::from("us"),
+            keymap_cycle: None,
             setting_rows: Vec::new(),
             files: None,
             answer: None,
@@ -2127,6 +2143,40 @@ impl<'a> Shell<'a> {
             }
             Command::Display => Ok(self.display_text(p)),
             Command::Settings => Ok(settings::table(&self.setting_list(host))),
+            Command::Keymap => {
+                let all = host.keymaps();
+                Ok(alloc::format!(
+                    "keymap {} in use; there are {}; Super+Shift+Space goes through {}",
+                    self.keymap,
+                    all.join(" "),
+                    self.keymap_cycle.as_ref().unwrap_or(&all).join(" ")
+                ))
+            }
+            Command::KeymapUse(name) => {
+                if !host.keymaps().contains(name) {
+                    return Err((
+                        Fail::NotFound,
+                        alloc::format!("no keymap {name} (vros keymap lists them)"),
+                    ));
+                }
+                host.use_keymap(name).map_err(|why| (Fail::Failed, why))?;
+                self.keymap = name.clone();
+                if self.lens.is_some() {
+                    self.draw_lens(p);
+                }
+                Ok(alloc::format!("keymap {name}"))
+            }
+            Command::KeymapCycle(names) => {
+                let all = host.keymaps();
+                if let Some(n) = names.iter().find(|n| !all.contains(n)) {
+                    return Err((
+                        Fail::NotFound,
+                        alloc::format!("no keymap {n} (vros keymap lists them)"),
+                    ));
+                }
+                self.keymap_cycle = Some(names.clone());
+                Ok(alloc::format!("Super+Shift+Space goes through {}", names.join(" ")))
+            }
             Command::Close(target) => {
                 let win = match target {
                     None => self
@@ -2260,6 +2310,14 @@ impl<'a> Shell<'a> {
             self.tokens.name.clone(),
             &Command::ThemeUse(self.tokens.name.clone()),
         )];
+        // The layout once one was chosen (`us` alone is not a choice).
+        if self.settings.keymap.is_some() || self.keymap != "us" {
+            out.push(Setting::new(
+                "keymap",
+                self.keymap.clone(),
+                &Command::KeymapUse(self.keymap.clone()),
+            ));
+        }
         for s in &self.screens {
             let scale_milli = scale_milli(s.at.output.scale);
             let output = s.at.index;
@@ -2731,6 +2789,15 @@ impl<'a> Shell<'a> {
     fn command_key(&mut self, p: &mut dyn Platform, host: &mut dyn Host, u: u16, shift: bool) {
         let mut changed = false;
         match u {
+            usage::SPACE if shift => {
+                let all = host.keymaps();
+                let cycle = self.keymap_cycle.clone().unwrap_or(all);
+                let at = cycle.iter().position(|k| *k == self.keymap);
+                let next = at.map_or(0, |i| (i + 1) % cycle.len());
+                if let Some(name) = cycle.get(next).filter(|n| **n != self.keymap) {
+                    let _ = self.execute(p, host, &Command::KeymapUse(name.clone()));
+                }
+            }
             usage::SPACE => {
                 let next = if self.panel == Panel::Command {
                     Panel::Closed

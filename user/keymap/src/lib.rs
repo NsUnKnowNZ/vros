@@ -36,64 +36,111 @@ struct File {
 #[serde(deny_unknown_fields)]
 struct Run {
     from: u16,
+    #[serde(default)]
     plain: String,
+    #[serde(default)]
     shift: String,
+    /// With AltGr (Right Alt) held.
+    #[serde(default)]
+    altgr: String,
+    /// With AltGr and Shift held.
+    #[serde(default)]
+    altgr_shift: String,
 }
+
+/// What one key types on each level: plain, Shift, AltGr, AltGr+Shift.
+type Levels = [Option<char>; 4];
 
 /// A parsed keymap.
 #[derive(Debug)]
 pub struct Keymap {
     /// Its name (`us`).
     pub name: String,
-    /// (usage, plain, shifted), sorted by usage.
-    keys: Vec<(u16, char, char)>,
+    /// (usage, levels), sorted by usage.
+    keys: Vec<(u16, Levels)>,
+    /// Whether any key types something with AltGr: then Right Alt is
+    /// AltGr ([`modifier::ALTGR`]), not Alt.
+    altgr: bool,
 }
 
 impl Keymap {
-    /// Parses and checks a keymap file.
+    /// Parses and checks a keymap file. A run gives one or more levels
+    /// for consecutive usages; each level's string has one character per
+    /// usage. A key may be in several runs, but each level of it once.
     pub fn parse(text: &str) -> Result<Self, String> {
         let file: File = toml::from_str(text).map_err(|e| alloc::format!("{e}"))?;
-        let mut keys = Vec::new();
+        let mut keys: Vec<(u16, Levels)> = Vec::new();
         for run in &file.run {
-            let (plain, shift): (Vec<char>, Vec<char>) =
-                (run.plain.chars().collect(), run.shift.chars().collect());
-            if plain.len() != shift.len() {
-                return Err(alloc::format!(
-                    "run at {:#04x}: plain and shift differ in length",
-                    run.from
-                ));
+            let levels = [&run.plain, &run.shift, &run.altgr, &run.altgr_shift];
+            let len = levels.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+            if len == 0 {
+                return Err(alloc::format!("run at {:#04x} types nothing", run.from));
             }
-            for (i, (&p, &s)) in plain.iter().zip(&shift).enumerate() {
-                let usage = u16::try_from(i)
-                    .ok()
-                    .and_then(|i| run.from.checked_add(i))
-                    .ok_or("a run passes usage 0xFFFF")?;
-                keys.push((usage, p, s));
+            for (level, text) in levels.iter().enumerate() {
+                let n = text.chars().count();
+                if n != 0 && n != len {
+                    return Err(alloc::format!(
+                        "run at {:#04x}: its levels differ in length",
+                        run.from
+                    ));
+                }
+                for (i, c) in text.chars().enumerate() {
+                    let usage = u16::try_from(i)
+                        .ok()
+                        .and_then(|i| run.from.checked_add(i))
+                        .ok_or("a run passes usage 0xFFFF")?;
+                    let k = match keys.iter().position(|k| k.0 == usage) {
+                        Some(k) => k,
+                        None => {
+                            keys.push((usage, [None; 4]));
+                            keys.len() - 1
+                        }
+                    };
+                    if keys[k].1[level].replace(c).is_some() {
+                        return Err(alloc::format!(
+                            "usage {usage:#04x} is given level {level} twice"
+                        ));
+                    }
+                }
             }
         }
         keys.sort_by_key(|k| k.0);
-        if keys.windows(2).any(|w| w[0].0 == w[1].0) {
-            return Err("a usage is in two runs".into());
-        }
+        let altgr = keys.iter().any(|k| k.1[2].is_some() || k.1[3].is_some());
         Ok(Keymap {
             name: file.name,
             keys,
+            altgr,
         })
     }
 
+    /// Whether Right Alt is AltGr in this keymap.
+    pub fn has_altgr(&self) -> bool {
+        self.altgr
+    }
+
+    /// The modifier bits to report for `held` (from [`Modifiers`]): with
+    /// an AltGr keymap, Right Alt alone (no Left Alt) is
+    /// [`modifier::ALTGR`] instead of Alt.
+    pub fn modifiers(&self, held: &Modifiers) -> u8 {
+        let mut bits = held.bits();
+        if self.altgr && held.right_alt() && !held.left_alt() {
+            bits = (bits & !modifier::ALT) | modifier::ALTGR;
+        }
+        bits
+    }
+
     /// The character `usage` types with `modifiers` held: none with Ctrl,
-    /// Alt or Super (those make commands, not text).
+    /// Alt or Super (those make commands, not text). With AltGr, the
+    /// AltGr levels.
     pub fn char_of(&self, usage: u16, modifiers: u8) -> Option<char> {
         if modifiers & (modifier::CTRL | modifier::ALT | modifier::SUPER) != 0 {
             return None;
         }
         let i = self.keys.binary_search_by_key(&usage, |k| k.0).ok()?;
-        let (_, plain, shift) = self.keys[i];
-        Some(if modifiers & modifier::SHIFT != 0 {
-            shift
-        } else {
-            plain
-        })
+        let levels = self.keys[i].1;
+        let shift = usize::from(modifiers & modifier::SHIFT != 0);
+        let altgr = if modifiers & modifier::ALTGR != 0 { 2 } else { 0 };
+        levels[altgr + shift]
     }
 }
 
@@ -128,6 +175,16 @@ impl Modifiers {
             self.held &= !bit;
         }
         true
+    }
+
+    /// Whether Right Alt is held.
+    pub fn right_alt(&self) -> bool {
+        self.held & (1 << (0xE6 - 0xE0)) != 0
+    }
+
+    /// Whether Left Alt is held.
+    pub fn left_alt(&self) -> bool {
+        self.held & (1 << (0xE2 - 0xE0)) != 0
     }
 
     /// The [`modifier`] bits now held.

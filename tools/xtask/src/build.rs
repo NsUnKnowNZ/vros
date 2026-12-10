@@ -464,6 +464,16 @@ memory_mib = 16
             read(&user_program("input", target_dir)?)?,
         ),
         (
+            "etc/keymaps/ro.toml".into(),
+            0,
+            read(&root().join("system").join("keymaps").join("ro.toml"))?,
+        ),
+        (
+            "etc/keymaps/ru.toml".into(),
+            0,
+            read(&root().join("system").join("keymaps").join("ru.toml"))?,
+        ),
+        (
             "etc/keymaps/us.toml".into(),
             0,
             read(&root().join("system").join("keymaps").join("us.toml"))?,

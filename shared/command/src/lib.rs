@@ -192,6 +192,13 @@ pub enum Command {
         app: String,
         args: Vec<String>,
     },
+    /// The keyboard layouts there are, the one in use and the ones
+    /// `Super+Shift+Space` goes through (M17).
+    Keymap,
+    /// Types with keymap NAME from the next key on.
+    KeymapUse(String),
+    /// The layouts `Super+Shift+Space` goes through, in order.
+    KeymapCycle(Vec<String>),
     /// Sets output `output`'s mode (refresh in millihertz; `None` keeps
     /// the rate).
     DisplayMode {
@@ -360,6 +367,21 @@ impl<'a> Words<'a> {
             word: self.at,
             message: message.into(),
         })
+    }
+
+    /// A keymap name (`us`, `ro`: lower-case letters, digits and `-`).
+    fn keymap_name(&mut self) -> Result<String, ParseError> {
+        let name = self.next("a keymap name, such as us or ru")?;
+        if name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && name.len() <= 16
+        {
+            Ok(name.to_string())
+        } else {
+            self.at -= 1;
+            self.err("expected a keymap name (lower-case letters, digits and -)")
+        }
     }
 
     fn next(&mut self, what: &str) -> Result<&'a str, ParseError> {
@@ -724,6 +746,22 @@ impl Command {
                     return w.err("expected list, check, install or use");
                 }
             },
+            "keymap" => match w.words.get(w.at).copied() {
+                None => Command::Keymap,
+                Some("use") => {
+                    w.at += 1;
+                    Command::KeymapUse(w.keymap_name()?)
+                }
+                Some("cycle") => {
+                    w.at += 1;
+                    let mut names = alloc::vec![w.keymap_name()?];
+                    while w.at < w.words.len() {
+                        names.push(w.keymap_name()?);
+                    }
+                    Command::KeymapCycle(names)
+                }
+                Some(_) => return w.err("expected use or cycle"),
+            },
             "display" => match w.words.get(w.at) {
                 None => Command::Display,
                 Some(_) => {
@@ -859,6 +897,7 @@ impl Command {
                 | Command::Display
                 | Command::ThemeList
                 | Command::Settings
+                | Command::Keymap
                 | Command::ThemeCheck(_)
                 | Command::Generations
                 | Command::SvcList
@@ -912,6 +951,9 @@ impl fmt::Display for Command {
             Command::Display => write!(f, "vros display"),
             Command::ThemeList => write!(f, "vros theme list"),
             Command::Settings => write!(f, "vros settings"),
+            Command::Keymap => write!(f, "vros keymap"),
+            Command::KeymapUse(name) => write!(f, "vros keymap use {name}"),
+            Command::KeymapCycle(names) => write!(f, "vros keymap cycle {}", names.join(" ")),
             Command::Close(None) => write!(f, "vros close"),
             Command::Close(Some(t)) => write!(f, "vros close {t}"),
             Command::ThemeCheck(dir) => write!(f, "vros theme check {dir}"),

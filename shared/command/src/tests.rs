@@ -40,6 +40,9 @@ fn every_form_round_trips() {
         "vros audio volume master 80%",
         "vros audio volume player/music 0%",
         "vros copy /media/stick/data.bin /volume/home/data.bin",
+        "vros keymap",
+        "vros keymap use ru",
+        "vros keymap cycle us ro ru",
     ] {
         round_trip(line);
     }
@@ -199,4 +202,16 @@ fn errors_say_where() {
     assert_eq!(e("vros proc pin task2/hog --cpus 9-2").word, 5);
     assert!(e("vros proc limit task2/hog").message.contains("--cpu"));
     assert_eq!(e("vros proc limit task2/hog --cpu 1.25%").word, 5);
+}
+
+#[test]
+fn keymap_names_are_checked() {
+    assert!(Command::parse("vros keymap use").is_err());
+    assert!(Command::parse("vros keymap use RU").is_err());
+    assert!(Command::parse("vros keymap cycle").is_err());
+    assert!(Command::parse("vros keymap swap ru").is_err());
+    assert_eq!(
+        Command::parse("vros keymap cycle us ru").unwrap(),
+        Command::KeymapCycle(vec!["us".into(), "ru".into()])
+    );
 }

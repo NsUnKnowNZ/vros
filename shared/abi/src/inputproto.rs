@@ -9,6 +9,11 @@
 //! channel (any message) to learn that the service has taken it on; the
 //! reply is an `i32` status 0.
 
+/// A client's call `KEYMAP` followed by a keymap's name (`ru`) makes the
+/// service use that keymap from the next key on; the reply's status is 0,
+/// or -1 if the boot archive has no keymap of that name.
+pub const KEYMAP: &[u8] = b"keymap ";
+
 /// Pages, as in `vros-input`.
 pub const PAGE_KEYBOARD: u16 = 0x07;
 /// Pointer position (Generic Desktop page).
@@ -23,6 +28,9 @@ pub mod modifier {
     pub const ALT: u8 = 4;
     /// The Super (Windows, Meta) key.
     pub const SUPER: u8 = 8;
+    /// AltGr: Right Alt on a keymap that types characters with it (then
+    /// Right Alt sets this bit, not [`ALT`]).
+    pub const ALTGR: u8 = 16;
 }
 
 /// [`Record::flags`] bits.

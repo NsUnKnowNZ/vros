@@ -1,0 +1,25 @@
+# Russian (ЙЦУКЕН, as Windows has it) keyboard layout (M17,
+# docs/plans/M17.md §4): HID usage (page 7) to the character typed,
+# without and with Shift. Usages run a-z in Latin order, so the Cyrillic
+# strings follow the Latin letter printed on each key (a = ф, b = и, ...).
+name = "ru"
+
+[[run]]
+from = 0x04 # a-z
+plain = "фисвуапршолдьтщзйкыегмцчня"
+shift = "ФИСВУАПРШОЛДЬТЩЗЙКЫЕГМЦЧНЯ"
+
+[[run]]
+from = 0x1E # 1-0
+plain = "1234567890"
+shift = "!\"№;%:?*()"
+
+[[run]]
+from = 0x2C # Space - = [ ] \
+plain = " -=хъ\\"
+shift = " _+ХЪ/"
+
+[[run]]
+from = 0x33 # ; ' ` , . /
+plain = "жэёбю."
+shift = "ЖЭЁБЮ,"

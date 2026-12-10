@@ -1,0 +1,42 @@
+# Romanian (Standard, SR 13392:2004) keyboard layout (M17,
+# docs/plans/M17.md §4): HID usage (page 7) to the character typed on each
+# level: plain, Shift, AltGr (Right Alt), AltGr+Shift. ă î â ș ț are on
+# the keys right of P and L; the brackets and ; ' move to AltGr.
+name = "ro"
+
+[[run]]
+from = 0x04 # a-z
+plain = "abcdefghijklmnopqrstuvwxyz"
+shift = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+[[run]]
+from = 0x06 # AltGr+c d e
+altgr = "©đ€"
+
+[[run]]
+from = 0x0F # AltGr+l
+altgr = "ł"
+altgr_shift = "Ł"
+
+[[run]]
+from = 0x16 # AltGr+s
+altgr = "ß"
+
+[[run]]
+from = 0x1E # 1-0
+plain = "1234567890"
+shift = "!@#$%^&*()"
+
+[[run]]
+from = 0x2C # Space - = [ ] \
+plain = " -=ăîâ"
+shift = " _+ĂÎÂ"
+altgr = " –≠[]\\"
+altgr_shift = " —±{}|"
+
+[[run]]
+from = 0x33 # ; ' ` , . /
+plain = "șț„,./"
+shift = "ȘȚ”;:?"
+altgr = ";'`<>/"
+altgr_shift = ":\"~«»?"

@@ -2,7 +2,8 @@
 //! §8.3 and §7.2). It opens every driver of class `input` through `devmgr`
 //! (by instance name, so both virtio devices and the i8042), keeps the
 //! modifier state, applies the keymap (`etc/keymaps/<name>.toml` from the
-//! boot archive, `us` unless `--keymap <name>`), repeats a held key (500 ms,
+//! boot archive, `us` unless `--keymap <name>`; a client switches it with
+//! a `keymap NAME` call, M17), repeats a held key (500 ms,
 //! then 30 per second) and mints an `Intent` for every key and button
 //! press. It follows `devmgr`'s changes (`watch`): drivers of USB devices
 //! come and go. Clients connect with `connect:input` and get
@@ -20,7 +21,7 @@ use alloc::vec::Vec;
 use vros_archive::{Archive, Node};
 use vros_input::Event;
 use vros_keymap::{Keymap, Modifiers, Repeat};
-use vros_rt::inputproto::{Record, flag};
+use vros_rt::inputproto::{self, Record, flag};
 use vros_rt::sys::{self, Handle};
 use vros_rt::{Error, WaitResult, clock_ns, env, perm, println, process, signal};
 
@@ -53,7 +54,9 @@ struct Service {
     devmgr: Handle,
     mint: Handle,
     waitset: Handle,
-    keymap: Keymap,
+    /// The keymaps the boot archive has, and the one in use.
+    keymaps: Vec<Keymap>,
+    keymap: usize,
     modifiers: Modifiers,
     repeat: Repeat,
     /// The pointer's last position.
@@ -72,22 +75,33 @@ fn main() -> i32 {
     }
 }
 
-fn keymap(archive: Handle, name: &str) -> Result<Keymap, String> {
+/// Every keymap in the boot archive's `etc/keymaps/` (a file that does
+/// not parse is reported and left out).
+fn keymaps(archive: Handle) -> Result<Vec<Keymap>, String> {
     let mut header = [0u8; 16];
     sys::mo_read(archive, 0, &mut header).map_err(|_| "cannot read the boot archive")?;
     let len = u32::from_le_bytes([header[12], header[13], header[14], header[15]]) as usize;
     let map =
         sys::vm_map(archive, 0, len, perm::READ).map_err(|_| "cannot map the boot archive")?;
-    let result = {
+    let result = (|| {
         let archive = Archive::parse(map.bytes()).ok_or("the boot archive is malformed")?;
-        let path = alloc::format!("etc/keymaps/{name}.toml");
-        match archive.lookup(path.as_bytes()) {
-            Some(Node::File(f)) => core::str::from_utf8(f.data)
-                .map_err(|_| String::from("the keymap is not UTF-8"))
-                .and_then(Keymap::parse),
-            _ => Err(alloc::format!("no keymap {path} in the boot archive")),
+        let mut out = Vec::new();
+        for e in archive.list(b"etc/keymaps") {
+            let mut path = Vec::from(&b"etc/keymaps/"[..]);
+            path.extend_from_slice(e.name);
+            let Some(Node::File(f)) = archive.lookup(&path) else {
+                continue;
+            };
+            match core::str::from_utf8(f.data)
+                .map_err(|_| String::from("not UTF-8"))
+                .and_then(Keymap::parse)
+            {
+                Ok(k) => out.push(k),
+                Err(why) => println!("input: {}: {why}", String::from_utf8_lossy(&path)),
+            }
         }
-    };
+        Ok(out)
+    })();
     let _ = map.unmap();
     result
 }
@@ -106,7 +120,11 @@ fn run() -> Result<(), String> {
             name = String::from_utf8_lossy(n).into_owned();
         }
     }
-    let keymap = keymap(archive, &name)?;
+    let keymaps = keymaps(archive)?;
+    let keymap = keymaps
+        .iter()
+        .position(|k| k.name == name)
+        .ok_or_else(|| alloc::format!("no keymap etc/keymaps/{name}.toml in the boot archive"))?;
     let waitset = sys::waitset_create().map_err(|_| "no waitset")?;
     sys::waitset_add(waitset, accept, signal::READABLE, KEY_ACCEPT).map_err(|_| "cannot wait")?;
     // Watch first, then list: no change is missed in between.
@@ -121,6 +139,7 @@ fn run() -> Result<(), String> {
         devmgr,
         mint,
         waitset,
+        keymaps,
         keymap,
         modifiers: Modifiers::default(),
         repeat: Repeat::default(),
@@ -136,9 +155,11 @@ fn run() -> Result<(), String> {
         clients: Vec::new(),
     };
     let list: Vec<&str> = s.drivers.iter().map(|d| d.name.as_str()).collect();
+    let names: Vec<&str> = s.keymaps.iter().map(|k| k.name.as_str()).collect();
     println!(
-        "input: keymap {}, drivers {}",
-        s.keymap.name,
+        "input: keymap {} (of {}), drivers {}",
+        s.keymap().name,
+        names.join(" "),
         list.join(", ")
     );
     let mut results = [WaitResult::default(); 16];
@@ -155,8 +176,11 @@ fn run() -> Result<(), String> {
                 page: vros_input::PAGE_KEYBOARD,
                 usage,
                 flags: flag::PRESSED | flag::REPEAT,
-                modifiers: s.modifiers.bits(),
-                ch: s.keymap.char_of(usage, s.modifiers.bits()).unwrap_or('\0'),
+                modifiers: s.keymap().modifiers(&s.modifiers),
+                ch: s
+                    .keymap()
+                    .char_of(usage, s.keymap().modifiers(&s.modifiers))
+                    .unwrap_or('\0'),
                 ..Record::default()
             };
             s.send(&r);
@@ -308,15 +332,15 @@ impl Service {
                     }
                 }
                 r.ch = self
-                    .keymap
-                    .char_of(e.usage, self.modifiers.bits())
+                    .keymap()
+                    .char_of(e.usage, self.keymap().modifiers(&self.modifiers))
                     .filter(|_| e.pressed)
                     .unwrap_or('\0');
             }
             vros_input::PAGE_DESKTOP | vros_input::PAGE_BUTTON => self.pointer = (e.x, e.y),
             _ => return,
         }
-        r.modifiers = self.modifiers.bits();
+        r.modifiers = self.keymap().modifiers(&self.modifiers);
         self.send(&r);
     }
 
@@ -392,7 +416,13 @@ impl Service {
         }
     }
 
-    /// A call from a client: answered with status 0 (it knows it is served).
+    fn keymap(&self) -> &Keymap {
+        &self.keymaps[self.keymap]
+    }
+
+    /// A call from a client: `keymap NAME` switches the keymap (status 0,
+    /// or -1 if there is none of that name); anything else is answered
+    /// with status 0 (it knows it is served).
     fn serve(&mut self, i: usize) {
         let Some(Some(c)) = self.clients.get(i) else {
             return;
@@ -402,7 +432,18 @@ impl Service {
         loop {
             match sys::channel_recv(ch, &mut buf, &mut [], 1) {
                 Ok(got) => {
-                    let _ = sys::channel_reply(ch, got.call_id, &0i32.to_le_bytes(), &[]);
+                    let status = match buf[..got.bytes].strip_prefix(inputproto::KEYMAP) {
+                        Some(name) => match self.keymaps.iter().position(|k| k.name.as_bytes() == name) {
+                            Some(k) => {
+                                self.keymap = k;
+                                println!("input: keymap {}", self.keymaps[k].name);
+                                0i32
+                            }
+                            None => -1,
+                        },
+                        None => 0,
+                    };
+                    let _ = sys::channel_reply(ch, got.call_id, &status.to_le_bytes(), &[]);
                 }
                 Err(Error::ShouldWait | Error::TimedOut) => return,
                 Err(_) => return self.drop_client(i),
