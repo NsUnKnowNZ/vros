@@ -209,10 +209,11 @@ and tints eight pixels at a time"). `vros-ui` gains `rows` (portable
 vector types, no unsafe code); `Canvas::fill` and `Canvas::blit` use it.
 - Verified: the row loops give exactly the pixels of the one-at-a-time
   code on 2,000 random rows including faulty pixels (unit test);
-  `cargo xtask lint` passes; `cargo xtask test --m5` passes (the shell's
-  two golden screens and the pixel-by-pixel composition check).
-- Not finished: the other golden-screen tests (`--m13`, `--browser`,
-  `--m17`, `--m6`, `--m7`) had not completed when the work stopped.
+  `cargo xtask lint` passes; in QEMU, `cargo xtask test --m5` (the shell's
+  two golden screens and the pixel-by-pixel composition check), `--m13`
+  (terminal, settings and monitor in both themes) and `--browser` (the
+  eleven golden pages) pass with every screen an exact match.
+- Not run: `--m17`, `--m6`, `--m7` (stopped when the work was parked).
 - Measured, one layer of 1920x1080 (`cargo test --release -p vros-ui --
   --ignored --nocapture drawing_speed`): alpha blend 1.15 to 0.72 ns a
   pixel on the real CPU and 14.2 to 5.8 ns under TCG; blend at an opacity
