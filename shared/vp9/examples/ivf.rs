@@ -38,7 +38,10 @@ fn main() {
         std::fs::write(output, yuv).expect("writing the pictures");
     }
     let seen = decoder.seen();
-    let names: Vec<&str> = (0..32).filter(|i| seen >> i & 1 == 1).map(|i| vros_vp9::seen::NAMES[i]).collect();
+    let names: Vec<&str> = (0..32)
+        .filter(|i| seen >> i & 1 == 1)
+        .map(|i| vros_vp9::seen::NAMES[i])
+        .collect();
     eprintln!("used: {}", names.join(", "));
     eprintln!("seen: {seen:#010x}");
     eprintln!(

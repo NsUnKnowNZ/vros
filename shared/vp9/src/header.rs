@@ -192,9 +192,17 @@ pub fn uncompressed(data: &[u8], kept: &mut Kept, reset: &mut bool) -> Result<He
         h.refresh_frame_flags = 0xff;
         h.frame_is_intra = true;
     } else {
-        h.intra_only = if h.show_frame { false } else { eof(r.bit())? == 1 };
+        h.intra_only = if h.show_frame {
+            false
+        } else {
+            eof(r.bit())? == 1
+        };
         h.frame_is_intra = h.intra_only;
-        h.reset_frame_context = if h.error_resilient { 0 } else { eof(r.bits(2))? as u8 };
+        h.reset_frame_context = if h.error_resilient {
+            0
+        } else {
+            eof(r.bits(2))? as u8
+        };
         if h.intra_only {
             sync_code(&mut r)?;
             // Profile 0: BT.601, 4:2:0, 8 bits.
@@ -276,7 +284,11 @@ pub fn uncompressed(data: &[u8], kept: &mut Kept, reset: &mut bool) -> Result<He
     // quantization_params
     h.base_q_idx = eof(r.bits(8))? as i32;
     let delta_q = |r: &mut BitReader| -> Result<i32, Error> {
-        if eof(r.bit())? == 1 { eof(r.signed(4)) } else { Ok(0) }
+        if eof(r.bit())? == 1 {
+            eof(r.signed(4))
+        } else {
+            Ok(0)
+        }
     };
     h.delta_q_y_dc = delta_q(&mut r)?;
     h.delta_q_uv_dc = delta_q(&mut r)?;
@@ -293,14 +305,22 @@ pub fn uncompressed(data: &[u8], kept: &mut Kept, reset: &mut bool) -> Result<He
         seg.update_map = eof(r.bit())? == 1;
         if seg.update_map {
             let prob = |r: &mut BitReader| -> Result<u8, Error> {
-                if eof(r.bit())? == 1 { Ok(eof(r.bits(8))? as u8) } else { Ok(255) }
+                if eof(r.bit())? == 1 {
+                    Ok(eof(r.bits(8))? as u8)
+                } else {
+                    Ok(255)
+                }
             };
             for p in &mut seg.tree_probs {
                 *p = prob(&mut r)?;
             }
             seg.temporal_update = eof(r.bit())? == 1;
             for p in &mut seg.pred_probs {
-                *p = if seg.temporal_update { prob(&mut r)? } else { 255 };
+                *p = if seg.temporal_update {
+                    prob(&mut r)?
+                } else {
+                    255
+                };
             }
         }
         if eof(r.bit())? == 1 {
@@ -401,7 +421,11 @@ fn diff_update_prob(d: &mut BoolDecoder, prob: &mut u8) -> Result<(), Error> {
         d.literal(5) + 32
     } else {
         let v = d.literal(7);
-        if v < 65 { v + 64 } else { (v << 1) - 1 + d.literal(1) }
+        if v < 65 {
+            v + 64
+        } else {
+            (v << 1) - 1 + d.literal(1)
+        }
     };
     if delta as usize >= INV_MAP_TABLE.len() {
         return Err(Error::Invalid("probability change out of range"));

@@ -94,7 +94,6 @@ pub struct Counts {
     pub more_coefs: Coef<u32, 2>,
 }
 
-
 /// Section 8.4.1: `pre` moved towards the observed share of zeros.
 fn merge_prob(pre: u8, ct0: u32, ct1: u32, count_sat: u32, max_update_factor: u32) -> u8 {
     let den = ct0 + ct1;
@@ -121,7 +120,14 @@ fn merge_probs(
         if entry <= 0 {
             counts[(-entry) as usize]
         } else {
-            merge_probs(tree, entry as usize, probs, counts, count_sat, max_update_factor)
+            merge_probs(
+                tree,
+                entry as usize,
+                probs,
+                counts,
+                count_sat,
+                max_update_factor,
+            )
         }
     };
     let left = side(tree[i], probs);
@@ -189,7 +195,11 @@ impl Probs {
             }
         }
         for i in 0..7 {
-            adapt_probs(&INTER_MODE_TREE, &mut self.inter_mode[i], &counts.inter_mode[i]);
+            adapt_probs(
+                &INTER_MODE_TREE,
+                &mut self.inter_mode[i],
+                &counts.inter_mode[i],
+            );
         }
         for i in 0..4 {
             adapt_probs(&INTRA_MODE_TREE, &mut self.y_mode[i], &counts.intra_mode[i]);
@@ -198,7 +208,11 @@ impl Probs {
             adapt_probs(&INTRA_MODE_TREE, &mut self.uv_mode[i], &counts.uv_mode[i]);
         }
         for i in 0..16 {
-            adapt_probs(&PARTITION_TREE, &mut self.partition[i], &counts.partition[i]);
+            adapt_probs(
+                &PARTITION_TREE,
+                &mut self.partition[i],
+                &counts.partition[i],
+            );
         }
         for i in 0..3 {
             adapt_prob(&mut self.skip[i], &counts.skip[i]);
@@ -214,7 +228,11 @@ impl Probs {
         }
         if tx_mode_select {
             for i in 0..2 {
-                adapt_probs(&TX_SIZE_8_TREE, &mut self.tx[TX_8X8][i], &counts.tx_size[TX_8X8][i]);
+                adapt_probs(
+                    &TX_SIZE_8_TREE,
+                    &mut self.tx[TX_8X8][i],
+                    &counts.tx_size[TX_8X8][i],
+                );
                 adapt_probs(
                     &TX_SIZE_16_TREE,
                     &mut self.tx[TX_16X16][i],

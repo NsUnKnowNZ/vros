@@ -122,6 +122,13 @@ a valid stream that wanders through every part of the format. The
 reference decoder then has to show the same pictures
 (`cargo xtask media-check --made FIRST LAST`).
 
+The WebM reader is held to FFmpeg's own reader the same way: for each
+kept file (`shared/media/tests/data`, 35 kB) `ffprobe` lists the packets
+and FFmpeg decodes the video, and vros-media with vros-vp9 must give the
+same packets and the same pictures before `--bless` writes them down.
+What FFmpeg never writes is built element by element in the crate's
+tests.
+
 The tables a format defines (default probabilities, scan orders, filter
 taps, quantiser steps) are part of the format: they are taken from the
 specifications' text.
@@ -135,6 +142,12 @@ specifications' text.
   clips and of 800 made-up streams equals libvpx's, sample for sample;
   results and first speeds in docs/PROGRESS.md. Left of V1: the WebM
   reader.
+- 2026-12-10: **the WebM reader is done** (`shared/media`,
+  `vros_media::webm::Reader`): bytes are pushed in pieces of any size
+  and the tracks, packets and places to jump to are pulled out, which
+  is what a page's `SourceBuffer` does with what the page appends and
+  serves a file read front to back as well. Same packets and pictures
+  as FFmpeg on the 4 kept files and 6 larger ones. V1 is complete.
 - 2026-12-10, change of direction (Andre): the project turns from the
   operating system to the browser as a program for Windows, Linux and
   macOS. The decoders are wanted there unchanged. What changes here: the

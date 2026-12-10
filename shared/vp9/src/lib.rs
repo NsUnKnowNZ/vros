@@ -54,9 +54,9 @@ use tile::{Reference, Setup, TileDecoder};
 
 #[cfg(feature = "generate")]
 pub use bits::Rng;
+pub use frame::{Frame, Plane};
 #[cfg(feature = "generate")]
 pub use generate::stream as made_stream;
-pub use frame::{Frame, Plane};
 
 /// Why a chunk could not be decoded.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -76,7 +76,9 @@ impl core::fmt::Display for Error {
         match self {
             Error::Truncated => f.write_str("the video data ends too early"),
             Error::Invalid(what) => write!(f, "the video data is damaged ({what})"),
-            Error::Unsupported(what) => write!(f, "this kind of VP9 video is not supported: {what}"),
+            Error::Unsupported(what) => {
+                write!(f, "this kind of VP9 video is not supported: {what}")
+            }
             Error::TooLarge => f.write_str("the picture is too large"),
         }
     }
@@ -368,7 +370,10 @@ impl Decoder {
             self.seen |= seen::SHOW_EXISTING;
             return Ok(());
         }
-        if h.width.checked_mul(h.height).is_none_or(|n| n > self.pixels_max) {
+        if h.width
+            .checked_mul(h.height)
+            .is_none_or(|n| n > self.pixels_max)
+        {
             return Err(Error::TooLarge);
         }
         let after_headers = h.uncompressed_size + h.header_size;
@@ -376,7 +381,10 @@ impl Decoder {
             return Err(Error::Truncated);
         }
         let (compressed, tile_data) = if made.is_none() {
-            (&data[h.uncompressed_size..after_headers], &data[after_headers..])
+            (
+                &data[h.uncompressed_size..after_headers],
+                &data[after_headers..],
+            )
         } else {
             (&data[..0], &data[..0])
         };
@@ -453,7 +461,11 @@ impl Decoder {
             let mut index = h.base_q_idx;
             if self.seg.active(segment, SEG_LVL_ALT_Q) {
                 let data = i32::from(self.seg.feature_data[segment][SEG_LVL_ALT_Q]);
-                index = if self.seg.abs_or_delta_update { data } else { index + data };
+                index = if self.seg.abs_or_delta_update {
+                    data
+                } else {
+                    index + data
+                };
                 index = index.clamp(0, 255);
             }
             let dc = |i: i32| tables::DC_QLOOKUP[0][i.clamp(0, 255) as usize];

@@ -1,0 +1,8 @@
+# File, packets, checksum of the packets, pictures its video shows,
+# checksum of their samples (FNV-1a 64; see tests.rs for what goes in).
+# Written by `cargo xtask media-check --bless` once ffmpeg's reader and
+# decoder gave the same.
+dash.webm 30 0144917d50c93086 30 c67bb4c7b6d08d08
+live.webm 131 4bc3e91fb46db4b8 30 c67bb4c7b6d08d08
+plain.webm 131 4bc3e91fb46db4b8 30 c67bb4c7b6d08d08
+sound.webm 101 15ebb686c03ffd3e 0 cbf29ce484222325

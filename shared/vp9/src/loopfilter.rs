@@ -27,7 +27,11 @@ fn levels(lf: &LoopFilter, seg: &Segmentation) -> [[[u8; 2]; 4]; 8] {
         let mut lvl = i32::from(lf.level);
         if seg.active(segment, SEG_LVL_ALT_L) {
             let data = i32::from(seg.feature_data[segment][SEG_LVL_ALT_L]);
-            lvl = if seg.abs_or_delta_update { data } else { lvl + data };
+            lvl = if seg.abs_or_delta_update {
+                data
+            } else {
+                lvl + data
+            };
             lvl = lvl.clamp(0, MAX_LOOP_FILTER);
         }
         if !lf.delta_enabled {
@@ -117,8 +121,16 @@ impl Filter<'_> {
                 let m = &self.mi[loop_row * self.mi_cols + loop_col];
                 let mi_size = usize::from(m.size);
                 let tx_size = usize::from(m.tx_size);
-                let tx_sz = if plane > 0 { uv_tx_size(mi_size, tx_size) } else { tx_size };
-                let sb_size = if sub == 0 { mi_size } else { mi_size.max(BLOCK_16X16) };
+                let tx_sz = if plane > 0 {
+                    uv_tx_size(mi_size, tx_size)
+                } else {
+                    tx_size
+                };
+                let sb_size = if sub == 0 {
+                    mi_size
+                } else {
+                    mi_size.max(BLOCK_16X16)
+                };
                 let is_intra = m.ref_frame[0] <= INTRA_FRAME;
                 let is_block_edge = if pass == 0 {
                     x % (8 * NUM_8X8_WIDE[sb_size]) == 0
@@ -158,7 +170,8 @@ impl Filter<'_> {
                 // Section 8.8.4.
                 let mode_type = usize::from(matches!(m.y_mode, NEARESTMV | NEARMV | NEWMV));
                 let reference = m.ref_frame[0].max(0) as usize;
-                let lvl = i32::from(self.levels[usize::from(m.segment_id) & 7][reference][mode_type]);
+                let lvl =
+                    i32::from(self.levels[usize::from(m.segment_id) & 7][reference][mode_type]);
                 if lvl == 0 {
                     continue;
                 }

@@ -129,7 +129,11 @@ impl Plan {
         p.reset_frame_context = rng.below(4);
         p.color_space = rng.below(7);
         p.full_range = rng.chance(1, 2);
-        p.refresh = if rng.chance(1, 3) { 1 << rng.below(8) } else { rng.below(256) };
+        p.refresh = if rng.chance(1, 3) {
+            1 << rng.below(8)
+        } else {
+            rng.below(256)
+        };
         let sizes = decoder.ref_sizes;
         if p.key_frame || p.intra_only {
             p.size = random_size(rng);
@@ -170,7 +174,11 @@ impl Plan {
                 p.size = (refs[i].0 as u32, refs[i].1 as u32);
             }
             p.allow_hp = rng.chance(1, 2);
-            p.filter = if rng.chance(2, 5) { None } else { Some(rng.below(4)) };
+            p.filter = if rng.chance(2, 5) {
+                None
+            } else {
+                Some(rng.below(4))
+            };
         }
         if rng.chance(1, 4) {
             p.render = Some((rng.range(1, 400), rng.range(1, 400)));
@@ -233,11 +241,23 @@ impl Plan {
         for features in &mut p.seg_features {
             let signed = |v: Option<i32>, rng: &mut Rng| -> Option<i32> {
                 // Absolute values carry no sign (section 7.2.10).
-                v.map(|v| if abs || rng.chance(1, 2) { v.abs() } else { -v.abs() })
+                v.map(|v| {
+                    if abs || rng.chance(1, 2) {
+                        v.abs()
+                    } else {
+                        -v.abs()
+                    }
+                })
             };
-            let reach = if rng.chance(1, 4) { (256, 64) } else { (40, 20) };
-            features[SEG_LVL_ALT_Q] = signed(rng.chance(2, 5).then(|| rng.below(reach.0) as i32), rng);
-            features[SEG_LVL_ALT_L] = signed(rng.chance(2, 5).then(|| rng.below(reach.1) as i32), rng);
+            let reach = if rng.chance(1, 4) {
+                (256, 64)
+            } else {
+                (40, 20)
+            };
+            features[SEG_LVL_ALT_Q] =
+                signed(rng.chance(2, 5).then(|| rng.below(reach.0) as i32), rng);
+            features[SEG_LVL_ALT_L] =
+                signed(rng.chance(2, 5).then(|| rng.below(reach.1) as i32), rng);
             features[SEG_LVL_REF_FRAME] = rng.chance(1, 7).then(|| rng.below(4) as i32);
             // A segment that skips may not hold blocks under 8x8, which
             // made-up partitions seldom respect: rare, and not at all
@@ -417,8 +437,16 @@ impl Decoder {
             let calm = attempt.min(5) as usize;
             let mut made = Made {
                 rng: Rng::new(u64::from(rng.bits()) << 32 | u64::from(rng.bits())),
-                cap: if plan.busy { 160 } else { [90, 60, 40, 25, 15, 8][calm] },
-                floor: if plan.busy { [56, 40, 28][calm.min(2)] } else { 0 },
+                cap: if plan.busy {
+                    160
+                } else {
+                    [90, 60, 40, 25, 15, 8][calm]
+                },
+                floor: if plan.busy {
+                    [56, 40, 28][calm.min(2)]
+                } else {
+                    0
+                },
                 wild: [2, 1, 1, 0, 0, 0][calm],
                 parts: Vec::new(),
             };

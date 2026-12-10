@@ -197,6 +197,12 @@ const TARGETS: &[Target] = &[
         run: vp9,
     },
     Target {
+        name: "webm",
+        about: "vros-media: WebM files, pushed to the reader in pieces",
+        samples: webm_samples,
+        run: webm,
+    },
+    Target {
         name: "tls",
         about: "vros-tls: certificates, chains, the client against a server that sends changed messages",
         samples: tls_samples,
@@ -307,6 +313,54 @@ fn vp9(data: &[u8]) {
         }
     }
     if good > 1 {
+        deep();
+    }
+}
+
+// ---------------------------------------------------------------- webm
+
+/// The files the crate's own tests read.
+fn webm_samples() -> Vec<Vec<u8>> {
+    let dir = root().join("shared/media/tests/data");
+    let mut names: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|d| d.filter_map(|e| Some(e.ok()?.path())).collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "webm"))
+        .filter_map(|p| std::fs::read(p).ok())
+        .collect()
+}
+
+/// Most bytes the fuzzed reader may hold of one element.
+const WEBM_HELD: usize = 1 << 16;
+
+fn webm(data: &[u8]) {
+    use vros_media::webm::{Event, Reader};
+    // The first byte says how large the pieces are.
+    let piece = 1 + usize::from(data.first().copied().unwrap_or(0)) * 37;
+    let mut reader = Reader::with_limit(WEBM_HELD);
+    let (mut packets, mut bytes) = (0usize, 0usize);
+    for part in data.chunks(piece) {
+        reader.push(part);
+        loop {
+            match reader.pull() {
+                Ok(Some(Event::Packet(packet))) => {
+                    packets += 1;
+                    bytes += packet.data.len();
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        // It holds one element's start and no more than it may.
+        assert!(reader.held() <= WEBM_HELD + piece + 16);
+        assert!(reader.position() <= data.len() as u64);
+    }
+    // No packet's data comes from nowhere.
+    assert!(bytes <= data.len());
+    if packets > 1 {
         deep();
     }
 }

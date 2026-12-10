@@ -1073,9 +1073,46 @@ faster. Stage V5 is the speed work (tiles and the loop filter on several
 cores, the transforms and filters in vector form), with these clips as
 the guard that no picture changes.
 
-Not done in V1 yet: the WebM reader. Not tried: any real site's video
-(nothing here has fetched one), profiles 1 to 3 (10 and 12 bits, 4:4:4;
-refused with a message).
+Not tried: any real site's video (nothing here has fetched one),
+profiles 1 to 3 (10 and 12 bits, 4:4:4; refused with a message).
+
+### Video and sound, stage V1: the WebM reader (docs/plans/media.md)
+
+`shared/media` (`vros-media`), module `webm`: a reader for WebM, the
+file format sites send VP9 and Opus in, written from the format's
+documents (RFC 8794, RFC 9559, the WebM guidelines). 1,200 lines and
+880 of tests; `no_std` with `alloc`, `forbid(unsafe_code)`, no outside
+crate, nothing from VROS. It is fed, not asked: the file's bytes are
+pushed in pieces of any size and the reader gives the tracks (codec,
+picture size and colours, sound rate and channels, Opus's start-up
+delay), then each packet (track, time, duration, key or not, padding to
+drop, data) and the list of places to jump to. That is the shape a
+page's `SourceBuffer` needs: a file's start, then clusters from anywhere
+in it, another file's start when the page changes quality, a cluster
+given up half way (`reset`). A file on disk or over range requests is
+read the same way (`jump` to a place the list names). Clusters and files
+that do not say their sizes (live streams) are read; frames laced
+together in one block come apart; what it does not read is passed over
+without being held, so memory stays at one frame.
+
+Compared with FFmpeg 6.1.1's own reader and decoder (`cargo xtask
+media-check`; every packet's track, time, size, key flag and contents
+from `ffprobe`, and every sample of the video's pictures after
+`vros-vp9` decoded what `vros-media` read):
+
+| What | Result |
+|---|---|
+| 4 files kept in `shared/media/tests/data` (VP9 with Opus; the same written as a live stream; video only in the layout a video site serves; Opus only), 393 packets, 90 pictures | PASS: all equal. The crate's tests hold to their checksums without FFmpeg |
+| 6 larger files while writing it (40 s of 320x240 with stereo Opus; 1280x720; VP8 with Vorbis; Matroska with 4 kB clusters; a live stream at 29.97 pictures a second; hidden frames in the site layout) | all equal; not kept (up to 1.7 MB) |
+| Every kept file pushed a byte at a time, in pieces of 2, 3, 7, 100, 4096 and of random sizes | the same events as pushed whole |
+| Every place to jump to, in every kept file with a list: jump, push from there | the track's key frame of exactly that time is there |
+| Files built element by element: three kinds of lacing and laces that do not fit, block groups (reference, duration, padding), sizes not known in 1 to 8 bytes, a second file's start mid-stream, another time scale, 300 kB parts passed over by a reader allowed 1 kB, a dozen kinds of wrong file refused each with its reason | pass |
+| Damaged input: `cargo xtask fuzz webm`, 60 s, 1,604,229 changed files in pieces of changing size | nothing found; the crate's own test damages every kept file 400 ways as well |
+| `cargo test -p vros-media` (15 tests) and clippy with warnings as errors | pass; both are part of `cargo xtask lint` |
+
+Not in it: MP4 (stage V6), subtitles, encrypted tracks (named as such
+and left alone), Matroska features WebM forbids (compressed tracks,
+several segments linked together). Not tried: a real site's file.
 
 ### Milestone 18: friendly and tested
 

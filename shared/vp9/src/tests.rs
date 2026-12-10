@@ -75,7 +75,10 @@ fn every_clip_decodes_as_the_reference_decoder_does() {
     }
     // Together the clips reach every part of the format the decoder
     // tells apart.
-    let missed: Vec<&str> = (0..32).filter(|i| all >> i & 1 == 0).map(|i| seen::NAMES[i]).collect();
+    let missed: Vec<&str> = (0..32)
+        .filter(|i| all >> i & 1 == 0)
+        .map(|i| seen::NAMES[i])
+        .collect();
     assert!(missed.is_empty(), "no clip uses: {missed:?}");
 }
 
@@ -93,8 +96,11 @@ fn damaged_clips_are_refused_or_decoded() {
     let limit = 1 << 20;
     for (name, _, _) in expected() {
         let file = std::fs::read(data_dir().join(&name)).expect("the clip");
-        let chunks: Vec<Vec<u8>> =
-            ivf::chunks(&file).expect("an IVF file").into_iter().map(<[u8]>::to_vec).collect();
+        let chunks: Vec<Vec<u8>> = ivf::chunks(&file)
+            .expect("an IVF file")
+            .into_iter()
+            .map(<[u8]>::to_vec)
+            .collect();
         for _ in 0..6 {
             let mut decoder = Decoder::with_limit(limit);
             let mut shown = Vec::new();
@@ -128,30 +134,34 @@ fn nothing_and_nonsense_are_refused() {
     assert_eq!(decoder.decode(&[], &mut shown), Err(Error::Truncated));
     assert!(decoder.decode(&[0x00, 0x01, 0x02], &mut shown).is_err());
     // An inter frame before any key frame.
-    assert!(decoder.decode(&[0x86, 0x00, 0x40, 0x92, 0x9c, 0x10, 0x00], &mut shown).is_err());
+    assert!(
+        decoder
+            .decode(&[0x86, 0x00, 0x40, 0x92, 0x9c, 0x10, 0x00], &mut shown)
+            .is_err()
+    );
     // A picture over the limit: the header of a 4096 x 4096 key frame,
     // field by field (value, bits).
     let fields: [(u32, u32); 20] = [
-        (2, 2),         // frame_marker
-        (0, 2),         // profile
-        (0, 1),         // show_existing_frame
-        (0, 1),         // frame_type: key
-        (1, 1),         // show_frame
-        (0, 1),         // error_resilient_mode
+        (2, 2), // frame_marker
+        (0, 2), // profile
+        (0, 1), // show_existing_frame
+        (0, 1), // frame_type: key
+        (1, 1), // show_frame
+        (0, 1), // error_resilient_mode
         (0x49_83_42, 24),
-        (2, 3),         // color_space
-        (0, 1),         // color_range
+        (2, 3), // color_space
+        (0, 1), // color_range
         (4095, 16),
         (4095, 16),
-        (0, 1),         // render size as the frame's
-        (0, 2),         // refresh_frame_context, frame_parallel
-        (0, 2),         // frame_context_idx
-        (0, 10),        // loop filter level, sharpness, deltas off
-        (60, 8),        // base_q_idx
-        (0, 3),         // no quantiser deltas
-        (0, 1),         // no segmentation
-        (0, 2),         // tiles: one column (4096 wide may have more), one row
-        (9, 16),        // header_size_in_bytes
+        (0, 1),  // render size as the frame's
+        (0, 2),  // refresh_frame_context, frame_parallel
+        (0, 2),  // frame_context_idx
+        (0, 10), // loop filter level, sharpness, deltas off
+        (60, 8), // base_q_idx
+        (0, 3),  // no quantiser deltas
+        (0, 1),  // no segmentation
+        (0, 2),  // tiles: one column (4096 wide may have more), one row
+        (9, 16), // header_size_in_bytes
     ];
     let mut key = Vec::new();
     let mut used = 0;
@@ -185,7 +195,9 @@ fn made_streams_decode_to_the_pictures_they_were_made_with() {
         let mut decoder = Decoder::new();
         let mut shown = Vec::new();
         for chunk in &chunks {
-            decoder.decode(chunk, &mut shown).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+            decoder
+                .decode(chunk, &mut shown)
+                .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
         }
         assert_eq!(shown.len(), pictures.len(), "seed {seed}");
         for (i, (a, b)) in shown.iter().zip(&pictures).enumerate() {

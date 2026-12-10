@@ -42,6 +42,7 @@ members = [
     "shared/edid",
     "shared/qoi",
     "shared/vp9",
+    "shared/media",
     "shared/pkg",
     "user/store",
     "packages/hello",
@@ -133,6 +134,8 @@ opt-level = 2
 [profile.dev.package.vros-archive]
 opt-level = 2
 [profile.dev.package.vros-vp9]
+opt-level = 2
+[profile.dev.package.vros-media]
 opt-level = 2
 [profile.dev.package.curve25519-dalek]
 opt-level = 2

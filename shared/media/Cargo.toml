@@ -1,0 +1,17 @@
+[package]
+name = "vros-media"
+description = "The media stack below a page's video element (docs/plans/media.md): the WebM reader now, the stream sources and the player that keeps picture and sound in step later."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+# For the example that plays a WebM file's video into raw pictures, which
+# `cargo xtask media-check` compares with the reference decoder's.
+vros-vp9 = { path = "../vp9" }
+
+[lints]
+workspace = true

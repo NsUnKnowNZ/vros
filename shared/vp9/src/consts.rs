@@ -69,7 +69,6 @@ pub const MV_JOINT_HNZVZ: usize = 1;
 pub const MV_JOINT_HZVNZ: usize = 2;
 pub const MV_JOINT_HNZVNZ: usize = 3;
 
-
 pub const MAX_LOOP_FILTER: i32 = 63;
 pub const MV_BORDER: i32 = 128;
 pub const INTERP_EXTEND: i32 = 4;
@@ -117,7 +116,9 @@ pub const CAT_PROBS: [[u8; 14]; 7] = [
     [173, 148, 140, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     [176, 155, 140, 135, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     [180, 157, 141, 134, 130, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    [254, 254, 254, 252, 249, 243, 230, 196, 177, 153, 140, 133, 130, 129],
+    [
+        254, 254, 254, 252, 249, 243, 230, 196, 177, 153, 140, 133, 130, 129,
+    ],
 ];
 
 pub const MODE_2_COUNTER: [u8; 14] = [9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 0, 0, 3, 1];

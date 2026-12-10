@@ -2682,6 +2682,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vros-media"
+version = "0.1.0"
+dependencies = [
+ "vros-vp9",
+]
+
+[[package]]
 name = "vros-password"
 version = "0.1.0"
 dependencies = [
@@ -3276,6 +3283,7 @@ dependencies = [
  "vros-html",
  "vros-layout",
  "vros-manifest",
+ "vros-media",
  "vros-pkg",
  "vros-qoi",
  "vros-theme",

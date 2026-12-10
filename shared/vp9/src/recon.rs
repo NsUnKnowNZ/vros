@@ -266,7 +266,13 @@ fn iadst16(t: &mut [i32]) {
     }
     for i in 0..2 {
         for j in 0..2 {
-            sb(t, &mut s, 4 + 8 * i + 3 * j, 5 + 8 * i + j, 24 - 16 * j as i32);
+            sb(
+                t,
+                &mut s,
+                4 + 8 * i + 3 * j,
+                5 + 8 * i + j,
+                24 - 16 * j as i32,
+            );
         }
     }
     for i in 0..2 {
@@ -281,7 +287,13 @@ fn iadst16(t: &mut [i32]) {
     }
     for i in 0..2 {
         for j in 0..2 {
-            bfly(t, 2 + 4 * j + 8 * i, 3 + 4 * j + 8 * i, 48 + 64 * (i ^ j) as i32, false);
+            bfly(
+                t,
+                2 + 4 * j + 8 * i,
+                3 + 4 * j + 8 * i,
+                48 + 64 * (i ^ j) as i32,
+                false,
+            );
         }
     }
     let mut copy = [0i32; 16];

@@ -176,7 +176,11 @@ impl<'a> TileDecoder<'a> {
             mi_cols: s.mi_cols,
             quant: s.quant,
             pareto: s.pareto,
-            above_nonzero: [zeros(sb_cols * 16), zeros(sb_cols * 16), zeros(sb_cols * 16)],
+            above_nonzero: [
+                zeros(sb_cols * 16),
+                zeros(sb_cols * 16),
+                zeros(sb_cols * 16),
+            ],
             left_nonzero: [[0; 16]; 3],
             above_partition: zeros(sb_cols * 8),
             left_partition: [0; 8],
@@ -253,9 +257,17 @@ impl<'a> TileDecoder<'a> {
         let partition = if has_rows && has_cols {
             d.tree(&PARTITION_TREE, probs)
         } else if has_cols {
-            if d.read(probs[1]) { PARTITION_SPLIT } else { PARTITION_HORZ }
+            if d.read(probs[1]) {
+                PARTITION_SPLIT
+            } else {
+                PARTITION_HORZ
+            }
         } else if has_rows {
-            if d.read(probs[2]) { PARTITION_SPLIT } else { PARTITION_VERT }
+            if d.read(probs[2]) {
+                PARTITION_SPLIT
+            } else {
+                PARTITION_VERT
+            }
         } else {
             PARTITION_SPLIT
         };
@@ -443,8 +455,12 @@ impl<'a> TileDecoder<'a> {
         self.read_skip(d);
         self.read_tx_size(d, true);
         let b = self.b;
-        let above = b.avail_u.then(|| self.mi_at(b.mi_row - 1, b.mi_col).sub_modes);
-        let left = b.avail_l.then(|| self.mi_at(b.mi_row, b.mi_col - 1).sub_modes);
+        let above = b
+            .avail_u
+            .then(|| self.mi_at(b.mi_row - 1, b.mi_col).sub_modes);
+        let left = b
+            .avail_l
+            .then(|| self.mi_at(b.mi_row, b.mi_col - 1).sub_modes);
         let mut sub_modes = [DC_PRED; 4];
         let y_mode;
         if b.size >= BLOCK_8X8 {
@@ -521,7 +537,11 @@ impl<'a> TileDecoder<'a> {
                     usize::from(b.left_intra || b.above_intra)
                 }
             } else if b.avail_u || b.avail_l {
-                2 * usize::from(if b.avail_u { b.above_intra } else { b.left_intra })
+                2 * usize::from(if b.avail_u {
+                    b.above_intra
+                } else {
+                    b.left_intra
+                })
             } else {
                 0
             };
@@ -624,7 +644,10 @@ impl<'a> TileDecoder<'a> {
         for j in 0..2 {
             let f = self.b.ref_frame[j];
             if f > INTRA_FRAME {
-                if !self.refs[(f - LAST_FRAME) as usize].as_ref().is_some_and(|r| r.usable) {
+                if !self.refs[(f - LAST_FRAME) as usize]
+                    .as_ref()
+                    .is_some_and(|r| r.usable)
+                {
                     return Err(Error::Invalid("reference frame missing or of a wrong size"));
                 }
                 self.find_mv_refs(f, -1);
@@ -878,13 +901,21 @@ impl<'a> TileDecoder<'a> {
                 2
             } else if l_intra {
                 if a_single {
-                    if a[0] == LAST_FRAME { 3 } else { 4 * n(a[0] == GOLDEN_FRAME) }
+                    if a[0] == LAST_FRAME {
+                        3
+                    } else {
+                        4 * n(a[0] == GOLDEN_FRAME)
+                    }
                 } else {
                     1 + 2 * n(has(a, GOLDEN_FRAME))
                 }
             } else if a_intra {
                 if l_single {
-                    if l[0] == LAST_FRAME { 3 } else { 4 * n(l[0] == GOLDEN_FRAME) }
+                    if l[0] == LAST_FRAME {
+                        3
+                    } else {
+                        4 * n(l[0] == GOLDEN_FRAME)
+                    }
                 } else {
                     1 + 2 * n(has(l, GOLDEN_FRAME))
                 }
@@ -986,13 +1017,17 @@ impl<'a> TileDecoder<'a> {
         self.counts.mv_sign[comp][usize::from(sign)] += 1;
         let class = d.tree(&MV_CLASS_TREE, &p.mv_class[comp]);
         self.counts.mv_class[comp][class] += 1;
-        
+
         let mag = if class == 0 {
             let bit = usize::from(d.read(p.mv_class0_bit[comp]));
             self.counts.mv_class0_bit[comp][bit] += 1;
             let fr = d.tree(&MV_FR_TREE, &p.mv_class0_fr[comp][bit]);
             self.counts.mv_class0_fr[comp][bit][fr] += 1;
-            let hp = if use_hp { usize::from(d.read(p.mv_class0_hp[comp])) } else { 1 };
+            let hp = if use_hp {
+                usize::from(d.read(p.mv_class0_hp[comp]))
+            } else {
+                1
+            };
             self.counts.mv_class0_hp[comp][hp] += 1;
             ((bit << 3) | (fr << 1) | hp) + 1
         } else {
@@ -1004,7 +1039,11 @@ impl<'a> TileDecoder<'a> {
             }
             let fr = d.tree(&MV_FR_TREE, &p.mv_fr[comp]);
             self.counts.mv_fr[comp][fr] += 1;
-            let hp = if use_hp { usize::from(d.read(p.mv_hp[comp])) } else { 1 };
+            let hp = if use_hp {
+                usize::from(d.read(p.mv_hp[comp]))
+            } else {
+                1
+            };
             self.counts.mv_hp[comp][hp] += 1;
             (2usize << (class + 2)) + ((bits << 3) | (fr << 1) | hp) + 1
         };
@@ -1218,7 +1257,11 @@ impl<'a> TileDecoder<'a> {
         let b = self.b;
         let bsize = b.size.max(BLOCK_8X8);
         for plane in 0..3 {
-            let tx_sz = if plane > 0 { self.uv_tx_size() } else { b.tx_size };
+            let tx_sz = if plane > 0 {
+                self.uv_tx_size()
+            } else {
+                b.tx_size
+            };
             let step = 1usize << tx_sz;
             let sub = usize::from(plane > 0);
             let plane_sz = usize::from(SS_SIZE_LOOKUP[bsize][sub][sub]);
@@ -1233,7 +1276,14 @@ impl<'a> TileDecoder<'a> {
                 if b.size < BLOCK_8X8 {
                     for y in 0..h4 {
                         for x in 0..w4 {
-                            self.predict_inter(plane, base_x + 4 * x, base_y + 4 * y, 4, 4, y * w4 + x);
+                            self.predict_inter(
+                                plane,
+                                base_x + 4 * x,
+                                base_y + 4 * y,
+                                4,
+                                4,
+                                y * w4 + x,
+                            );
                         }
                     }
                 } else {
@@ -1310,7 +1360,11 @@ impl<'a> TileDecoder<'a> {
             if self.h.lossless || b.is_inter {
                 DCT_DCT
             } else {
-                let mode = if b.size < BLOCK_8X8 { b.sub_modes[block_idx] } else { b.y_mode };
+                let mode = if b.size < BLOCK_8X8 {
+                    b.sub_modes[block_idx]
+                } else {
+                    b.y_mode
+                };
                 MODE2TXFM_MAP[usize::from(mode)]
             }
         } else {
@@ -1402,7 +1456,7 @@ impl<'a> TileDecoder<'a> {
                 c += 1;
                 continue;
             }
-            
+
             let token = if !d.read(p[2]) {
                 counts_token[band][ctx][1] += 1;
                 1
@@ -1456,7 +1510,13 @@ impl<'a> TileDecoder<'a> {
                 self.h.lossless,
                 last_row + 1,
             );
-            recon::add_residual(&mut self.cur.planes[plane], start_x, start_y, n, &coefs[..n * n]);
+            recon::add_residual(
+                &mut self.cur.planes[plane],
+                start_x,
+                start_y,
+                n,
+                &coefs[..n * n],
+            );
         }
         #[cfg(feature = "generate")]
         d.calm(false);
@@ -1465,7 +1525,15 @@ impl<'a> TileDecoder<'a> {
 
     // ---- Inter prediction (section 8.5.2) ----
 
-    fn predict_inter(&mut self, plane: usize, x: usize, y: usize, w: usize, h: usize, block_idx: usize) {
+    fn predict_inter(
+        &mut self,
+        plane: usize,
+        x: usize,
+        y: usize,
+        w: usize,
+        h: usize,
+        block_idx: usize,
+    ) {
         let b = &self.b;
         let is_compound = b.ref_frame[1] > NONE;
         let sub = u32::from(plane > 0);
