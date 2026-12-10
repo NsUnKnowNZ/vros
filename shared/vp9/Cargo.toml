@@ -1,0 +1,23 @@
+[package]
+name = "vros-vp9"
+description = "A VP9 video decoder written from the format's specification (docs/plans/media.md): 8-bit 4:2:0 frames, as sites send them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Lets the decoder write streams as well as read them: it decodes from
+# made-up choices and records them as the data that says the same. Used
+# only to make test streams that reach every part of the format (see
+# tests/README.md); never part of VROS itself.
+generate = []
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[[example]]
+name = "generate"
+required-features = ["generate"]

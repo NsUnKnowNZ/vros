@@ -3328,8 +3328,14 @@ impl<'a> Shell<'a> {
                     task: Some(self.model.current as u32 + 1),
                     args: Vec::new(),
                 };
-                if let Err((_, why)) = self.execute(p, host, &run) {
-                    self.notify(p, "term", &why);
+                match self.execute(p, host, &run) {
+                    // The new window is what the keys are for now: Command
+                    // does not stay over it.
+                    Ok(_) if self.panel == Panel::Command => self.set_panel(p, Panel::Closed),
+                    Ok(_) => {}
+                    Err((_, why)) => {
+                        self.notify(p, "term", &why);
+                    }
                 }
             }
             Action::Switcher => {

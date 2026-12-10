@@ -24,6 +24,7 @@ vros-theme = { path = "../../ui/theme" }
 vros-tls = { path = "../../shared/tls", features = ["server"] }
 vros-tokens = { path = "../../ui/tokens" }
 vros-ui = { path = "../../ui/ui" }
+vros-vp9 = { path = "../../shared/vp9", features = ["generate"] }
 vros-vrfs = { path = "../../shared/vrfs" }
 
 [lints]

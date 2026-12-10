@@ -1,0 +1,24 @@
+# Clip, pictures shown, checksum (FNV-1a 64) of their samples as the
+# reference decoder gives them. Written by `cargo xtask media-check --bless`.
+aq.ivf 30 e41bd8e9985d55fe
+aq1.ivf 30 c99234ca4a9af1bc
+arf.ivf 60 15f93c2975c700aa
+fast.ivf 30 cf46635bfb09f92c
+hd.ivf 3 6bb13d6b704d742a
+high.ivf 9 5f3f6472957734ad
+keys.ivf 21 ec89f0106525616c
+layers.ivf 60 5eb655020abaa886
+lossless.ivf 9 0920459ea9ade703
+low.ivf 30 d7651eb6fe8ff131
+made-11.ivf 39 c3c2667875044569
+made-27.ivf 43 bd8f061af29e1c92
+made-3.ivf 47 ae109d4231407f8b
+made-42.ivf 47 42317e94e2ce1fe3
+made-58.ivf 48 e1e0a2c8616ce3d3
+made-73.ivf 44 66b7656f16c658fe
+odd.ivf 21 ce00112b0e1ded03
+plain.ivf 30 7044350cec990017
+resilient.ivf 21 52d973ea8dce3b8e
+sharp.ivf 15 f464dfe411f01115
+tiles.ivf 12 cf1f94dc15d93189
+tiny.ivf 12 a84067df5a7b86ad

@@ -2813,6 +2813,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vros-vp9"
+version = "0.1.0"
+
+[[package]]
 name = "vros-vrfs"
 version = "0.1.0"
 dependencies = [
@@ -3284,6 +3288,7 @@ dependencies = [
  "vros-tls",
  "vros-tokens",
  "vros-ui",
+ "vros-vp9",
  "vros-vrfs",
 ]
 

@@ -222,6 +222,7 @@ fn clippy() -> Result<()> {
                 "vros-layout",
                 "vros-tls",
                 "vros-codec",
+                "vros-vp9",
                 // The desktop build of the browser (the same three are
                 // checked for VROS below).
                 "vros-fetch",
@@ -491,9 +492,14 @@ fn host_tests() -> Result<()> {
             "-p",
             "vros-fat",
             "-p",
+            "vros-vp9",
+            "-p",
             "shell-host",
             "--features",
             "vros-archive/alloc",
+            // With the stream writer, so that its tests run too.
+            "--features",
+            "vros-vp9/generate",
         ])
         .status()
         .map_err(|e| format!("cannot run cargo test: {e}"))?;
