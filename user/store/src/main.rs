@@ -565,8 +565,8 @@ impl Store {
 /// Installs the packages that came with the system
 /// (`/volume/system/bundled`, docs/plans/apps-friendly.md): a name not
 /// offered before joins the configuration, and one installed in an
-/// older version (or another build of the same one) moves to the
-/// system's. Only the store and whoever made the disk
+/// older version (or another build of the same one, or the same one
+/// installed unsigned) moves to the system's. Only the store and whoever made the disk
 /// write under `/volume/system`, so these are the system's own: they
 /// need no signature and no key press, and are not marked unsigned. A
 /// package the user removed is not offered again. What was done, as one
@@ -613,9 +613,11 @@ fn adopt_bundled() -> Result<Option<String>, String> {
             .and_then(|r| vros_pkg::Requirement::parse(r))
             .is_some_and(|r| r.matches(e.version()));
         // Older, or another build of the same version (a new system
-        // image brings its apps along).
+        // image brings its apps along), or the same bytes installed by
+        // hand without a signature: the system vouches for them now.
         let behind = current.get(&e.name).is_some_and(|p| {
-            p.version() < e.version() || (p.version() == e.version() && p.blake3 != e.blake3)
+            p.version() < e.version()
+                || (p.version() == e.version() && (p.blake3 != e.blake3 || p.unsigned))
         });
         if wanted && behind {
             pins.package.retain(|p| p.name != e.name);
@@ -769,6 +771,8 @@ fn describe(plan: &Plan, current: &Lock) -> String {
         };
         lines.push(match from {
             None => format!("+ {name} {to}{unsigned}"),
+            // The same version from another place (the system's own).
+            Some(f) if f == to => format!("= {name} {to}{unsigned}"),
             Some(f) => format!("~ {name} {f} -> {to}{unsigned}"),
         });
     }

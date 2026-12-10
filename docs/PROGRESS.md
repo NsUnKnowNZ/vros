@@ -768,6 +768,68 @@ doubling to 30 s; `lock_after_minutes`). Host tests: `vros-shell` 33,
 `build/m17-*.png`. Not done: keyboard layouts (dropped), time zones and
 summer time (a fixed offset), `rtc = "local"` (H0).
 
+### Friendlier apps and browser (docs/plans/apps-friendly.md)
+
+Asked for by Andre on 2026-12-10 ("easier and more user friendly to reach
+them and interact with them and even improve the browser"); pulls
+preinstalled apps (R12) and mouse use forward from M18 and pictures,
+forms and cookies from M25. No new service, no kernel change, no new
+crate in `Cargo.lock`. Checked by the new `cargo xtask test --apps` (CI
+group Apps) and by `--m16`, `--m17`, `--m6`, `--m11` as before.
+
+| Check (`cargo xtask test --apps`, four boots, 20 checks) | Result (local TCG) |
+|---|---|
+| The store installs the system's own packages at its first start, without a command or a key press | PASS: `store: the system's own packages: + edit 1.1.0; + files 1.1.0; + tools 1.0.0; + view 1.1.0; + web 1.1.0`, generation 1; the five (10.1 MB) are read, checked and stored in 1.3 s |
+| The shell offers them from the first start | PASS: `shell: apps from the store: edit files view web` |
+| `web` runs with no install or approve command | PASS |
+| A click follows the link under the pointer (virtio tablet) | PASS: `web: following link 1` |
+| The wheel scrolls (the same click then meets the second link) | PASS with the virtio tablet and, in the second boot, with a USB tablet |
+| A page's picture is fetched and shown, over the connection the page came on | PASS: `1 shown, 0 not`; 1 connection for 6 requests |
+| A form is filled and sent; the answer comes as gzip; the cookie set earlier is sent back | PASS: title `Echo hello hidden sent cookie back` |
+| Back shows the kept page; a link within the page goes to its place | PASS: `web: went to #end` |
+| `vros remove view` takes a bundled app out, and it stays out after a restart | PASS: generation 2; second boot offers `edit files web` and installs nothing |
+| A volume with older apps installed by hand (`--unsigned`, approved) gets the bundle | PASS: `store: the system's own packages: ~ edit 1.0.0 -> 1.1.0; ~ files 1.0.0 -> 1.1.0; = tools 1.0.0; ~ view 1.0.0 -> 1.1.0; ~ web 1.0.0 -> 1.1.0`, generation 2, no key press; `hello`, not one of the system's, stays `hello@1.0.0(unsigned)` |
+
+Built:
+
+- **Mouse in apps.** Wheel events through the input stack
+  (`vros_input::USAGE_WHEEL`, `Record.delta`; virtio and USB HID);
+  `appproto::POINTER = 8` from the shell to the window under the pointer
+  (not while locked, nor under the Lens, Command or a drawer); `vros-app`
+  gives apps `Input::Pointer` with double clicks, plus `Buttons`, `Field`,
+  `help_card` and `scrollbar`.
+- **Apps 1.1.0.** `view`, `files`, `edit` and `web` have a toolbar, take
+  clicks and the wheel, and show their keys with F1. `edit` keeps its
+  Vim-style keys and adds Ctrl+S, Ctrl+Z/Y, Ctrl+F, Ctrl+C/X/V, Ctrl+Q.
+  Every key the M16 and M17 tests use does what it did (`--m16`: 20 of 20
+  checks, 52 of 52 steps with the new apps).
+- **Browser.** Address field (words search the web), start page with
+  bookmarks, Back/Forward that keep the last pages, find on the page,
+  tables, pictures (PNG, JPEG, GIF, loaded after the text), forms (GET
+  and POST), cookies for the run, kept connections, gzip, downloads of
+  what it cannot show. Loading runs in a thread.
+- **Apps from the first start.** `cargo xtask run` writes the five
+  packages into `system/bundled` on the volume (not the boot archive,
+  which stays in memory); the store adopts them at its start as one new
+  generation. By Andre's decision (2026-12-10) they have their
+  permissions without the key press; every other package still needs it.
+  Test images get no bundle, so the M14 to M17 tests see the generations
+  they did.
+
+Host tests (`cargo xtask lint`: clippy, dependency and `unsafe` gates,
+all clean): `vros-shell` 34, `vros-editor` 13, `vros-html` 12, `vros-hid`
+4 (the wheel among them).
+
+Local runs (TCG, 2026-12-10): `--apps` 20 of 20, `--m16` 20 of 20,
+`--m17` 22 of 22, `--m6` and `--m11` pass. CI was not run on this work
+(Andre, 2026-12-10: skip CI, he tests by hand), so nothing here was
+checked on KVM or on Windows.
+
+Not checked: real sites and the search page (the test machine's guest
+has no internet). Not done: scripts (R3), CSS
+beyond hiding, cookies on disk, tabs, file uploads, a drop-down list for
+`<select>` (it steps through its options), a relative mouse.
+
 ### CI history
 
 - **Run 1** (commit `01a61b1`): Linux/KVM failed. On the AMD host, `sysret`

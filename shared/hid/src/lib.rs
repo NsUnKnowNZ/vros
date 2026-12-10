@@ -19,7 +19,9 @@ extern crate alloc;
 mod tests;
 
 use alloc::vec::Vec;
-use vros_input::{Event, PAGE_BUTTON, PAGE_DESKTOP, PAGE_KEYBOARD, POINTER_MAX, scale_axis};
+use vros_input::{
+    Event, PAGE_BUTTON, PAGE_DESKTOP, PAGE_KEYBOARD, POINTER_MAX, USAGE_WHEEL, scale_axis,
+};
 
 /// Generic Desktop usages.
 pub const USAGE_X: u16 = 0x30;
@@ -281,6 +283,7 @@ impl Decoder {
         let mut down: Vec<u32> = Vec::new();
         let mut pages_seen: Vec<u16> = Vec::new();
         let (mut x, mut y) = (None::<u16>, None::<u16>);
+        let mut wheel = 0i32;
         for f in self.desc.fields.iter().filter(|f| f.report_id == id) {
             let signed = f.logical_min < 0;
             for k in 0..f.count {
@@ -337,6 +340,7 @@ impl Decoder {
                             y = Some(p);
                         }
                     }
+                    PAGE_DESKTOP if usage == USAGE_WHEEL && f.relative => wheel += v,
                     _ => {}
                 }
             }
@@ -346,6 +350,9 @@ impl Decoder {
             self.x = nx;
             self.y = ny;
             events.push(Event::pointer(nx, ny));
+        }
+        if wheel != 0 {
+            events.push(Event::wheel(wheel.clamp(-127, 127) as i8, nx, ny));
         }
         // Only pages this report carries change state.
         let page_of = |k: u32| {

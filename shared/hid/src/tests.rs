@@ -66,6 +66,11 @@ fn tablet_reports_become_absolute_pointer_events() {
             Event::button(1, false, 32767, 0x2000)
         ]
     );
+    // The wheel, one notch towards the user, then two away.
+    let e = feed(&mut d, &[0x00, 0xff, 0x7f, 0x00, 0x20, 0xFF]);
+    assert_eq!(e, [Event::wheel(-1, 32767, 0x2000)]);
+    let e = feed(&mut d, &[0x00, 0xff, 0x7f, 0x00, 0x20, 2]);
+    assert_eq!(e, [Event::wheel(2, 32767, 0x2000)]);
 }
 
 #[test]

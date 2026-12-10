@@ -299,6 +299,18 @@ impl Browser {
                             e.laid = None;
                         }
                     }
+                    if !page.pics.iter().any(|p| matches!(p, Pic::Waiting)) {
+                        let shown = page
+                            .pics
+                            .iter()
+                            .filter(|p| matches!(p, Pic::Ready { .. }))
+                            .count();
+                        println!(
+                            "web: pictures of {}: {shown} shown, {} not",
+                            page.address,
+                            page.pics.len() - shown
+                        );
+                    }
                     changed = true;
                 }
             }
@@ -811,7 +823,7 @@ impl Browser {
         self.show_found();
     }
 
-    fn to_address(&mut self, text: &str, fresh: bool) {
+    fn edit_address(&mut self, text: &str, fresh: bool) {
         self.address.set(text);
         self.fresh = fresh && !text.is_empty();
         self.mode = Mode::Address;
@@ -909,7 +921,7 @@ impl Browser {
             id::ADDRESS => {
                 if self.mode != Mode::Address {
                     let current = self.current();
-                    self.to_address(&current, true);
+                    self.edit_address(&current, true);
                 }
             }
             id::BOOKMARK => self.bookmark(),
@@ -1117,7 +1129,7 @@ impl Browser {
             match letter {
                 'l' => {
                     let current = self.current();
-                    self.to_address(&current, true);
+                    self.edit_address(&current, true);
                 }
                 'f' => self.mode = Mode::Find,
                 'd' => self.bookmark(),
@@ -1168,10 +1180,10 @@ impl Browser {
             _ => {}
         }
         match k.ch.filter(|_| !alt) {
-            Some('o') => self.to_address("", false),
+            Some('o') => self.edit_address("", false),
             Some('O') => {
                 let current = self.current();
-                self.to_address(&current, false);
+                self.edit_address(&current, false);
             }
             Some('y') => self.copy_address(w),
             Some('f') => {
@@ -1419,23 +1431,33 @@ fn paint(p: &mut Painter<'_, '_>, b: &mut Browser) {
     p.fill(Rect::new(0, 0, w, bar), Paint::from(&t.surface.raised));
     p.fill(Rect::new(0, bar - 1, w, 1), Paint::from(&t.line.hairline));
     let has_page = b.entry().is_some();
+    // A narrow window keeps the address readable: fewer, shorter buttons.
+    let roomy = w >= p.px(820.0);
+    let narrow = w < p.px(560.0);
     let mut x = gap;
     x = b.buttons.button(p, id::BACK, "Back", x, gap, b.at > 0) + gap;
-    let forward = b.at + 1 < b.history.len();
-    x = b.buttons.button(p, id::FORWARD, "Forward", x, gap, forward) + gap;
+    if !narrow {
+        let forward = b.at + 1 < b.history.len();
+        x = b.buttons.button(p, id::FORWARD, "Forward", x, gap, forward) + gap;
+    }
     x = if b.loading.is_some() {
         b.buttons.button(p, id::RELOAD, "Stop", x, gap, true)
     } else {
         b.buttons.button(p, id::RELOAD, "Reload", x, gap, has_page)
     } + gap;
-    x = b.buttons.button(p, id::HOME, "Start", x, gap, true) + gap;
+    if roomy {
+        x = b.buttons.button(p, id::HOME, "Start", x, gap, true) + gap;
+    }
     let mark = if b.star { "Bookmarked" } else { "Bookmark" };
-    let keys = "Keys (F1)";
-    let right = w - gap - button_width(p, keys) - gap - button_width(p, mark);
-    let after = b
-        .buttons
-        .button(p, id::BOOKMARK, mark, right, gap, has_page);
-    b.buttons.button(p, id::KEYS, keys, after + gap, gap, true);
+    let keys = if roomy { "Keys (F1)" } else { "F1" };
+    let keys_x = w - gap - button_width(p, keys);
+    let mut right = keys_x;
+    if !narrow {
+        right -= gap + button_width(p, mark);
+        b.buttons
+            .button(p, id::BOOKMARK, mark, right, gap, has_page);
+    }
+    b.buttons.button(p, id::KEYS, keys, keys_x, gap, true);
     let field = Rect::new(
         x,
         gap,

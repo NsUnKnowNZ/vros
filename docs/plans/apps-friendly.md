@@ -95,14 +95,20 @@ as the system runs, and 12 MB there would raise memory in use by a sixth.
 - At its start the store reads `system/bundled/index.toml`. A name it has
   not offered before joins the system's configuration (names offered are
   kept in `system/bundled/offered`, so an app the user removed stays
-  removed). A bundled package that is installed in an older version is
-  moved up. The change is one new generation, so `vros rollback` undoes it.
+  removed). A bundled package that is installed in an older version, in
+  another build of the same version, or unsigned by hand, is moved to
+  the system's. The change is one new generation, so `vros rollback` undoes it.
 - Test images get no bundle unless the test asks, so generation numbers in
   the M14 to M17 tests are what they were.
 
-**Decision (Andre, 2026-12-10):** PENDING. Asked: may apps that ship with
-the image use their permissions without the key press every other package
-needs?
+**Decision (Andre, 2026-12-10 11:19 UTC): "Ready from the first start".**
+Asked whether apps that ship with the image may use their permissions
+without the key press every other package needs, he chose that they come
+with the image and have their permissions at once, like the system's own
+programs; `vros remove` still takes them out. This is a change to the rule
+that every package permission is approved with a key press (M14), limited
+to what is in `system/bundled`. The other options were "ask once at the
+first start" and "keep installing by hand".
 
 ## Tests
 

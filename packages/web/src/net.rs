@@ -296,7 +296,7 @@ impl Shared {
     }
 }
 
-/// Undoes `gzip` (RFC 1952): a header, deflate data, a check.
+/// Undoes `gzip` (RFC 1952): a header, deflate data, a CRC and a length.
 fn gunzip(data: &[u8], max: usize) -> Result<Vec<u8>, String> {
     let bad = || String::from("the packed answer is damaged");
     if data.len() < 18 || data[0] != 0x1F || data[1] != 0x8B || data[2] != 8 {
@@ -318,11 +318,18 @@ fn gunzip(data: &[u8], max: usize) -> Result<Vec<u8>, String> {
         at += 2;
     }
     let packed = data.get(at..).ok_or_else(bad)?;
-    miniz_oxide::inflate::decompress_to_vec_with_limit(packed, max).map_err(|e| {
+    let out = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, max).map_err(|e| {
         if matches!(e.status, miniz_oxide::inflate::TINFLStatus::HasMoreOutput) {
             format!("larger than {} MiB", max >> 20)
         } else {
             bad()
         }
-    })
+    })?;
+    // The last four bytes say how long the text was (its CRC-32 before
+    // them is not checked: TLS guards the bytes on the way).
+    let said = data.last_chunk::<4>().map(|b| u32::from_le_bytes(*b));
+    if said != Some(out.len() as u32) {
+        return Err(bad());
+    }
+    Ok(out)
 }
