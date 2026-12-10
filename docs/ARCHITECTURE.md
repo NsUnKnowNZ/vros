@@ -802,7 +802,8 @@ Answers recorded as they are decided.
    check early: whether QEMU's `intel-iommu` with interrupt remapping works
    under WHPX. If it doesn't, IOMMU tests (from M4) run only in the Linux/KVM
    CI job.
-4. **Reference hardware.** Deferred until the real-hardware phase.
+4. **Reference hardware.** Decided 2026-12-10: Andre's Ryzen 7 8700G
+   desktop, VROS booted from a USB stick or spare SSD (ROADMAP.md H0, R1).
 5. **Dev-only verification tools** that contain non-Rust code (e.g. Kani uses
    the CBMC model checker). They never ship in VROS, but the working rules say
    to ask before adding any non-Rust component, so they are proposed, not
