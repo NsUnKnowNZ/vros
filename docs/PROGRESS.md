@@ -722,6 +722,51 @@ with ECDSA P-256, P-384 and RSA-3072 (PSS) servers.
   after about a minute, during which the shell waits for the store, so a
   `vros approve` typed meanwhile comes too late for its key press.
   Not done: asking the store without making the shell wait.
+- **The install "seems to freeze"** (Andre's PC, fixed on
+  `m17-everyday`): it was slow and silent, not stopped. FAT asked the
+  stick for one cluster (512 bytes) per request, so 2 MiB took 12 s under
+  TCG, and an unsigned install read every package twice. FAT now moves
+  clusters that follow each other on disk in one request (host test
+  `clusters_in_a_row_are_moved_in_one_request`), the store keeps what it
+  read for the index and prints what it reads and how long each part
+  took, and Command shows `working: the store is reading and checking
+  packages` before the shell waits. Five apps (8.9 MiB), local TCG
+  (`VROS_M17_ONLY=install cargo xtask test --m17`): 48.5 s with one read
+  per package, 3.1 s with both changes (2 MiB read in 0.33 s).
+
+### Milestone 17: everyday basics
+
+Exit criterion run by `cargo xtask test --m17` (branch `m17-everyday`):
+locally under TCG, all 22 checks pass in two boots (152 s and 16 s); CI
+group M17 runs it on Linux KVM and Windows. English (US) only: the
+roadmap's layout check is not part of M17 (Andre, 2026-12-10).
+
+| Exit criterion (docs/plans/M17.md) | Result (local TCG) |
+|---|---|
+| Copy in one app, paste in another, through the shell only | PASS: `yy` in `edit` -> `shell: window 1 copied 33 byte(s)`; `vros clip` shows it; `Ctrl+V` in Command and in `web`'s address line (the page then loads from the host); `y` in `web`; `Ctrl+Shift+V` in `term` |
+| A paste needs a key press in the focused window | PASS: no paste refused in the run; refusals are covered by the shell's host tests |
+| `vros clock` tells the host's time plus the offset | PASS: `12:30  Thu 10 Dec 2026  UTC+02:00`, within 90 s of the host; the offset is kept over a reboot |
+| A notification shows as a card and goes | PASS: `vros notify` card shown for 5.0 s; the store's "generation 1 is current" card shown |
+| An app notifies; the list keeps them | PASS: `shell: window 4 notified: Loaded: Slow page` (a page that took 4 s); `vros notifications` lists the three |
+| `vros password` keeps a salted hash | PASS: `shell: password kept in /volume/etc/password (Argon2id, hashed in 339 ms)` |
+| `Super+Escape` locks; a wrong password stays locked | PASS: `password checked in 268 ms: wrong`, `locked (0 typed, 1 wrong)`; the screen matches golden `m17-lock` exactly (no window, the card, the wait line) |
+| The right password unlocks | PASS: `password checked in 315 ms: right` |
+| A minute without a key locks | PASS: `vros lock after 1` -> locked 60 s later, unlocked again |
+| Nothing typed at the lock is shown or reaches an app | PASS: no password in the serial log, no key line from an app while locked |
+| With a password set, the machine starts locked | PASS (boot 2): `shell: a password is set: starting locked`; the first settled screen is the lock; wrong then right password |
+
+Built: the clipboard (appproto COPY, PASTE, CLIPBOARD, REFUSED; one
+value up to 1 MiB held by the shell); the clock (wall clock plus the
+`utc_offset` setting, at the foot of the Lens spine and on the lock
+card); notifications (appproto NOTIFY, card, rail mark, Lens list, the
+last 50 kept, one a second per source); the lock (`vros-password`:
+Argon2id 19 MiB, 2 passes, 3 host tests with the reference vector;
+windows hidden plus a card on every output; wrong tries wait 1 s
+doubling to 30 s; `lock_after_minutes`). Host tests: `vros-shell` 33,
+`vros-command`, `vros-password`. New crates: `argon2` 0.6 with `blake2`,
+`base64ct`, `ctutils`, `cmov` (DEPENDENCIES.md). Screens in
+`build/m17-*.png`. Not done: keyboard layouts (dropped), time zones and
+summer time (a fixed offset), `rtc = "local"` (H0).
 
 ### CI history
 
