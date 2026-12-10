@@ -40,6 +40,8 @@ fn every_form_round_trips() {
         "vros audio volume master 80%",
         "vros audio volume player/music 0%",
         "vros copy /media/stick/data.bin /volume/home/data.bin",
+        "vros clip",
+        "vros clip clear",
     ] {
         round_trip(line);
     }

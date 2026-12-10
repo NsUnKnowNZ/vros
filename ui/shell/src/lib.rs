@@ -19,6 +19,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
+use vros_abi::appproto::{CLIPBOARD_MAX, PASTE_WINDOW_NS};
 use vros_ui::icons::Icons;
 use vros_ui::platform::{
     Error, Event, Key, Mode, Output, OutputAt, Placement, Platform, SurfaceId, modifier,
@@ -66,6 +67,8 @@ pub(crate) const SANS: usize = 0;
 pub const SWITCHER_PLACEHOLDER: &str = "Switch to a window: type to filter";
 /// Most result rows the Command surface and the switcher show.
 pub const MAX_ROWS: usize = 8;
+/// Most characters a paste may bring the Command input to.
+const QUERY_MAX: usize = 512;
 /// Stacking: windows (frame, then content above it), rail, Command.
 const Z_WALLPAPER: i32 = -100;
 const Z_WINDOWS: i32 = 100;
@@ -82,6 +85,7 @@ pub mod usage {
     pub const H: u16 = 0x0B;
     pub const L: u16 = 0x0F;
     pub const N: u16 = 0x11;
+    pub const V: u16 = 0x19;
     pub const O: u16 = 0x12;
     pub const W: u16 = 0x1A;
     pub const I: u16 = 0x0C;
@@ -759,6 +763,11 @@ pub struct Shell<'a> {
     fade: Option<Fade>,
     /// Key presses the shell kept, so their releases are kept too.
     kept: Vec<u16>,
+    /// The clipboard's text (M17): what an app or the shell last copied.
+    clipboard: String,
+    /// The window the last key press went to, and when: its app may ask
+    /// for the clipboard for a moment after (`PASTE_WINDOW_NS`).
+    last_key: Option<(WinId, u64)>,
     /// The pointer's surface, once it has moved, and where it is.
     pointer: Option<SurfaceId>,
     pointer_at: (i32, i32),
@@ -863,6 +872,8 @@ impl<'a> Shell<'a> {
             want_facts: false,
             super_down: None,
             services: Vec::new(),
+            clipboard: String::new(),
+            last_key: None,
             settings: settings::Settings::default(),
             setting_rows: Vec::new(),
             files: None,
@@ -2121,6 +2132,26 @@ impl<'a> Shell<'a> {
             }
             Command::Display => Ok(self.display_text(p)),
             Command::Settings => Ok(settings::table(&self.setting_list(host))),
+            Command::Clip => Ok(if self.clipboard.is_empty() {
+                String::from("the clipboard is empty")
+            } else {
+                let first = self.clipboard.lines().next().unwrap_or("");
+                let shown: String = first.chars().take(60).collect();
+                alloc::format!(
+                    "{} byte(s), {} line(s): {shown}{}",
+                    self.clipboard.len(),
+                    self.clipboard.lines().count(),
+                    if shown.len() < self.clipboard.trim_end().len() {
+                        "…"
+                    } else {
+                        ""
+                    }
+                )
+            }),
+            Command::ClipClear => {
+                self.clipboard = String::new();
+                Ok(String::from("the clipboard is empty"))
+            }
             Command::Close(target) => {
                 let win = match target {
                     None => self
@@ -2711,8 +2742,39 @@ impl<'a> Shell<'a> {
             return;
         }
         if let Some(win) = self.model.focused() {
+            self.last_key = Some((win, p.now_ns()));
             host.key(win, &k);
         }
+    }
+
+    /// An app (or a command) copied `text`: it is the clipboard now. Text
+    /// over `CLIPBOARD_MAX` bytes is refused (false).
+    pub fn copy(&mut self, text: String) -> bool {
+        if text.len() > CLIPBOARD_MAX {
+            return false;
+        }
+        self.clipboard = text;
+        true
+    }
+
+    /// Window `win`'s app asks for the clipboard at `now`: its text, or
+    /// why not. Only the focused window's app, and only just after a key
+    /// press went to it, so no app reads the clipboard unseen.
+    pub fn paste(&self, win: WinId, now: u64) -> Result<&str, &'static str> {
+        if self.panel != Panel::Closed || self.model.focused() != Some(win) {
+            return Err("the window does not have the keyboard");
+        }
+        match self.last_key {
+            Some((w, at)) if w == win && now.saturating_sub(at) <= PASTE_WINDOW_NS => {
+                Ok(&self.clipboard)
+            }
+            _ => Err("no key was pressed in the window just now"),
+        }
+    }
+
+    /// The clipboard's text.
+    pub fn clipboard(&self) -> &str {
+        &self.clipboard
     }
 
     fn keep(&mut self, usage: u16) {
@@ -2801,6 +2863,15 @@ impl<'a> Shell<'a> {
             usage::UP if count > 0 => self.selected = (self.selected + count - 1) % count,
             usage::BACKSPACE => {
                 self.query.pop();
+                self.selected = 0;
+                self.answer = None;
+            }
+            // Ctrl+V: the clipboard's first line goes into the input.
+            usage::V if k.modifiers & modifier::CTRL != 0 => {
+                let line = self.clipboard.lines().next().unwrap_or("");
+                let room = QUERY_MAX.saturating_sub(self.query.chars().count());
+                self.query
+                    .extend(line.chars().filter(|c| !c.is_control()).take(room));
                 self.selected = 0;
                 self.answer = None;
             }

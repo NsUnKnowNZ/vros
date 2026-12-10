@@ -30,6 +30,9 @@ fn run() -> Result<(), String> {
     }
     let mut w = Window::open("edit")?;
     let mut e = Editor::new();
+    // Copies go to the shell's clipboard, and `p` asks it first (M17).
+    e.clipboard = true;
+    let mut putting: Option<bool> = None;
     if let Some(f) = file {
         open(&mut e, &f);
     }
@@ -55,11 +58,36 @@ fn run() -> Result<(), String> {
                         println!("edit: quit");
                         return Ok(());
                     }
+                    Action::Paste(after) => {
+                        putting = Some(after);
+                        w.ask_paste();
+                    }
+                }
+                if let Some(text) = e.copied()
+                    && !w.copy(&text)
+                {
+                    e.message = "too large for the clipboard (kept here for p)".into();
                 }
                 if before != (e.file.clone(), e.modified) {
                     title(&mut w, &e);
                 }
                 draw(&mut w, &mut e);
+            }
+            Some(Input::Pasted) => {
+                // The clipboard's text if the shell gave any, else what
+                // was last copied here.
+                if let (Some(after), Some(answer)) = (putting.take(), w.pasted()) {
+                    match answer {
+                        Ok(text) => e.take_text(&text),
+                        Err(why) => println!("edit: no clipboard: {why}"),
+                    }
+                    let before = e.modified;
+                    e.put(after);
+                    if before != e.modified {
+                        title(&mut w, &e);
+                    }
+                    draw(&mut w, &mut e);
+                }
             }
             Some(Input::Redraw) => draw(&mut w, &mut e),
             Some(Input::Close) | None => return Ok(()),

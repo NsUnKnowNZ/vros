@@ -730,3 +730,43 @@ fn a_stopped_task_leaves_the_rail_and_later_tasks_move_down() {
     assert_eq!(s.model().tasks.len(), 1);
     assert!(s.model().task().windows.is_empty());
 }
+
+#[test]
+fn the_clipboard_is_given_only_to_the_window_a_key_just_went_to() {
+    let mut p = fake();
+    let mut h = Apps::default();
+    let mut s = start(&mut p);
+    let run = |s: &mut Shell<'_>, p: &mut Fake, h: &mut Apps, line: &str| {
+        s.execute(p, h, &Command::parse(line).unwrap())
+    };
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    run(&mut s, &mut p, &mut h, "vros run term").unwrap();
+    let (a, b) = (WinId(1), WinId(2));
+    assert!(s.copy("first line\nsecond".into()));
+    assert!(!s.copy("x".repeat(CLIPBOARD_MAX + 1)), "too large");
+    assert_eq!(s.clipboard(), "first line\nsecond");
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros clip").unwrap(),
+        "17 byte(s), 2 line(s): first line…"
+    );
+    // No key yet: nobody gets it.
+    assert!(s.paste(b, 0).is_err());
+    // A key to the focused window (b): it may paste for a second.
+    p.now = 5_000_000_000;
+    type_text(&mut s, &mut p, &mut h, "p");
+    assert_eq!(s.paste(b, p.now + 10), Ok("first line\nsecond"));
+    assert!(s.paste(a, p.now + 10).is_err(), "another window");
+    assert!(s.paste(b, p.now + PASTE_WINDOW_NS + 1).is_err(), "too late");
+    // With Command open the window does not have the keyboard; Ctrl+V
+    // there puts the first line in the input.
+    tap(&mut s, &mut p, &mut h, usage::SPACE, modifier::SUPER, None);
+    assert!(s.paste(b, p.now + 10).is_err());
+    tap(&mut s, &mut p, &mut h, usage::V, modifier::CTRL, None);
+    assert_eq!(s.query(), "first line");
+    tap(&mut s, &mut p, &mut h, usage::ESCAPE, 0, None);
+    assert_eq!(
+        run(&mut s, &mut p, &mut h, "vros clip clear").unwrap(),
+        "the clipboard is empty"
+    );
+    assert_eq!(s.clipboard(), "");
+}

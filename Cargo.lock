@@ -2620,6 +2620,7 @@ dependencies = [
  "libm",
  "serde",
  "toml",
+ "vros-abi",
  "vros-command",
  "vros-qoi",
  "vros-ui",

@@ -192,6 +192,10 @@ pub enum Command {
         app: String,
         args: Vec<String>,
     },
+    /// What the clipboard holds: its size and first line (M17).
+    Clip,
+    /// Empties the clipboard.
+    ClipClear,
     /// Sets output `output`'s mode (refresh in millihertz; `None` keeps
     /// the rate).
     DisplayMode {
@@ -724,6 +728,14 @@ impl Command {
                     return w.err("expected list, check, install or use");
                 }
             },
+            "clip" => match w.words.get(w.at).copied() {
+                None => Command::Clip,
+                Some("clear") => {
+                    w.at += 1;
+                    Command::ClipClear
+                }
+                Some(_) => return w.err("expected clear, or nothing"),
+            },
             "display" => match w.words.get(w.at) {
                 None => Command::Display,
                 Some(_) => {
@@ -859,6 +871,7 @@ impl Command {
                 | Command::Display
                 | Command::ThemeList
                 | Command::Settings
+                | Command::Clip
                 | Command::ThemeCheck(_)
                 | Command::Generations
                 | Command::SvcList
@@ -912,6 +925,8 @@ impl fmt::Display for Command {
             Command::Display => write!(f, "vros display"),
             Command::ThemeList => write!(f, "vros theme list"),
             Command::Settings => write!(f, "vros settings"),
+            Command::Clip => write!(f, "vros clip"),
+            Command::ClipClear => write!(f, "vros clip clear"),
             Command::Close(None) => write!(f, "vros close"),
             Command::Close(Some(t)) => write!(f, "vros close {t}"),
             Command::ThemeCheck(dir) => write!(f, "vros theme check {dir}"),

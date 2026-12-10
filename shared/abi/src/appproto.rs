@@ -16,8 +16,21 @@
 //!   the first `SIZE` and again whenever the theme changes. The app
 //!   resolves it (`Tokens::from_toml`) and draws with it from then on.
 //!
+//! - [`CLIPBOARD`] `(length)`, with one handle when `length > 0`: the
+//!   answer to [`PASTE`], a read-only memory object holding the
+//!   clipboard's text (`length` bytes, UTF-8).
+//! - [`REFUSED`]: the answer to a [`PASTE`] the shell did not allow (the
+//!   window does not have focus, or no key press went to it within
+//!   [`PASTE_WINDOW_NS`]); the body is the reason, UTF-8.
+//!
 //! App to shell:
 //! - [`TITLE`]: its window's title, UTF-8.
+//! - [`COPY`] `(length)`, with one handle: a memory object holding text
+//!   (`length` bytes, UTF-8, at most [`CLIPBOARD_MAX`]) that becomes the
+//!   clipboard (M17). The shell keeps its own copy.
+//! - [`PASTE`]: asks for the clipboard; answered with [`CLIPBOARD`] or
+//!   [`REFUSED`]. An app can read the clipboard only when the user has
+//!   just pressed a key in its focused window.
 //!
 //! [`inputproto::Record`]: crate::inputproto::Record
 
@@ -26,7 +39,18 @@ pub const SIZE: u32 = 2;
 pub const CLOSE: u32 = 3;
 pub const TASK: u32 = 4;
 pub const THEME: u32 = 5;
+pub const CLIPBOARD: u32 = 6;
+pub const REFUSED: u32 = 7;
 pub const TITLE: u32 = 16;
+pub const COPY: u32 = 17;
+pub const PASTE: u32 = 18;
+
+/// Most bytes of text the clipboard holds.
+pub const CLIPBOARD_MAX: usize = 1 << 20;
+
+/// How long after a key press in a window its app may ask for the
+/// clipboard.
+pub const PASTE_WINDOW_NS: u64 = 1_000_000_000;
 
 /// Most bytes in one message.
 pub const MAX: usize = 256;

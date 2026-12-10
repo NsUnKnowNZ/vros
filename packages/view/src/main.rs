@@ -288,6 +288,7 @@ fn run() -> Result<(), String> {
                 w.paint(|p| paint(p, &mut v));
             }
             Some(Input::Redraw) => w.paint(|p| paint(p, &mut v)),
+            Some(Input::Pasted) => {}
             Some(Input::Close) | None => return Ok(()),
         }
     }

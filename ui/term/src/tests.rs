@@ -43,3 +43,12 @@ fn keeps_a_bounded_history() {
     assert_eq!(t.lines.len(), KEEP);
     assert_eq!(t.lines[0], "10");
 }
+
+#[test]
+fn paste_adds_the_first_line_to_the_input() {
+    let mut t = Term::new();
+    t.key(0x04, Some('a'));
+    t.paste("b c\td\nnext line");
+    assert_eq!(t.input(), "ab cd");
+    assert_eq!(t.prompt_line(), alloc::format!("{PROMPT}ab cd"));
+}

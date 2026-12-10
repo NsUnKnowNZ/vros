@@ -181,3 +181,34 @@ fn toml_and_markdown_colours() {
     assert_eq!(m[1], (4, 11, Kind::String));
     assert_eq!(Language::of("a/b/main.rs"), Language::Rust);
 }
+
+#[test]
+fn yanks_are_text_for_a_clipboard_and_clipboard_text_is_put() {
+    let mut e = file("one two\nthree");
+    assert_eq!(e.copied(), None);
+    typed(&mut e, "yy");
+    assert_eq!(e.copied().as_deref(), Some("one two\n"));
+    assert_eq!(e.copied(), None, "once per yank");
+    typed(&mut e, "dw");
+    assert_eq!(e.copied().as_deref(), Some("one "));
+    // With a clipboard, p asks first; the app gives the text and puts.
+    e.clipboard = true;
+    assert_eq!(e.key(Key::Char('p')), Action::Paste(true));
+    assert_eq!(e.lines, ["two", "three"], "nothing put yet");
+    e.take_text("https://example.com/");
+    e.put(false);
+    assert_eq!(e.lines, ["https://example.com/two", "three"]);
+    assert_eq!(e.copied(), None, "taking text is not a yank");
+    // Text with line breaks is put as whole lines.
+    assert_eq!(e.key(Key::Char('P')), Action::Paste(false));
+    e.take_text("a\nb\n");
+    e.put(true);
+    assert_eq!(e.lines, ["https://example.com/two", "a", "b", "three"]);
+    // Nothing in the clipboard: the editor's own register is put.
+    typed(&mut e, "Gyy");
+    assert_eq!(e.key(Key::Char('p')), Action::Paste(true));
+    e.take_text("");
+    e.put(true);
+    assert_eq!(e.lines.last().unwrap(), "three");
+    assert_eq!(e.lines.len(), 5);
+}

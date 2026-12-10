@@ -401,6 +401,7 @@ fn run() -> Result<(), String> {
                 w.paint(|p| paint(p, &mut f));
             }
             Some(Input::Redraw) => w.paint(|p| paint(p, &mut f)),
+            Some(Input::Pasted) => {}
             Some(Input::Close) | None => return Ok(()),
         }
     }

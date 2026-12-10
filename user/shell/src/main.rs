@@ -239,6 +239,45 @@ fn send_theme(channel: Handle, package: Option<(Handle, usize)>) {
     }
 }
 
+/// What an app sent the shell (`appproto`).
+enum AppMessage {
+    Title(String),
+    /// Text for the clipboard.
+    Copy(String),
+    /// It asks for the clipboard.
+    Paste,
+}
+
+/// Most bytes one `mo_read` or `mo_write` moves.
+const MO_STEP: usize = 64 * 1024;
+
+/// The `len` bytes of text in `mo` (an app's `COPY`), if they are at most
+/// the clipboard's size and UTF-8.
+fn copied(mo: Handle, len: usize) -> Option<String> {
+    if len > appproto::CLIPBOARD_MAX {
+        return None;
+    }
+    let mut bytes = alloc::vec![0u8; len];
+    for (i, chunk) in bytes.chunks_mut(MO_STEP).enumerate() {
+        sys::mo_read(mo, (i * MO_STEP) as u64, chunk).ok()?;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// A handle to a new memory object holding `bytes` that can be read,
+/// mapped and passed on, not written.
+fn text_object(bytes: &[u8]) -> Result<Handle, Error> {
+    let mo = sys::mo_create(bytes.len() as u64)?;
+    let made = (|| {
+        for (i, chunk) in bytes.chunks(MO_STEP).enumerate() {
+            sys::mo_write(mo, (i * MO_STEP) as u64, chunk)?;
+        }
+        sys::handle_duplicate(mo, rights::READ | rights::MAP | rights::TRANSFER)
+    })();
+    let _ = sys::handle_close(mo);
+    made
+}
+
 /// `bytes` in a new memory object, mapped here: the object and the
 /// bytes as mapped.
 fn shared(bytes: &[u8]) -> Result<(Handle, &'static [u8]), Error> {
@@ -527,23 +566,82 @@ impl Apps {
 
     /// Reads what window `win`'s app sent: its title, if it sent one;
     /// `Err` once it has gone.
-    fn messages(&mut self, win: WinId) -> Result<Option<String>, ()> {
+    /// What window `win`'s app sent, in order; `Err` when it has gone.
+    fn messages(&mut self, win: WinId) -> Result<Vec<AppMessage>, ()> {
         let Some(w) = self.windows.get(&win) else {
             return Err(());
         };
         let mut buf = [0u8; appproto::MAX];
-        let mut title = None;
+        let mut out = Vec::new();
         loop {
-            match sys::channel_recv(w.channel, &mut buf, &mut [], 1) {
+            let mut handles = [0; 1];
+            match sys::channel_recv(w.channel, &mut buf, &mut handles, 1) {
                 Ok(got) => {
-                    if let Some((kind, body)) = buf[..got.bytes].split_first_chunk::<4>()
-                        && u32::from_le_bytes(*kind) == appproto::TITLE
-                    {
-                        title = Some(String::from_utf8_lossy(body).into_owned());
+                    let given = (got.handles == 1).then_some(handles[0]);
+                    if let Some((kind, body)) = buf[..got.bytes].split_first_chunk::<4>() {
+                        match u32::from_le_bytes(*kind) {
+                            appproto::TITLE => {
+                                // Only the last title matters.
+                                out.retain(|m| !matches!(m, AppMessage::Title(_)));
+                                out.push(AppMessage::Title(
+                                    String::from_utf8_lossy(body).into_owned(),
+                                ));
+                            }
+                            appproto::COPY => {
+                                let len = body
+                                    .first_chunk::<4>()
+                                    .map(|b| u32::from_le_bytes(*b) as usize);
+                                match (len, given) {
+                                    (Some(len), Some(mo)) => match copied(mo, len) {
+                                        Some(text) => out.push(AppMessage::Copy(text)),
+                                        None => println!(
+                                            "shell: window {}: a copy of {len} bytes was not taken (too large, unreadable or not UTF-8)",
+                                            win.0
+                                        ),
+                                    },
+                                    (Some(0), None) => out.push(AppMessage::Copy(String::new())),
+                                    _ => {}
+                                }
+                            }
+                            appproto::PASTE => out.push(AppMessage::Paste),
+                            _ => {}
+                        }
+                    }
+                    if let Some(h) = given {
+                        let _ = sys::handle_close(h);
                     }
                 }
-                Err(vros_rt::Error::ShouldWait | vros_rt::Error::TimedOut) => return Ok(title),
+                Err(vros_rt::Error::ShouldWait | vros_rt::Error::TimedOut) => return Ok(out),
                 Err(_) => return Err(()),
+            }
+        }
+    }
+
+    /// Answers window `win`'s `PASTE`: the clipboard in a memory object
+    /// the app can only read, or why not.
+    fn answer_paste(&mut self, win: WinId, answer: Result<&str, &str>) {
+        let Some(w) = self.windows.get(&win) else {
+            return;
+        };
+        match answer {
+            Err(why) => send(w.channel, appproto::REFUSED, why.as_bytes()),
+            Ok("") => send(w.channel, appproto::CLIPBOARD, &0u32.to_le_bytes()),
+            Ok(text) => {
+                let mut m = Vec::from(appproto::CLIPBOARD.to_le_bytes());
+                m.extend_from_slice(&(text.len() as u32).to_le_bytes());
+                let sent = text_object(text.as_bytes()).and_then(|h| {
+                    sys::channel_send(w.channel, &m, &[h]).inspect_err(|_| {
+                        let _ = sys::handle_close(h);
+                    })
+                });
+                if let Err(e) = sent {
+                    println!("shell: cannot give window {} the clipboard: {e:?}", win.0);
+                    send(
+                        w.channel,
+                        appproto::REFUSED,
+                        b"the shell could not share it",
+                    );
+                }
             }
         }
     }
@@ -2194,8 +2292,34 @@ fn run() -> Result<(), &'static str> {
             Some(Event::Wake(k)) if k >= KEY_APP => {
                 let win = WinId((k - KEY_APP) as u32);
                 match apps.messages(win) {
-                    Ok(Some(title)) => shell.set_title(&mut p, win, &title),
-                    Ok(None) => {}
+                    Ok(messages) => {
+                        for m in messages {
+                            match m {
+                                AppMessage::Title(title) => shell.set_title(&mut p, win, &title),
+                                AppMessage::Copy(text) => {
+                                    let len = text.len();
+                                    if shell.copy(text) {
+                                        println!("shell: window {} copied {len} byte(s)", win.0);
+                                    }
+                                }
+                                AppMessage::Paste => {
+                                    let answer = shell.paste(win, clock_ns());
+                                    match answer {
+                                        Ok(t) => println!(
+                                            "shell: window {} pasted {} byte(s)",
+                                            win.0,
+                                            t.len()
+                                        ),
+                                        Err(why) => println!(
+                                            "shell: window {} was refused the clipboard: {why}",
+                                            win.0
+                                        ),
+                                    }
+                                    apps.answer_paste(win, answer);
+                                }
+                            }
+                        }
+                    }
                     Err(()) => {
                         apps.remove(&mut p, win);
                         shell.app_gone(&mut p, &mut apps, win);

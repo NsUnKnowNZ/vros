@@ -27,6 +27,7 @@ use vros_html::{Block, Document, Kind, Run, http};
 const PAGE_MAX: usize = 16 << 20;
 /// HID usage of the L key (Ctrl+L).
 const KEY_L: u16 = 0x0F;
+const KEY_V: u16 = 0x19;
 /// Letters of link hints.
 const HINT_KEYS: &[u8] = b"asdfghjkl";
 
@@ -362,12 +363,28 @@ impl Browser {
             .map_or(0, |(.., h)| (*h - self.view_h).max(0))
     }
 
+    /// The shell's answer to Ctrl+V in the address line: the clipboard's
+    /// first line is typed there.
+    fn pasted(&mut self, answer: Result<String, String>) {
+        match (answer, &mut self.mode) {
+            (Ok(text), Mode::Address(s)) => {
+                let line = text.lines().next().unwrap_or("").trim();
+                s.extend(line.chars().filter(|c| !c.is_control()));
+                println!("web: pasted {} byte(s) into the address", line.len());
+            }
+            (Err(why), _) => self.message = format!("no clipboard: {why}"),
+            _ => {}
+        }
+    }
+
     /// Handles a key.
     fn key(&mut self, w: &mut Window, k: vros_app::Key) {
         let ctrl = k.modifiers & modifier::CTRL != 0;
         match self.mode.clone() {
             Mode::Address(mut s) => match (k.usage, k.ch) {
                 (usage::ESCAPE, _) => self.mode = Mode::Read,
+                // Ctrl+V: the clipboard's first line (see `pasted`).
+                (KEY_V, _) if ctrl => w.ask_paste(),
                 (usage::ENTER, _) => self.open(w, &s, true),
                 (usage::BACKSPACE, _) => {
                     s.pop();
@@ -416,6 +433,13 @@ impl Browser {
                 match (k.usage, k.ch) {
                     (KEY_L, _) if ctrl => self.mode = Mode::Address(String::new()),
                     (_, Some('o')) => self.mode = Mode::Address(String::new()),
+                    (_, Some('y')) => match self.history.get(self.at).map(|h| h.0.clone()) {
+                        Some(a) if w.copy(&a) => {
+                            println!("web: copied {a}");
+                            self.message = format!("copied {a}");
+                        }
+                        _ => self.message = "no address to copy".into(),
+                    },
                     (_, Some('O')) => {
                         let current = self.history.get(self.at).map(|h| h.0.clone());
                         self.mode = Mode::Address(current.unwrap_or_default());
@@ -482,7 +506,7 @@ fn run() -> Result<(), String> {
                 match w.next(None) {
                     Some(Input::Redraw) => break,
                     Some(Input::Close) | None => return Ok(()),
-                    Some(Input::Key(_)) => {}
+                    Some(Input::Key(_) | Input::Pasted) => {}
                 }
             }
             b.open(&mut w, &a, true);
@@ -495,6 +519,12 @@ fn run() -> Result<(), String> {
             Some(Input::Key(k)) => {
                 b.key(&mut w, k);
                 w.paint(|p| paint(p, &mut b));
+            }
+            Some(Input::Pasted) => {
+                if let Some(answer) = w.pasted() {
+                    b.pasted(answer);
+                    w.paint(|p| paint(p, &mut b));
+                }
             }
             Some(Input::Redraw) => w.paint(|p| paint(p, &mut b)),
             Some(Input::Close) | None => return Ok(()),

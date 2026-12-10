@@ -42,6 +42,9 @@ pub mod usage {
 
 const KEY_APP: u64 = 1;
 
+/// Most bytes one `mo_read` or `mo_write` moves.
+const MO_STEP: usize = 64 * 1024;
+
 /// What happened to the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Input {
@@ -51,6 +54,9 @@ pub enum Input {
     Redraw,
     /// The window was closed (`Super+W`, `vros close`): end.
     Close,
+    /// The shell answered [`Window::ask_paste`]: [`Window::pasted`] has
+    /// the clipboard's text, or why it was refused.
+    Pasted,
 }
 
 /// The two fonts of the boot archive.
@@ -88,6 +94,8 @@ pub struct Window {
     surface: Option<(SurfaceId, u32, u32, f32)>,
     /// Inputs read but not yet returned.
     pending: std::collections::VecDeque<Input>,
+    /// The shell's answer to the last `ask_paste`.
+    pasted: Option<Result<String, String>>,
 }
 
 impl Window {
@@ -107,6 +115,7 @@ impl Window {
             raster: Rasterizer::new(),
             surface: None,
             pending: std::collections::VecDeque::new(),
+            pasted: None,
         };
         w.set_title(title);
         Ok(w)
@@ -118,6 +127,46 @@ impl Window {
         m.extend_from_slice(title.as_bytes());
         m.truncate(appproto::MAX);
         let _ = sys::channel_send(self.app, &m, &[]);
+    }
+
+    /// Makes `text` the clipboard (M17). False if it is over
+    /// `CLIPBOARD_MAX` bytes or could not be handed over.
+    pub fn copy(&mut self, text: &str) -> bool {
+        if text.len() > appproto::CLIPBOARD_MAX {
+            return false;
+        }
+        let mut m = Vec::from(appproto::COPY.to_le_bytes());
+        m.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        if text.is_empty() {
+            return sys::channel_send(self.app, &m, &[]).is_ok();
+        }
+        let Ok(mo) = sys::mo_create(text.len() as u64) else {
+            return false;
+        };
+        let written = text
+            .as_bytes()
+            .chunks(MO_STEP)
+            .enumerate()
+            .all(|(i, c)| sys::mo_write(mo, (i * MO_STEP) as u64, c).is_ok());
+        if written && sys::channel_send(self.app, &m, &[mo]).is_ok() {
+            true
+        } else {
+            let _ = sys::handle_close(mo);
+            false
+        }
+    }
+
+    /// Asks the shell for the clipboard. Call it on the key press that
+    /// pastes: the shell answers only the focused window, just after a
+    /// key went to it. The answer comes as [`Input::Pasted`].
+    pub fn ask_paste(&mut self) {
+        let _ = sys::channel_send(self.app, &appproto::PASTE.to_le_bytes(), &[]);
+    }
+
+    /// Takes the shell's answer to [`Window::ask_paste`]: the text, or
+    /// why the shell refused.
+    pub fn pasted(&mut self) -> Option<Result<String, String>> {
+        self.pasted.take()
     }
 
     /// Width, height (pixels) and scale; (0, 0, 1) before the shell
@@ -193,6 +242,30 @@ impl Window {
                     })
                 }
                 appproto::CLOSE => Some(Input::Close),
+                appproto::CLIPBOARD if body.len() >= 4 => {
+                    let len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
+                    let text = if len == 0 {
+                        Some(String::new())
+                    } else if got.handles == 1 && len <= appproto::CLIPBOARD_MAX {
+                        let mut bytes = vec![0u8; len];
+                        let read = bytes.chunks_mut(MO_STEP).enumerate().all(|(i, c)| {
+                            sys::mo_read(handles[0], (i * MO_STEP) as u64, c).is_ok()
+                        });
+                        read.then(|| String::from_utf8(bytes).ok()).flatten()
+                    } else {
+                        None
+                    };
+                    for &h in &handles[..got.handles] {
+                        let _ = sys::handle_close(h);
+                    }
+                    self.pasted =
+                        Some(text.ok_or_else(|| String::from("the clipboard could not be read")));
+                    Some(Input::Pasted)
+                }
+                appproto::REFUSED => {
+                    self.pasted = Some(Err(String::from_utf8_lossy(body).into_owned()));
+                    Some(Input::Pasted)
+                }
                 _ => {
                     for &h in &handles[..got.handles] {
                         let _ = sys::handle_close(h);

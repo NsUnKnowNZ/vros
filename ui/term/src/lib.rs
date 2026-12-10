@@ -76,6 +76,18 @@ impl Term {
         }
     }
 
+    /// Text pasted at the end of the input line: its first line, without
+    /// control characters.
+    pub fn paste(&mut self, text: &str) {
+        let line = text.lines().next().unwrap_or("");
+        self.input.extend(line.chars().filter(|c| !c.is_control()));
+    }
+
+    /// The line being edited.
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
     /// Adds output (lines split at `\n`).
     pub fn write(&mut self, text: &str) {
         for line in text.split('\n') {

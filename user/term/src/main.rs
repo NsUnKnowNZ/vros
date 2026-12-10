@@ -37,7 +37,7 @@ use vros_rt::process::{self, Spawn, Stdio};
 use vros_rt::sys::{self, Handle};
 use vros_rt::{clock_ns, controlproto, env, fsproto, perm, println, signal, state};
 use vros_term::{Edit, Grid, Term, draw};
-use vros_ui::platform::{Event, Platform, SurfaceId};
+use vros_ui::platform::{Event, Platform, SurfaceId, modifier};
 use vros_ui::text::{Font, Rasterizer};
 use vros_ui::tokens::Tokens;
 use vros_ui::{Canvas, Rect};
@@ -163,6 +163,10 @@ fn run() -> Result<(), &'static str> {
     }
 }
 
+/// HID usages of C and V.
+const USAGE_C: u16 = 0x06;
+const USAGE_V: u16 = 0x19;
+
 fn own_pid() -> u64 {
     sys::process_record(vros_rt::startup::PROCESS).map_or(0, |r| r.pid)
 }
@@ -206,6 +210,29 @@ impl App<'_> {
                     }
                 }
                 appproto::CLOSE => return Ok(false),
+                appproto::CLIPBOARD if body.len() >= 4 => {
+                    let len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
+                    // A line is enough: the first 4 KiB at most.
+                    let mut bytes = alloc::vec![0u8; len.min(4096)];
+                    let read = len == 0
+                        || (got.handles == 1 && sys::mo_read(handles[0], 0, &mut bytes).is_ok());
+                    for &h in &handles[..got.handles] {
+                        let _ = sys::handle_close(h);
+                    }
+                    if read {
+                        // Cut where the bytes stop being whole characters.
+                        let text = match core::str::from_utf8(&bytes) {
+                            Ok(t) => t,
+                            Err(e) => core::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or(""),
+                        };
+                        self.term.paste(text);
+                        println!("term: pasted {} byte(s)", len);
+                        self.redraw(false)?;
+                    }
+                }
+                appproto::REFUSED => {
+                    println!("term: no clipboard: {}", String::from_utf8_lossy(body));
+                }
                 _ => {
                     for &h in &handles[..got.handles] {
                         let _ = sys::handle_close(h);
@@ -238,10 +265,45 @@ impl App<'_> {
         self.redraw(true)
     }
 
+    /// Makes the line being typed the clipboard.
+    fn copy(&mut self) {
+        let text = self.term.input();
+        let mut m = Vec::from(appproto::COPY.to_le_bytes());
+        m.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        if text.is_empty() {
+            return;
+        }
+        let Ok(mo) = sys::mo_create(text.len() as u64) else {
+            return;
+        };
+        // A line fits one write (64 KiB at most).
+        if sys::mo_write(mo, 0, text.as_bytes()).is_err()
+            || sys::channel_send(self.app, &m, &[mo]).is_err()
+        {
+            let _ = sys::handle_close(mo);
+        }
+    }
+
     fn key(&mut self, r: &Record) -> Result<(), &'static str> {
         let k = key_of(r);
         if !k.pressed {
             return Ok(());
+        }
+        // Ctrl+Shift+V asks the shell for the clipboard (the answer comes
+        // as a message); Ctrl+Shift+C copies the line being typed.
+        const BOTH: u8 = modifier::CTRL | modifier::SHIFT;
+        if k.modifiers & BOTH == BOTH && !k.repeat {
+            match k.usage {
+                USAGE_V => {
+                    let _ = sys::channel_send(self.app, &appproto::PASTE.to_le_bytes(), &[]);
+                    return Ok(());
+                }
+                USAGE_C => {
+                    self.copy();
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         match self.term.key(k.usage, k.ch) {
             Edit::None => return Ok(()),

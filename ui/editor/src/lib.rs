@@ -66,6 +66,10 @@ pub enum Action {
     /// Read this file into the buffer (`:e`).
     Open(String),
     Quit,
+    /// `p` (true: after the cursor) or `P` with [`Editor::clipboard`] on:
+    /// ask for the clipboard, give its text to [`Editor::take_text`] if
+    /// there is any, then call [`Editor::put`].
+    Paste(bool),
 }
 
 #[derive(Clone)]
@@ -92,6 +96,11 @@ pub struct Editor {
     pub message: String,
     /// What `p` puts: whole lines (`dd`, `yy`) or text (`x`, `dw`).
     register: Register,
+    /// The register changed since [`Editor::copied`] was last asked.
+    yanked: bool,
+    /// The app shares a clipboard: `p` and `P` answer [`Action::Paste`]
+    /// instead of putting at once.
+    pub clipboard: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// A first key waiting for its second (`d`, `y`, `g`), with its
@@ -145,6 +154,8 @@ impl Editor {
             modified: false,
             message: String::new(),
             register: Register::Empty,
+            yanked: false,
+            clipboard: false,
             undo: Vec::new(),
             redo: Vec::new(),
             pending: None,
@@ -562,16 +573,18 @@ impl Editor {
                     let line = &mut self.lines[self.row];
                     let a = byte_at(line, self.col);
                     let b = byte_at(line, self.col + n);
-                    self.register = Register::Text(line[a..b].to_string());
+                    let cut = line[a..b].to_string();
                     line.replace_range(a..b, "");
+                    self.yank(Register::Text(cut));
                 }
             }
             Key::Char('D') => {
                 self.save_undo();
                 let line = &mut self.lines[self.row];
                 let a = byte_at(line, self.col);
-                self.register = Register::Text(line[a..].to_string());
+                let cut = line[a..].to_string();
                 line.truncate(a);
+                self.yank(Register::Text(cut));
             }
             Key::Char('J') => {
                 if self.row + 1 < self.lines.len() {
@@ -586,6 +599,7 @@ impl Editor {
                     line.push_str(next);
                 }
             }
+            Key::Char(c @ ('p' | 'P')) if self.clipboard => return Action::Paste(c == 'p'),
             Key::Char(c @ ('p' | 'P')) => self.put(c == 'p'),
             Key::Char('u') => self.restore(true),
             Key::Ctrl('r') => self.restore(false),
@@ -609,7 +623,7 @@ impl Editor {
                 self.save_undo();
                 let end = (self.row + n).min(self.lines.len());
                 let taken: Vec<String> = self.lines.drain(self.row..end).collect();
-                self.register = Register::Lines(taken);
+                self.yank(Register::Lines(taken));
                 if self.lines.is_empty() {
                     self.lines.push(String::new());
                 }
@@ -618,7 +632,7 @@ impl Editor {
             }
             ('y', Key::Char('y')) => {
                 let end = (self.row + n).min(self.lines.len());
-                self.register = Register::Lines(self.lines[self.row..end].to_vec());
+                self.yank(Register::Lines(self.lines[self.row..end].to_vec()));
                 self.message = format!("{} line(s) copied", end - self.row);
             }
             ('d' | 'y', Key::Char('w' | 'e' | '$')) => {
@@ -646,14 +660,55 @@ impl Editor {
                         self.save_undo();
                         self.lines[row].replace_range(a..b, "");
                     }
-                    self.register = Register::Text(text);
+                    self.yank(Register::Text(text));
                 }
             }
             _ => {}
         }
     }
 
-    fn put(&mut self, after: bool) {
+    fn yank(&mut self, r: Register) {
+        self.register = r;
+        self.yanked = true;
+    }
+
+    /// What was deleted or copied since the last call, as text for a
+    /// clipboard: whole lines end with a line break each.
+    pub fn copied(&mut self) -> Option<String> {
+        if !core::mem::take(&mut self.yanked) {
+            return None;
+        }
+        match &self.register {
+            Register::Empty => None,
+            Register::Text(t) => Some(t.clone()),
+            Register::Lines(lines) => Some(lines.iter().fold(String::new(), |mut s, l| {
+                s.push_str(l);
+                s.push('\n');
+                s
+            })),
+        }
+    }
+
+    /// Makes clipboard text what `p` puts: text with a line break is
+    /// whole lines, other text goes in at the cursor.
+    pub fn take_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.register = if text.contains('\n') {
+            Register::Lines(text.lines().map(String::from).collect())
+        } else {
+            Register::Text(String::from(text))
+        };
+    }
+
+    /// Puts the register after (`p`) or before (`P`) the cursor.
+    pub fn put(&mut self, after: bool) {
+        self.put_register(after);
+        self.clamp();
+    }
+
+    fn put_register(&mut self, after: bool) {
         match self.register.clone() {
             Register::Empty => self.message = "nothing to put".into(),
             Register::Lines(lines) => {

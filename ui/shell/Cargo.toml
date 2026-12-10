@@ -11,6 +11,7 @@ libm = "0.2"
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 vros-ui = { path = "../ui" }
+vros-abi = { path = "../../shared/abi" }
 vros-command = { path = "../../shared/command" }
 vros-qoi = { path = "../../shared/qoi" }
 
