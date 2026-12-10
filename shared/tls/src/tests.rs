@@ -246,9 +246,15 @@ fn ecdsa_signing_for_the_test_server() {
 /// ways, a key update, and the close.
 #[test]
 fn a_whole_connection_with_the_test_server() {
+    for suite in client::Suite::ALL {
+        whole_connection(suite);
+    }
+}
+
+fn whole_connection(suite: client::Suite) {
     let roots: [&[u8]; 1] = [ROOT];
     let mut c = client::Client::new("vros.test", [5u8; 64], Some(NOW), &roots);
-    let mut s = server::Server::new(&[LEAF, INTER], leaf_key(), [9u8; 64]);
+    let mut s = server::Server::new(&[LEAF, INTER], leaf_key(), [9u8; 64]).with_suite(suite);
     let hello = s.hello(&c.take_output()).unwrap();
     let mut flight = s.send_hello(&hello);
     for make in [
@@ -266,6 +272,11 @@ fn a_whole_connection_with_the_test_server() {
         c.received(part).unwrap();
     }
     assert!(c.connected());
+    assert_eq!(c.suite(), suite);
+    // More than four AES blocks, and not a whole number of them.
+    let long: Vec<u8> = (0..1000u32).map(|i| (i * 7) as u8).collect();
+    c.received(&s.data(&long)).unwrap();
+    assert_eq!(c.take_plain(), long);
     c.send(b"GET / HTTP/1.1\r\n\r\n");
     let got = s.open(&c.take_output()).unwrap();
     assert_eq!(
@@ -352,4 +363,267 @@ fn changed_handshakes_are_refused() {
     )
     .unwrap_err();
     assert!(e.contains("Finished"), "{e}");
+}
+
+#[test]
+fn sha2_fips_180() {
+    let m448: &[u8] = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    let m896: &[u8] = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
+    let million = alloc::vec![b'a'; 1_000_000];
+    // FIPS 180-4's examples (and the same messages for the other sizes).
+    let cases: [(&[u8], &str, &str, &str); 5] = [
+        (
+            b"abc",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+        ),
+        (
+            b"",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+            "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+        ),
+        (
+            m448,
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            "3391fdddfc8dc7393707a65b1b4709397cf8b1d162af05abfe8f450de5f36bc6b0455a8520bc4e6f5fe95b1fe3c8452b",
+            "204a8fc6dda82f0a0ced7beb8e08a41657c16ef468b228a8279be331a703c33596fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445",
+        ),
+        (
+            m896,
+            "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1",
+            "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039",
+            "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909",
+        ),
+        (
+            &million,
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+            "9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b07b8b3dc38ecc4ebae97ddd87f3d8985",
+            "e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b",
+        ),
+    ];
+    for (msg, h256, h384, h512) in cases {
+        assert_eq!(sha2::sha256(&[msg]).to_vec(), hex(h256));
+        assert_eq!(sha2::sha384(&[msg]).to_vec(), hex(h384));
+        assert_eq!(sha2::sha512(&[msg]).to_vec(), hex(h512));
+    }
+    // Every length from 0 to 300 (all the ways the padding falls), each
+    // message given in three parts; the hash of all the hashes is the
+    // one Python's hashlib gives for the same messages.
+    let mut all = (Vec::new(), Vec::new(), Vec::new());
+    for n in 0..=300usize {
+        let msg: Vec<u8> = (0..n).map(|i| (i * 7 + n) as u8).collect();
+        let (a, rest) = msg.split_at(n / 3);
+        let (b, c) = rest.split_at(rest.len() / 2);
+        assert_eq!(sha2::sha256(&[a, b, c]), sha2::sha256(&[&msg]));
+        assert_eq!(sha2::sha512(&[a, b, c]), sha2::sha512(&[&msg]));
+        all.0.extend_from_slice(&sha2::sha256(&[a, b, c]));
+        all.1.extend_from_slice(&sha2::sha384(&[a, b, c]));
+        all.2.extend_from_slice(&sha2::sha512(&[a, b, c]));
+    }
+    assert_eq!(
+        sha2::sha256(&[&all.0]).to_vec(),
+        hex("60d63ff40b5558727a9b786ac0be9300f7ca58fd9ddd3b2f3681b369018a87dc")
+    );
+    assert_eq!(
+        sha2::sha384(&[&all.1]).to_vec(),
+        hex(
+            "022ac2b92dcdb9358b044b9475cd22bacae49d2510f5493370847b4c61050cacc2325d1d80119adbc3ca9eaa7ecd3de7"
+        )
+    );
+    assert_eq!(
+        sha2::sha512(&[&all.2]).to_vec(),
+        hex(
+            "e1f2f7d5d8fc48db06ec2a0eed639593f549caffa40245747258761214a3ec07134903fde52ace6cfae161a82097ba01f33a97d48dd6a80d4521d96d7401357e"
+        )
+    );
+}
+
+#[test]
+fn x25519_rfc7748() {
+    let arr = |s: &str| -> [u8; 32] { hex(s).try_into().unwrap() };
+    // RFC 7748 §5.2, the two single vectors.
+    assert_eq!(
+        x25519::x25519(
+            &arr("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4"),
+            &arr("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c"),
+        ),
+        arr("c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+    );
+    assert_eq!(
+        x25519::x25519(
+            &arr("4b66e9d4d1b4673c5ad22691957d6af5c11b6421e0ea01d42ca4169e7918ba0d"),
+            &arr("e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a493"),
+        ),
+        arr("95cbde9476e8907d7aade45cb4b873f88b595a68799fa152e6f8f7647aac7957")
+    );
+    // The same section's loop: k and u start as 9; after one round and
+    // after a thousand.
+    let mut k = x25519::BASE;
+    let mut u = x25519::BASE;
+    for i in 1..=1000 {
+        let next = x25519::x25519(&k, &u);
+        u = k;
+        k = next;
+        if i == 1 {
+            assert_eq!(
+                k,
+                arr("422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079")
+            );
+        }
+    }
+    assert_eq!(
+        k,
+        arr("684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51")
+    );
+    // §6.1: two sides come to the same secret.
+    let a = arr("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+    let b = arr("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+    let a_pub = x25519::public(&a);
+    let b_pub = x25519::public(&b);
+    assert_eq!(
+        a_pub,
+        arr("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")
+    );
+    assert_eq!(
+        b_pub,
+        arr("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+    );
+    let shared = arr("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+    assert_eq!(x25519::x25519(&a, &b_pub), shared);
+    assert_eq!(x25519::x25519(&b, &a_pub), shared);
+    // Points of small order give zero (the client refuses that), and a
+    // u of p or more counts modulo p.
+    assert_eq!(x25519::x25519(&a, &[0u8; 32]), [0u8; 32]);
+    let mut one = [0u8; 32];
+    one[0] = 1;
+    assert_eq!(x25519::x25519(&a, &one), [0u8; 32]);
+    let p_plus_9 = arr("f6ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+    assert_eq!(x25519::x25519(&a, &p_plus_9), a_pub);
+}
+
+#[test]
+fn aes_steps_match_the_plain_ones() {
+    use aes::plain;
+    // 64 bytes that hold every value over four rounds of the test.
+    for round in 0..4u32 {
+        let mut bytes = [0u8; 64];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = (i as u32 + 64 * round) as u8 ^ (round as u8).wrapping_mul(0x5b);
+        }
+        assert_eq!(plain::sliced(&bytes, 0), bytes, "to planes and back");
+        let subbed = plain::sliced(&bytes, 1);
+        for (i, b) in bytes.iter().enumerate() {
+            assert_eq!(subbed[i], plain::sbox(*b), "S-box of {b:#x}");
+        }
+        let shifted = plain::sliced(&bytes, 2);
+        let mixed = plain::sliced(&bytes, 3);
+        for (n, block) in bytes.as_chunks::<16>().0.iter().enumerate() {
+            assert_eq!(shifted[16 * n..16 * n + 16], plain::shift_rows(block));
+            assert_eq!(mixed[16 * n..16 * n + 16], plain::mix_columns(block));
+        }
+    }
+    assert_eq!(plain::sbox(0x00), 0x63);
+    assert_eq!(plain::sbox(0x53), 0xed);
+    // The product of polynomials, against the plain one.
+    let mut x = 0x0123_4567_89ab_cdefu64;
+    for _ in 0..200 {
+        x = x
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let y = x.rotate_left(29) ^ 0xdead_beef_0bad_f00d;
+        assert_eq!(plain::clmul_fast(x, y), plain::clmul(x, y));
+    }
+    assert_eq!(
+        plain::clmul_fast(u64::MAX, u64::MAX),
+        plain::clmul(u64::MAX, u64::MAX)
+    );
+}
+
+#[test]
+fn aes_fips_197_and_gcm() {
+    let block: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
+    // FIPS 197, appendix C.1 and C.3.
+    let key128: Vec<u8> = (0..16).collect();
+    let key256: Vec<u8> = (0..32).collect();
+    assert_eq!(
+        aes::Aes::new(&key128).unwrap().encrypt(&block).to_vec(),
+        hex("69c4e0d86a7b0430d8cdb78070b4c55a")
+    );
+    assert_eq!(
+        aes::Aes::new(&key256).unwrap().encrypt(&block).to_vec(),
+        hex("8ea2b7ca516745bfeafc49904b496089")
+    );
+    assert!(aes::Aes::new(&[0u8; 24]).is_none());
+    // The GCM specification's test cases 1, 2, 4 and 16.
+    let zero = aes::Gcm::new(&[0u8; 16]).unwrap();
+    assert_eq!(
+        zero.seal(&[0u8; 12], &[], &[]),
+        hex("58e2fccefa7e3061367f1d57a4e7455a")
+    );
+    assert_eq!(
+        zero.seal(&[0u8; 12], &[], &[0u8; 16]),
+        hex("0388dace60b6a392f328c2b971b2fe78ab6e47d42cec13bdf53a67b21257bddf")
+    );
+    let iv: [u8; 12] = hex("cafebabefacedbaddecaf888").try_into().unwrap();
+    let plain = hex(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39",
+    );
+    let aad = hex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+    let k = hex("feffe9928665731c6d6a8f9467308308");
+    let sealed = aes::Gcm::new(&k).unwrap().seal(&iv, &aad, &plain);
+    assert_eq!(
+        sealed,
+        hex(
+            "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e0915bc94fbc3221a5db94fae95ae7121a47"
+        )
+    );
+    let mut k2 = k.clone();
+    k2.extend_from_slice(&k);
+    let g2 = aes::Gcm::new(&k2).unwrap();
+    let sealed2 = g2.seal(&iv, &aad, &plain);
+    assert_eq!(
+        sealed2,
+        hex(
+            "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b"
+        )
+    );
+    assert_eq!(g2.open(&iv, &aad, &sealed2), Some(plain.clone()));
+    // One bit changed anywhere: refused.
+    for at in [0, 30, sealed2.len() - 1] {
+        let mut bad = sealed2.clone();
+        bad[at] ^= 1;
+        assert_eq!(g2.open(&iv, &aad, &bad), None);
+    }
+    assert_eq!(g2.open(&iv, &aad[1..], &sealed2), None);
+    assert_eq!(g2.open(&iv, &aad, &sealed2[..10]), None);
+    // Every length from 0 to 199 with both key sizes; the SHA-256 of
+    // all the outputs is the one the Python `cryptography` package
+    // gives for the same keys, nonces and texts.
+    for (key, want) in [
+        (
+            &key128,
+            "ea7cefea879a304645ebbbc3e9b9952faee5a00907c93bcd43b7c5c98b9ace55",
+        ),
+        (
+            &key256,
+            "2b557dd74e8c6bd31d451320728ab8a04899545446021fdef3769a7f0707d3e9",
+        ),
+    ] {
+        let g = aes::Gcm::new(key).unwrap();
+        let mut all = Vec::new();
+        for n in 0..200usize {
+            let pt: Vec<u8> = (0..n).map(|i| (i * 3 + n) as u8).collect();
+            let aad: Vec<u8> = (0..n % 23).map(|i| (i * 5 + n) as u8).collect();
+            let mut nonce = [0u8; 12];
+            for (i, b) in nonce.iter_mut().enumerate() {
+                *b = (n + i) as u8;
+            }
+            let sealed = g.seal(&nonce, &aad, &pt);
+            assert_eq!(g.open(&nonce, &aad, &sealed), Some(pt));
+            all.extend_from_slice(&sealed);
+        }
+        assert_eq!(sha2::sha256(&[&all]).to_vec(), hex(want));
+    }
 }

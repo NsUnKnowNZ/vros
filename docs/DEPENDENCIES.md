@@ -22,8 +22,7 @@ has been copied from other projects.
 ## In the app packages (on the volume, not in the boot image)
 
 The apps in `packages/` are std programs built by `cargo xtask package`.
-Beside the crates above (text shaping, TOML, `sha2` and
-`curve25519-dalek` for `vros-tls`), the ones that show pictures (`view`,
+Beside the crates above (text shaping, TOML), the ones that show pictures (`view`,
 `web`, through `vros-app`'s `pictures` feature) build these. They are the
 same crates and versions `vros-theme` uses for wallpapers, so nothing was
 added to `Cargo.lock` for the apps.
@@ -38,9 +37,11 @@ QOI and GIF pictures are decoded by VROS's own code (`vros-qoi`,
 `vros-app`'s `picture.rs`). HTML, CSS, page layout, HTTP, cookies, forms
 and TLS are VROS's own (`vros-html`, `vros-css`, `vros-layout`,
 `vros-tls`); `vros-css` and `vros-layout` build nothing from outside the
-repository. The crates in the table above and `sha2` and
-`curve25519-dalek` under `vros-tls` are to be replaced by our own code
-in stage B2 of docs/plans/browser.md.
+repository. Since stage B2 of docs/plans/browser.md `vros-tls` has its
+own SHA-2, X25519 and AES-GCM and builds no outside crate (`sha2` and
+`curve25519-dalek` stay in the system for `ed25519-dalek`, the store's
+signature check). The picture and inflate crates in the table above are
+replaced by our own code in the same stage.
 
 ## Fonts (data, not code)
 

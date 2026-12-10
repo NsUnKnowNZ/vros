@@ -190,9 +190,98 @@ fn openssl() -> Option<std::path::PathBuf> {
     })
 }
 
+/// The suite the server inside the boot insists on: the client offers
+/// ChaCha20 first, so only a server without it shows the AES-GCM side
+/// (and SHA-384 in the key schedule) working inside VROS.
+const BOOT_SUITE: &str = "TLS_AES_256_GCM_SHA384";
+
+/// From the host, `vros-tls` against `openssl s_server` once for each
+/// cipher suite: the page must arrive under the suite asked for.
+/// `None` without `openssl`.
+fn host_suites() -> Option<(bool, String)> {
+    use std::io::{Read, Write};
+    use vros_tls::client::{Client, Suite};
+    openssl()?;
+    let root_der = std::fs::read(root().join("shared/tls/src/testdata/root.der")).ok()?;
+    let roots: [&[u8]; 1] = [&root_der];
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let mut ok = true;
+    let mut said = Vec::new();
+    for (n, suite) in Suite::ALL.into_iter().enumerate() {
+        let (mut child, port) = tls_server(suite.name())?;
+        let one = || -> std::result::Result<String, String> {
+            // The server needs a moment to listen.
+            let mut stream = None;
+            for _ in 0..50 {
+                match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(s) => {
+                        stream = Some(s);
+                        break;
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                }
+            }
+            let mut stream = stream.ok_or("no connection")?;
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .map_err(|e| e.to_string())?;
+            let mut random = [0u8; 64];
+            for (i, b) in random.iter_mut().enumerate() {
+                *b = (i as u8)
+                    .wrapping_mul(37)
+                    .wrapping_add(now as u8)
+                    .wrapping_add(n as u8);
+            }
+            let mut client = Client::new("10.0.2.2", random, Some(now), &roots);
+            let mut buf = [0u8; 4096];
+            let mut asked = false;
+            let mut page = Vec::new();
+            loop {
+                let out = client.take_output();
+                stream.write_all(&out).map_err(|e| e.to_string())?;
+                if client.connected() && !asked {
+                    client.send(b"GET /index.html HTTP/1.0\r\n\r\n");
+                    asked = true;
+                    continue;
+                }
+                page.extend(client.take_plain());
+                if client.closed() {
+                    break;
+                }
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => client.received(&buf[..k])?,
+                }
+            }
+            page.extend(client.take_plain());
+            let text = String::from_utf8_lossy(&page);
+            if client.suite() != suite {
+                return Err(format!("came under {}", client.suite().name()));
+            }
+            if !text.contains("Over TLS 1.3") {
+                return Err(format!("the page did not arrive ({} bytes)", page.len()));
+            }
+            Ok(format!("{} bytes", page.len()))
+        };
+        let result = one();
+        let _ = child.kill();
+        let _ = child.wait();
+        match result {
+            Ok(d) => said.push(format!("{}: {d}", suite.name())),
+            Err(e) => {
+                ok = false;
+                said.push(format!("{}: {e}", suite.name()));
+            }
+        }
+    }
+    Some((ok, said.join("; ")))
+}
+
 /// `openssl s_server` with the test chain (tools/m16) on a free port,
-/// serving [`SECURE`] as `/index.html`.
-fn tls_server() -> Option<(std::process::Child, u16)> {
+/// serving [`SECURE`] as `/index.html`, speaking only `suite`.
+fn tls_server(suite: &str) -> Option<(std::process::Child, u16)> {
     let openssl = openssl()?;
     let www = root().join("build").join("m16-www");
     std::fs::create_dir_all(&www).ok()?;
@@ -206,7 +295,7 @@ fn tls_server() -> Option<(std::process::Child, u16)> {
     let child = std::process::Command::new(openssl)
         .current_dir(&www)
         .args(["s_server", "-quiet", "-WWW", "-tls1_3"])
-        .args(["-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256"])
+        .args(["-ciphersuites", suite])
         .arg("-accept")
         .arg(format!("127.0.0.1:{port}"))
         .arg("-cert")
@@ -261,8 +350,9 @@ pub fn run() -> Result<()> {
         stick: Some(stick.clone()),
     }));
     let port = web_server()?;
-    let mut tls = tls_server();
-    let result = scenario(&image, port, tls.as_ref().map(|t| t.1));
+    let suites = host_suites();
+    let mut tls = tls_server(BOOT_SUITE);
+    let result = scenario(&image, port, tls.as_ref().map(|t| t.1), suites);
     if let Some((child, _)) = tls.as_mut() {
         let _ = child.kill();
     }
@@ -278,7 +368,12 @@ pub fn run() -> Result<()> {
     }
 }
 
-fn scenario(image: &build::Image, port: u16, tls: Option<u16>) -> Result<(String, bool)> {
+fn scenario(
+    image: &build::Image,
+    port: u16,
+    tls: Option<u16>,
+    suites: Option<(bool, String)>,
+) -> Result<(String, bool)> {
     let mut steps: Vec<Step> = vec![(
         settled("command open"),
         vec!["sleep:500".into(), plug_stick()],
@@ -610,12 +705,24 @@ fn scenario(image: &build::Image, port: u16, tls: Option<u16>) -> Result<(String
         ok: web.contains(&format!("web: back to {site}/")) && loaded("/") == 1,
         detail: format!("{} loads of /", loaded("/")),
     });
+    if let Some((ok, detail)) = suites {
+        checks.push(Check {
+            name: "on the host, vros-tls reads a page from OpenSSL under each of its three cipher suites",
+            ok,
+            detail,
+        });
+    }
     checks.push(match &secure {
         Some(url) => Check {
-            name: "web reads a page over HTTPS (TLS 1.3, chain checked against certs/)",
+            name: "web reads a page over HTTPS from a server that speaks only AES-256-GCM (TLS 1.3, chain checked against certs/)",
             ok: web.contains(&format!("web: loaded {url} (title Secure page"))
+                && web.contains(&format!("web: 10.0.2.2 speaks {BOOT_SUITE}"))
                 && !web.contains("not checked"),
-            detail: lines(&s, "web: loaded https").join(" / "),
+            detail: format!(
+                "{} / {}",
+                lines(&s, "web: 10.0.2.2 speaks").join(" / "),
+                lines(&s, "web: loaded https").join(" / ")
+            ),
         },
         None => Check {
             name: "HTTPS: skipped, the host has no openssl for a test server",
