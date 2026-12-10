@@ -139,7 +139,11 @@ impl Keymap {
         let i = self.keys.binary_search_by_key(&usage, |k| k.0).ok()?;
         let levels = self.keys[i].1;
         let shift = usize::from(modifiers & modifier::SHIFT != 0);
-        let altgr = if modifiers & modifier::ALTGR != 0 { 2 } else { 0 };
+        let altgr = if modifiers & modifier::ALTGR != 0 {
+            2
+        } else {
+            0
+        };
         levels[altgr + shift]
     }
 }

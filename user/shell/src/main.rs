@@ -58,7 +58,7 @@ use platform_vros::{VrosPlatform, client_id};
 use vros_archive::{Archive, Node};
 use vros_command::{SvcVerb, Verb};
 use vros_rt::appproto;
-use vros_rt::inputproto::{PAGE_KEYBOARD, Record, flag};
+use vros_rt::inputproto::{self, PAGE_KEYBOARD, Record, flag};
 use vros_rt::process::{self, Spawn, Stdio};
 use vros_rt::stdio::{self, Output};
 use vros_rt::sys::{self, Handle};
@@ -183,6 +183,8 @@ struct Apps {
     supervisor: Option<Handle>,
     /// The channel to the store (installed packages, M14).
     store: Option<Handle>,
+    /// The channel to the input service (keymap switches, M17).
+    input: Option<Handle>,
     spawn: Option<Handle>,
     /// One account per task, made when the task starts its first app.
     accounts: Vec<Option<Handle>>,
@@ -1554,6 +1556,43 @@ impl Host for Apps {
         }
     }
 
+    fn keymaps(&mut self) -> Vec<String> {
+        self.archive
+            .list(b"etc/keymaps")
+            .filter_map(|e| {
+                let name = core::str::from_utf8(e.name).ok()?.strip_suffix(".toml")?;
+                Some(String::from(name))
+            })
+            .collect()
+    }
+
+    fn use_keymap(&mut self, name: &str) -> Result<(), String> {
+        let input = self.input.ok_or("no input service")?;
+        let mut buf = [0u8; 64];
+        let mut msg = Vec::from(inputproto::KEYMAP);
+        msg.extend_from_slice(name.as_bytes());
+        if msg.len() > buf.len() {
+            return Err("the name is too long".into());
+        }
+        buf[..msg.len()].copy_from_slice(&msg);
+        let got = sys::channel_call(
+            input,
+            &mut buf,
+            msg.len(),
+            &mut [],
+            0,
+            clock_ns() + 2_000_000_000,
+        )
+        .map_err(|e| format!("the input service did not answer: {e:?}"))?;
+        match buf[..got.bytes]
+            .first_chunk::<4>()
+            .map(|b| i32::from_le_bytes(*b))
+        {
+            Some(0) => Ok(()),
+            _ => Err(format!("the input service has no keymap {name}")),
+        }
+    }
+
     fn task_removed(&mut self, task: usize) -> bool {
         let Some(slot) = self.accounts.get(task).copied() else {
             return true;
@@ -2045,6 +2084,7 @@ fn run() -> Result<(), &'static str> {
         inspect: env::capability("inspect"),
         supervisor: env::capability("supervisor"),
         store: env::capability("connect:store"),
+        input,
         spawn: process::spawn_account().ok(),
         accounts: Vec::new(),
         intent: None,

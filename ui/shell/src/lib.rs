@@ -2175,7 +2175,10 @@ impl<'a> Shell<'a> {
                     ));
                 }
                 self.keymap_cycle = Some(names.clone());
-                Ok(alloc::format!("Super+Shift+Space goes through {}", names.join(" ")))
+                Ok(alloc::format!(
+                    "Super+Shift+Space goes through {}",
+                    names.join(" ")
+                ))
             }
             Command::Close(target) => {
                 let win = match target {

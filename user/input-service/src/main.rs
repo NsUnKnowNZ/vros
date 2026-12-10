@@ -433,14 +433,16 @@ impl Service {
             match sys::channel_recv(ch, &mut buf, &mut [], 1) {
                 Ok(got) => {
                     let status = match buf[..got.bytes].strip_prefix(inputproto::KEYMAP) {
-                        Some(name) => match self.keymaps.iter().position(|k| k.name.as_bytes() == name) {
-                            Some(k) => {
-                                self.keymap = k;
-                                println!("input: keymap {}", self.keymaps[k].name);
-                                0i32
+                        Some(name) => {
+                            match self.keymaps.iter().position(|k| k.name.as_bytes() == name) {
+                                Some(k) => {
+                                    self.keymap = k;
+                                    println!("input: keymap {}", self.keymaps[k].name);
+                                    0i32
+                                }
+                                None => -1,
                             }
-                            None => -1,
-                        },
+                        }
                         None => 0,
                     };
                     let _ = sys::channel_reply(ch, got.call_id, &status.to_le_bytes(), &[]);

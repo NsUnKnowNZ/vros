@@ -303,7 +303,9 @@ mod tests {
         assert!(!s.record(&set("vros keymap")));
         let text = s.to_toml();
         assert!(
-            text.contains("theme = \"paper\"\nvolume = 40\nkeymap = \"ru\"\nkeymaps = [\"us\", \"ru\"]\n"),
+            text.contains(
+                "theme = \"paper\"\nvolume = 40\nkeymap = \"ru\"\nkeymaps = [\"us\", \"ru\"]\n"
+            ),
             "{text}"
         );
         assert!(text.contains("[scale]\n0 = 2.0\n1 = 1.25\n"), "{text}");

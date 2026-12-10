@@ -89,7 +89,14 @@ fn ro_keymap_types_romanian_and_altgr_brackets() {
     const S: u8 = modifier::SHIFT;
     const G: u8 = modifier::ALTGR;
     // "școală" = s ; c o a l [ ... with ș on ; and ă on [.
-    let word = [(0x33, 0), (0x06, 0), (0x12, 0), (0x04, 0), (0x0F, 0), (0x2F, 0)];
+    let word = [
+        (0x33, 0),
+        (0x06, 0),
+        (0x12, 0),
+        (0x04, 0),
+        (0x0F, 0),
+        (0x2F, 0),
+    ];
     assert_eq!(typed(&k, &word), "școală");
     assert_eq!(k.char_of(0x34, S), Some('Ț'));
     assert_eq!(k.char_of(0x30, 0), Some('î'));
@@ -101,7 +108,11 @@ fn ro_keymap_types_romanian_and_altgr_brackets() {
     assert_eq!(k.char_of(0x08, G), Some('€'));
     assert_eq!(k.char_of(0x36, G | S), Some('«'));
     assert_eq!(k.char_of(0x04, G), None, "AltGr+a types nothing");
-    assert_eq!(k.char_of(0x2F, modifier::ALT), None, "Left Alt is a command");
+    assert_eq!(
+        k.char_of(0x2F, modifier::ALT),
+        None,
+        "Left Alt is a command"
+    );
 }
 
 #[test]
