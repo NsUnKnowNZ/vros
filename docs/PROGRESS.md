@@ -830,6 +830,80 @@ has no internet). Not done: scripts (R3), CSS
 beyond hiding, cookies on disk, tabs, file uploads, a drop-down list for
 `<select>` (it steps through its options), a relative mouse.
 
+### Browser from scratch, stage B1: tree, CSS, layout (docs/plans/browser.md)
+
+Asked for by Andre on 2026-12-10 ("Lets work on it fully from scratch",
+"Even javascript fully developed not just a small interpreter"). B1 is
+the first of nine stages: the page becomes a tree, pages' style sheets
+are read and obeyed, and layout is done from the styled tree. No new
+outside crate, no service, no kernel change. Three crates of VROS's own,
+none with a dependency outside the repository:
+
+| Crate | Lines | Holds |
+|---|---|---|
+| `vros-html` (grown) | +1,200 | the standard's tree builder (insertion modes, implied tags, formatting elements opened again, tables, foster parenting) over the tokenizer there was; a DOM arena; 342 named character references |
+| `vros-css` (new) | 4,700 | tokens, values (lengths, colours, `calc()`, `var()`), selectors (compound, combinators, attribute tests, `:not`, `:is`, `:where`, `:nth-child` and the rest of the tree ones), style sheets with `@media`, `@supports`, `@import`, the cascade (origin, `!important`, specificity, order), inheritance, the browser's own sheet, the old presentational attributes |
+| `vros-layout` (new) | 3,500 | a box tree (anonymous boxes, list marks, `::before`/`::after`), blocks with margins that join, lines with breaking, inline boxes, inline blocks, pictures and controls in lines, tables with columns sized by their content, and a list of things to paint |
+
+`web` 1.1.0 fetches a page's linked style sheets and their `@import`s
+(24 sheets, 2 MiB each at most), styles and lays the page out with its
+window's fonts, and paints the list. Under a dark theme a page stands on
+the theme's ground only if it says it is content with either
+(`color-scheme`); else it is black on white as its author saw it, and
+its form controls are drawn light.
+
+| Check (`cargo xtask test --browser`, one boot, 14 checks) | Result (local TCG) |
+|---|---|
+| Ten pages, served by the host, each match a golden screen (`tests/golden/b1-*.png`; the toolbar and status rows are live and blanked) | PASS, exact matches: an article, documentation with code, a data table with joined cells, an encyclopedia page with an info box, a link list built of tables, a form, nested lists, a type specimen, a box-model page, a dark page |
+| A linked style sheet is fetched and read | PASS: `web: 1 style sheets, 17 rules, read in 66 ms` |
+| `@import` inside it is fetched and comes first | PASS: `web: 3 style sheets, 17 rules` |
+| Every page is styled and laid out | PASS: the slowest took 67 ms (styles and layout together, under TCG) |
+
+The ten pages are in `tests/pages/`. They were written for this test in
+the manner of the kinds of page named above; they are not copies of real
+sites (those cannot be put in the repository, and the test machine's
+guest has no internet). So "matches golden" says the engine draws these
+pages the same every time and that I looked at each screen and found it
+right; it does not say real sites look right. That needs Andre's machine.
+
+Host tests: `vros-html` 15, `vros-css` 11, `vros-layout` 21 (with a font
+in which every letter is half its size wide, so places can be checked to
+the pixel). `cargo xtask fuzz html` now also styles and lays out what it
+parses; it found two inputs that took over 5 s (a selector such as `ol ul
+ul` tried on a page a thousand lists deep took time cubed in the depth;
+unclosed `<b>` and `<i>` were opened again in every later paragraph, one
+deeper each time) and both are fixed, the second with the standard's
+rule of three alike plus a limit of 24 of our own. After that 63,841
+inputs in 120 s found nothing.
+
+Local runs on the merged code (TCG, 2026-12-10, main 5be3705 merged
+in): `--browser` 14 of 14, `--apps` 20 of 20 (its wheel step went from
+two notches to six: a heading is now its real size, so the first link is
+taller), `--m16` 20 of 20 (52 of 52 steps), `--m17` 22 of 22, `cargo
+xtask lint` clean (clippy, the dependency and `unsafe` gates, host
+tests). CI was not run (Andre, 2026-12-10: he tests by hand), so nothing
+here was checked on KVM or on Windows, and the golden screens were made
+under TCG on Linux only. Real sites were not tried: the test machine's
+guest has no internet.
+
+What B1 does not do, and what a page gets instead (B3 does these
+properly):
+
+- Floats stand in the line like inline blocks (a right float at the
+  line's right end); text does not run round them.
+- Absolutely and fixed positioned boxes stay in the flow where they are
+  written; boxes parked far off the page are left out.
+- A flex row is a line of inline blocks, a flex column a stack, a grid a
+  stack.
+- Nothing is clipped or scrolls inside the page; `pre` lines that are
+  too long wrap; a picture is never wider than its place.
+- No italic face (the system has none yet), no `letter-spacing`, no
+  web fonts; borders are solid; a rounded border is drawn only when all
+  four sides are alike and the box has a ground of its own.
+- `:hover` changes nothing but the link line; no transitions, no
+  animations.
+- No scripts yet (stages J1 to J3).
+
 ### Milestone 18: friendly and tested (in progress)
 
 Plan docs/plans/M18.md, branch `m18-friendly`. Steps 1 to 5 are built and

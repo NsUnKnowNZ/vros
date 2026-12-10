@@ -16,6 +16,7 @@
 //! 5. QEMU exits through `isa-debug-exit` with the success status.
 
 mod apps;
+mod browser;
 mod default;
 mod m10;
 mod m11;
@@ -1905,6 +1906,12 @@ pub fn run_m16() -> Result<()> {
 /// `cargo xtask test --apps` (docs/plans/apps-friendly.md).
 pub fn run_apps() -> Result<()> {
     apps::run()
+}
+
+/// `cargo xtask test --browser` (docs/plans/browser.md, stage B1).
+/// `bless` replaces its golden images.
+pub fn run_browser(bless: bool) -> Result<()> {
+    browser::run(bless)
 }
 
 /// `cargo xtask test --m11` (docs/plans/M11.md step 7). `bless`

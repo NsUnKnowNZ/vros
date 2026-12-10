@@ -82,7 +82,8 @@ fn escape(s: &str) -> String {
 
 /// The start page.
 pub fn html() -> String {
-    let mut s = String::from(
+    let mut s = String::from(crate::load::OWN_HEAD);
+    s.push_str(
         "<title>Start</title><h1>Start</h1>\
          <form action=\"about:search\"><p>\
          <input type=\"text\" name=\"q\" size=\"44\" placeholder=\"Search the web\"> \

@@ -11,8 +11,9 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 use vros_app::Waker;
 use vros_app::picture::{self, Picture};
+use vros_css::sheet::{MediaList, Sheet};
 use vros_html::url::Url;
-use vros_html::{Block, Document, Image, Kind, Object, Run, http};
+use vros_html::{Document, http};
 
 /// Most bytes one page may have.
 const PAGE_MAX: usize = 16 << 20;
@@ -54,6 +55,9 @@ pub struct Page {
     pub bytes: usize,
     /// One for each of `doc.images`.
     pub pics: Vec<Pic>,
+    /// The page's style sheets, in order, those it links to among
+    /// them.
+    pub sheets: Vec<Sheet>,
 }
 
 /// What a load ended with.
@@ -104,34 +108,36 @@ pub fn start_page(
         .map_err(|e| format!("cannot start a thread: {e}"))
 }
 
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// What pages this program writes itself start with: they stand on
+/// the theme's ground, light or dark.
+pub const OWN_HEAD: &str = "<meta name=\"color-scheme\" content=\"light dark\">";
+
 /// A document of one preformatted block.
 fn plain(title: &str, text: &str) -> Document {
-    Document {
-        title: title.to_string(),
-        blocks: vec![Block::new(Kind::Pre, vec![Run::text(text)])],
-        ..Document::default()
-    }
+    let mut d = vros_html::parse(&format!(
+        "{OWN_HEAD}<body><pre style=\"white-space: pre-wrap\">{}</pre>",
+        escape(text)
+    ));
+    d.title = title.to_string();
+    d
 }
 
 /// A document that is one picture.
 fn picture_page(title: &str, src: &str) -> Document {
-    Document {
-        title: title.to_string(),
-        blocks: vec![Block::new(
-            Kind::Paragraph,
-            vec![Run {
-                text: title.to_string(),
-                style: Default::default(),
-                object: Object::Image(0),
-            }],
-        )],
-        images: vec![Image {
-            src: src.to_string(),
-            alt: title.to_string(),
-            ..Image::default()
-        }],
-        ..Document::default()
-    }
+    let mut d = vros_html::parse(&format!(
+        "{OWN_HEAD}<body><p><img src=\"{}\" alt=\"{}\"></p>",
+        escape(src),
+        escape(title)
+    ));
+    d.title = title.to_string();
+    d
 }
 
 /// The last part of a path, for a title or a file name.
@@ -189,6 +195,7 @@ fn page(id: u64, address: String, base: Option<Url>, ct: &str, body: &[u8], note
         note,
         bytes: body.len(),
         pics,
+        sheets: Vec::new(),
     }
 }
 
@@ -235,9 +242,122 @@ fn save(name: &str, body: &[u8]) -> Result<String, String> {
     Ok(format!("saved {path} ({} bytes)", body.len()))
 }
 
+/// Reads `address` and the style sheets of the page it is.
+fn load(sh: &Shared, id: u64, address: &str, form: Option<&str>) -> Result<Outcome, String> {
+    let mut outcome = read(sh, id, address, form)?;
+    if let Outcome::Page(p) = &mut outcome {
+        styles(sh, p);
+    }
+    Ok(outcome)
+}
+
+/// Most style sheets one page may have fetched for it, most bytes
+/// each, and how deep one may bring in another.
+const SHEETS: usize = 24;
+const SHEET_MAX: usize = 2 << 20;
+const IMPORTS_DEEP: usize = 3;
+
+/// Reads the page's style sheets: those written in it and those it
+/// links to, each with what it brings in (`@import`) before it.
+fn styles(sh: &Shared, p: &mut Page) {
+    let start = Instant::now();
+    let mut left = SHEETS;
+    let mut out = Vec::new();
+    let home = Source::home(p);
+    for s in &p.doc.sheets {
+        let (css, media, at) = match s {
+            vros_html::Sheet::Text(css, media) => (css.clone(), media, home.clone()),
+            vros_html::Sheet::Link(href, media) => {
+                if left == 0 || sh.page.load(Ordering::Relaxed) != p.id {
+                    continue;
+                }
+                left -= 1;
+                let Some(at) = home
+                    .as_ref()
+                    .and_then(|h| h.join(href))
+                    .or_else(|| Source::alone(href))
+                else {
+                    continue;
+                };
+                match at.text(sh) {
+                    Some(css) => (css, media, Some(at)),
+                    None => {
+                        println!("web: style sheet {href} did not come");
+                        continue;
+                    }
+                }
+            }
+        };
+        let media = MediaList::from_text(media);
+        sheet(
+            sh,
+            p.id,
+            &css,
+            &[media],
+            at.as_ref(),
+            0,
+            &mut left,
+            &mut out,
+        );
+    }
+    let rules: usize = out.iter().map(|s| s.rules.len()).sum();
+    if rules > 0 {
+        println!(
+            "web: {} style sheets, {rules} rules, read in {} ms",
+            out.len(),
+            start.elapsed().as_millis()
+        );
+    }
+    p.sheets = out;
+}
+
+/// Parses `css`, which counts where all of `media` hold and was found
+/// at `at`; what it brings in goes before it.
+#[allow(clippy::too_many_arguments)]
+fn sheet(
+    sh: &Shared,
+    id: u64,
+    css: &str,
+    media: &[MediaList],
+    at: Option<&Source>,
+    depth: usize,
+    left: &mut usize,
+    out: &mut Vec<Sheet>,
+) {
+    let mut s = vros_css::parse(css);
+    for (href, list) in std::mem::take(&mut s.imports) {
+        if depth >= IMPORTS_DEEP || *left == 0 || sh.page.load(Ordering::Relaxed) != id {
+            break;
+        }
+        *left -= 1;
+        let Some(from) = at
+            .and_then(|a| a.join(&href))
+            .or_else(|| Source::alone(&href))
+        else {
+            continue;
+        };
+        if let Some(css) = from.text(sh) {
+            let mut all = media.to_vec();
+            all.push(list);
+            sheet(sh, id, &css, &all, Some(&from), depth + 1, left, out);
+        }
+    }
+    for m in media {
+        if *m == MediaList::default() {
+            continue;
+        }
+        let i = s.conditions.len();
+        s.conditions.push(m.clone());
+        for r in &mut s.rules {
+            r.conditions.push(i);
+        }
+    }
+    out.push(s);
+}
+
 /// Reads `address`: `about:start`, a file path starting with `/`, or a
 /// web address.
-fn load(sh: &Shared, id: u64, address: &str, form: Option<&str>) -> Result<Outcome, String> {
+fn read(sh: &Shared, id: u64, address: &str, form: Option<&str>) -> Result<Outcome, String> {
     if address == start::START {
         let html = start::html();
         let mut p = page(
@@ -329,12 +449,75 @@ fn decode(data: &[u8]) -> Option<Arc<Picture>> {
     }))
 }
 
-/// Where a picture's bytes are.
+/// Where a picture's or a style sheet's bytes are.
+#[derive(Clone)]
 enum Source {
     Web(Url),
     File(String),
     /// A `data:` address: the bytes themselves.
     Data(Vec<u8>),
+}
+
+impl Source {
+    /// Where `page` itself is.
+    fn home(page: &Page) -> Option<Source> {
+        match &page.base {
+            Some(b) => Some(Source::Web(b.clone())),
+            None if page.address.starts_with('/') => Some(Source::File(page.address.clone())),
+            None => None,
+        }
+    }
+
+    /// What `src` names without anything to be relative to.
+    fn alone(src: &str) -> Option<Source> {
+        let src = src.trim();
+        if src.starts_with("data:") {
+            data_url(src).map(Source::Data)
+        } else if src.contains("://") {
+            Url::parse(src).map(Source::Web)
+        } else if src.starts_with('/') {
+            Some(Source::File(src.to_string()))
+        } else {
+            None
+        }
+    }
+
+    /// What `src` names when written in what is at `self`.
+    fn join(&self, src: &str) -> Option<Source> {
+        let src = src.trim();
+        if src.is_empty() {
+            return None;
+        }
+        if src.starts_with("data:") {
+            return data_url(src).map(Source::Data);
+        }
+        match self {
+            Source::Web(base) => base.join(src).map(Source::Web),
+            Source::File(_) if src.contains("://") => Url::parse(src).map(Source::Web),
+            Source::File(_) if src.starts_with('/') => Some(Source::File(src.to_string())),
+            Source::File(path) => {
+                let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+                Some(Source::File(format!("{dir}/{src}")))
+            }
+            Source::Data(_) => Source::alone(src),
+        }
+    }
+
+    /// A style sheet's text from there.
+    fn text(&self, sh: &Shared) -> Option<String> {
+        match self {
+            Source::Data(d) => Some(String::from_utf8_lossy(d).into_owned()),
+            Source::File(path) => {
+                let bytes = std::fs::read(path).ok()?;
+                (bytes.len() <= SHEET_MAX).then(|| String::from_utf8_lossy(&bytes).into_owned())
+            }
+            Source::Web(url) => sh
+                .fetch(url, None, false, SHEET_MAX)
+                .ok()
+                .filter(|g| g.status == 200)
+                .map(|g| http::text(&g.content_type, &g.body)),
+        }
+    }
 }
 
 /// The bytes a `data:` address holds.
@@ -358,6 +541,7 @@ pub fn start_pictures(
 ) -> Vec<usize> {
     let mut jobs: Vec<(String, Source, Vec<usize>)> = Vec::new();
     let mut missing = Vec::new();
+    let home = Source::home(page);
     for (i, img) in page.doc.images.iter().enumerate() {
         if !matches!(page.pics.get(i), Some(Pic::Waiting)) {
             continue;
@@ -367,19 +551,9 @@ pub fn start_pictures(
             job.2.push(i);
             continue;
         }
-        let source = if src.starts_with("data:") {
-            data_url(src).map(Source::Data)
-        } else if let Some(base) = &page.base {
-            base.join(src).map(Source::Web)
-        } else if src.contains("://") {
-            Url::parse(src).map(Source::Web)
-        } else if src.starts_with('/') {
-            Some(Source::File(src.to_string()))
-        } else if page.address.starts_with('/') {
-            let dir = page.address.rsplit_once('/').map_or("", |(d, _)| d);
-            Some(Source::File(format!("{dir}/{src}")))
-        } else {
-            None
+        let source = match &home {
+            Some(h) => h.join(src),
+            None => Source::alone(src),
         };
         match source {
             Some(s) if jobs.len() < PICTURES && !src.is_empty() => {

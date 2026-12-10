@@ -2571,6 +2571,13 @@ name = "vros-command"
 version = "0.1.0"
 
 [[package]]
+name = "vros-css"
+version = "0.1.0"
+dependencies = [
+ "vros-html",
+]
+
+[[package]]
 name = "vros-edid"
 version = "0.1.0"
 
@@ -2639,6 +2646,14 @@ dependencies = [
  "serde",
  "toml",
  "vros-abi",
+]
+
+[[package]]
+name = "vros-layout"
+version = "0.1.0"
+dependencies = [
+ "vros-css",
+ "vros-html",
 ]
 
 [[package]]
@@ -2963,7 +2978,9 @@ version = "1.1.0"
 dependencies = [
  "miniz_oxide 0.8.9",
  "vros-app",
+ "vros-css",
  "vros-html",
+ "vros-layout",
  "vros-tls",
 ]
 
@@ -3235,8 +3252,10 @@ dependencies = [
  "sha2 0.10.9",
  "vros-archive",
  "vros-blake3",
+ "vros-css",
  "vros-fat",
  "vros-html",
+ "vros-layout",
  "vros-manifest",
  "vros-pkg",
  "vros-qoi",

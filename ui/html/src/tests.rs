@@ -2,149 +2,166 @@ use super::url::Url;
 use super::*;
 use alloc::vec;
 
+/// The tree of `html`'s body, as [`dom::Dom::dump`] writes it.
+fn body(html: &str) -> String {
+    let doc = parse(html);
+    let b = doc.dom.find(dom::ROOT, "body").unwrap();
+    let mut out = String::new();
+    for line in doc.dom.dump().lines() {
+        out.push_str(line);
+        out.push('\n');
+    }
+    let _ = b;
+    let at = out.find("  <body").unwrap();
+    out[at..]
+        .lines()
+        .skip(1)
+        .map(|l| l.strip_prefix("    ").unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[test]
-fn a_page_becomes_blocks() {
-    let doc = parse(
-        r#"<!DOCTYPE html><html><head><title>A  &amp; B</title>
-        <style>p { color: red }</style><script>if (a < b) { x() }</script></head>
-        <body><h1>Hello</h1>
-        <p>One <b>bold</b> and <a href="/two.html">a link</a>.</p>
-        <ul><li>first<li>second</ul>
-        <ol start="3"><li>third</li></ol>
-        <pre>  keep
-  spaces</pre>
-        <hr><p>caf&eacute; &#233; &#x2014; &copy;</p>
-        <!-- not shown --></body></html>"#,
-    );
-    assert_eq!(doc.title, "A & B");
-    assert_eq!(doc.links, vec!["/two.html"]);
-    let texts: Vec<String> = doc.blocks.iter().map(|b| b.text()).collect();
+fn html_head_and_body_are_there_whether_written_or_not() {
+    let doc = parse("<title> A  page </title><p>Hello");
     assert_eq!(
-        texts,
+        doc.dom.dump(),
+        "<html>\n  <head>\n    <title>\n      \" A  page \"\n  <body>\n    <p>\n      \"Hello\"\n"
+    );
+    assert_eq!(doc.title, "A page");
+    let doc = parse(
+        "<!doctype html><html lang=en><head><meta charset=utf-8></head><body class=x>Hi</body></html> ",
+    );
+    assert_eq!(
+        doc.dom.dump(),
+        "<html lang=\"en\">\n  <head>\n    <meta charset=\"utf-8\">\n  <body class=\"x\">\n    \"Hi \"\n"
+    );
+    // Nothing at all still has the three.
+    assert_eq!(parse("").dom.dump(), "<html>\n  <head>\n  <body>\n");
+}
+
+#[test]
+fn a_new_paragraph_or_item_ends_the_one_before() {
+    assert_eq!(
+        body("<p>one<p>two<div>three</div>four"),
+        "<p>\n  \"one\"\n<p>\n  \"two\"\n<div>\n  \"three\"\n\"four\""
+    );
+    assert_eq!(
+        body("<ul><li>a<li>b<ul><li>c</ul><li>d</ul>"),
+        "<ul>\n  <li>\n    \"a\"\n  <li>\n    \"b\"\n    <ul>\n      <li>\n        \"c\"\n  <li>\n    \"d\""
+    );
+    assert_eq!(
+        body("<dl><dt>t<dd>d<dt>u</dl><h1>a<h2>b</h2>"),
+        "<dl>\n  <dt>\n    \"t\"\n  <dd>\n    \"d\"\n  <dt>\n    \"u\"\n<h1>\n  \"a\"\n<h2>\n  \"b\""
+    );
+    // An end tag with no start: `</p>` makes an empty paragraph, others
+    // are dropped; a block's end tag ends what is open inside it.
+    assert_eq!(body("a</p></div>b"), "\"a\"\n<p>\n\"b\"");
+    assert_eq!(
+        body("<div><p>x<span>y</div>z"),
+        "<div>\n  <p>\n    \"x\"\n    <span>\n      \"y\"\n\"z\""
+    );
+}
+
+#[test]
+fn tables_get_the_parts_they_imply() {
+    assert_eq!(
+        body("<table><tr><td>a<td>b<tr><th>c</table>"),
+        "<table>\n  <tbody>\n    <tr>\n      <td>\n        \"a\"\n      <td>\n        \"b\"\n    <tr>\n      <th>\n        \"c\""
+    );
+    assert_eq!(
+        body("<table><td>x</table>"),
+        "<table>\n  <tbody>\n    <tr>\n      <td>\n        \"x\""
+    );
+    // What may not stand between a table's parts goes before it.
+    assert_eq!(
+        body("<table>stray<tr><td>in</td>more<b>bold</b></tr></table>"),
+        "\"straymore\"\n<b>\n  \"bold\"\n<table>\n  <tbody>\n    <tr>\n      <td>\n        \"in\""
+    );
+    // A table in a cell; a cell's end closes what is open in it.
+    assert_eq!(
+        body("<table><tr><td><p>a<table><tr><td>b</table>c<td>d</table>"),
+        "<table>\n  <tbody>\n    <tr>\n      <td>\n        <p>\n          \"a\"\n        <table>\n          <tbody>\n            <tr>\n              <td>\n                \"b\"\n        \"c\"\n      <td>\n        \"d\""
+    );
+    // A cell with no table means nothing.
+    assert_eq!(body("<td>x</td>"), "\"x\"");
+}
+
+#[test]
+fn bold_is_opened_again_after_a_block_ends_inside_it() {
+    assert_eq!(
+        body("<p><b>one<p>two</b>three"),
+        "<p>\n  <b>\n    \"one\"\n<p>\n  <b>\n    \"two\"\n  \"three\""
+    );
+    assert_eq!(
+        body("<a href=1>x<a href=2>y"),
+        "<a href=\"1\">\n  \"x\"\n<a href=\"2\">\n  \"y\""
+    );
+    // Not into a table cell from outside it.
+    assert_eq!(
+        body("<b><table><td>x</table>y"),
+        "<b>\n  <table>\n    <tbody>\n      <tr>\n        <td>\n          \"x\"\n  \"y\""
+    );
+}
+
+#[test]
+fn void_raw_and_foreign_elements() {
+    assert_eq!(
+        body("a<br>b<img src=x>c<hr>d</br>"),
+        "\"a\"\n<br>\n\"b\"\n<img src=\"x\">\n\"c\"\n<hr>\n\"d\"\n<br>"
+    );
+    assert_eq!(
+        body("x<script>if (a<b) x='</p>';</script><textarea><b>&amp;</textarea>"),
+        "\"x\"\n<script>\n  \"if (a<b) x='</p>';\"\n<textarea>\n  \"<b>&amp;\""
+    );
+    assert_eq!(
+        body("<svg><path d=x /><g><circle/></g></svg>z"),
+        "<svg>\n  <path d=\"x\">\n  <g>\n    <circle>\n\"z\""
+    );
+    assert_eq!(
+        body("<select><option>a<option value=2>b<div>no</div></select>c"),
+        "<select>\n  <option>\n    \"a\"\n  <option value=\"2\">\n    \"bno\"\n\"c\""
+    );
+}
+
+#[test]
+fn what_the_browser_needs_by_number() {
+    let doc = parse(
+        r#"<html><head><base href="/dir/"><link rel="stylesheet" href="a.css" media="screen">
+        <style>p { color: red }</style><link rel="alternate stylesheet" href="no.css">
+        <meta http-equiv="Refresh" content="5; URL='next.html'">
+        <meta name="color-scheme" content="light dark"></head>
+        <body><a href="one">1</a><a name="top">no</a><p id="here">x <a href="two"><img src="p.png" width=20 height="10px" alt="pic"></a>
+        <img data-src="late.jpg">"#,
+    );
+    assert_eq!(doc.base.as_deref(), Some("/dir/"));
+    assert_eq!(
+        doc.sheets,
         vec![
-            "Hello",
-            "One bold and a link.",
-            "first",
-            "second",
-            "third",
-            "  keep\n  spaces",
-            "",
-            "café é — ©"
+            Sheet::Link("a.css".into(), "screen".into()),
+            Sheet::Text("p { color: red }".into(), String::new())
         ]
     );
-    assert_eq!(doc.blocks[0].kind, Kind::Heading(1));
-    let p = &doc.blocks[1];
-    assert!(p.runs.iter().any(|r| r.text == "bold" && r.style.bold));
-    assert!(
-        p.runs
-            .iter()
-            .any(|r| r.text == "a link" && r.style.link == Some(0))
-    );
+    assert_eq!(doc.refresh, Some((5, "next.html".into())));
+    assert!(doc.dark_ok);
+    assert_eq!(doc.links, vec!["one".to_string(), "two".to_string()]);
+    assert_eq!(doc.images.len(), 2);
     assert_eq!(
-        (doc.blocks[2].kind, doc.blocks[2].marker.as_str()),
-        (Kind::Item(1), "•")
+        doc.images[0],
+        Image {
+            src: "p.png".into(),
+            alt: "pic".into(),
+            width: Some(20),
+            height: Some(10)
+        }
     );
-    assert_eq!(doc.blocks[4].marker, "3.");
-    assert_eq!(doc.blocks[5].kind, Kind::Pre);
-    assert_eq!(doc.blocks[6].kind, Kind::Rule);
-}
-
-#[test]
-fn broken_html_still_reads() {
-    let doc = parse("<p>a <b>b <i>c</b> d<p>e < f & g <div>h</p></div>");
-    let texts: Vec<String> = doc.blocks.iter().map(|b| b.text()).collect();
-    assert_eq!(texts, vec!["a b c d", "e < f & g", "h"]);
-    // After </b>, neither bold nor italic.
-    let last = doc.blocks[0].runs.last().unwrap();
-    assert_eq!(
-        (last.text.as_str(), last.style.bold, last.style.italic),
-        (" d", false, false)
-    );
-}
-
-#[test]
-fn attributes_in_every_form() {
-    let t = tokens(r#"<a HREF=x.html title='it&apos;s' data-x checked>"#);
-    assert_eq!(
-        t[0],
-        Token::Start(
-            "a".into(),
-            vec![
-                ("href".into(), "x.html".into()),
-                ("title".into(), "it's".into()),
-                ("data-x".into(), String::new()),
-                ("checked".into(), String::new())
-            ],
-            false
-        )
-    );
-}
-
-#[test]
-fn tables_and_breaks() {
-    let doc = parse(
-        "<p>before</p><table id=t><tr><th>Name</th><td>Size</td></tr>\
-         <tr><td colspan=2>a <b>b</b><td>1</table><p>x<br>y</p>",
-    );
-    let texts: Vec<String> = doc.blocks.iter().map(|b| b.text()).collect();
-    assert_eq!(texts, vec!["before", "", "x\ny"]);
-    assert_eq!(doc.blocks[1].kind, Kind::Table(0));
-    assert_eq!(doc.blocks[1].ids, vec!["t"]);
-    let t = &doc.tables[0];
-    assert!(t.lined, "a table with a header cell has lines");
-    let cell = |r: usize, c: usize| {
-        let cell = &t.rows[r][c];
-        let text: Vec<String> = cell.blocks.iter().map(|b| b.text()).collect();
-        (text.join("|"), cell.header, cell.span)
-    };
-    assert_eq!(t.rows.len(), 2);
-    assert_eq!(cell(0, 0), ("Name".into(), true, 1));
-    assert_eq!(cell(0, 1), ("Size".into(), false, 1));
-    // Cells and rows without end tags.
-    assert_eq!(cell(1, 0), ("a b".into(), false, 2));
-    assert_eq!(cell(1, 1), ("1".into(), false, 1));
-    assert!(t.rows[0][0].blocks[0].runs[0].style.bold);
-}
-
-#[test]
-fn a_table_in_a_table_and_text_between_cells() {
-    let doc = parse(
-        "<table><caption>Cap</caption><tr><td>outer<table><tr><td>inner</td></tr></table>after</td></tr></table>",
-    );
-    // The caption stands before the table.
-    assert_eq!(doc.blocks[0].text(), "Cap");
-    assert_eq!(doc.blocks[1].kind, Kind::Table(1));
-    let outer = &doc.tables[1].rows[0][0].blocks;
-    assert_eq!(outer[0].text(), "outer");
-    assert_eq!(outer[1].kind, Kind::Table(0));
-    assert_eq!(outer[2].text(), "after");
-    assert_eq!(doc.tables[0].rows[0][0].blocks[0].text(), "inner");
-    assert!(!doc.tables[0].lined);
-    // A table never closed still ends with the page.
-    let doc = parse("<table><tr><td>a<td>b");
-    assert_eq!(doc.tables[0].rows[0].len(), 2);
-}
-
-#[test]
-fn pictures_stand_in_the_text() {
-    let doc = parse(
-        r#"<p>See <a href="/big"><img src="cat.png" alt="A cat" width="120" height=80></a>
-        <img src="count.gif" width=1 height=1><img alt="no source"> here.</p>"#,
-    );
-    assert_eq!(
-        doc.images,
-        vec![Image {
-            src: "cat.png".into(),
-            alt: "A cat".into(),
-            width: Some(120),
-            height: Some(80),
-        }]
-    );
-    let runs = &doc.blocks[0].runs;
-    let pic = runs.iter().find(|r| r.object == Object::Image(0)).unwrap();
-    assert_eq!(pic.text, "A cat");
-    assert_eq!(pic.style.link, Some(0), "a picture in a link is the link");
-    assert_eq!(doc.blocks[0].text(), "See A cat [no source] here.");
+    assert_eq!(doc.images[1].src, "late.jpg");
+    // The picture is inside the second link.
+    let img = doc.roles.iter().position(|r| *r == Role::Image(0)).unwrap();
+    assert_eq!(doc.link_of(img), Some(1));
+    let p = doc.dom.by_id("here").unwrap();
+    assert_eq!(doc.dom.name(p), "p");
+    assert_eq!(doc.link_of(p), None);
 }
 
 #[test]
@@ -188,14 +205,7 @@ lines</textarea>
     assert_eq!(doc.controls[8].label, "Find it");
     assert_eq!(doc.controls[9].label, "Lucky");
     assert_eq!(doc.controls[11].form, None);
-    // Every control but the hidden one stands in the text.
-    let shown = doc
-        .blocks
-        .iter()
-        .flat_map(|b| &b.runs)
-        .filter(|r| matches!(r.object, Object::Control(_)))
-        .count();
-    assert_eq!(shown, 11);
+    assert_eq!(doc.dom.name(doc.control_node(8).unwrap()), "button");
     // What pressing the first button sends.
     let sent = form::pairs(&doc.controls, 0, Some(8));
     assert_eq!(
@@ -203,33 +213,31 @@ lines</textarea>
         "q=rust+os&lang=en&safe=on&when=week&sort=Best&note=two+lines&go=1"
     );
     assert_eq!(form::encode("a&b=c/é ~"), "a%26b%3Dc%2F%C3%A9+%7E");
+    // A form written between a table's rows still owns the fields in
+    // the rows after it; `form=` names one from anywhere.
+    let doc = parse(
+        r#"<table><form action=a><tr><td><input name=x></td></tr></form></table>
+        <form id=f action=b></form><input name=y form=f>"#,
+    );
+    assert_eq!(doc.controls[0].form, Some(0));
+    assert_eq!(doc.controls[1].form, Some(1));
 }
 
 #[test]
-fn ids_hidden_parts_and_the_head() {
-    let doc = parse(
-        r#"<head><base href="https://example.org/docs/"><meta http-equiv="Refresh" content="3; URL='next.html'"></head>
-        <h2 id="one">One</h2><p>text <span id="mid">more</span></p>
-        <div hidden>not <div>shown</div> at all</div>
-        <p style="display: none">nor this<p>but this<a name="old"></a></p>
-        <noscript><p>Scripts are off</p></noscript>
-        <script>document.write("<p>no</p>")</script><svg><text>no</text></svg>"#,
-    );
-    assert_eq!(doc.base.as_deref(), Some("https://example.org/docs/"));
-    assert_eq!(doc.refresh, Some((3, "next.html".into())));
-    let seen: Vec<(String, Vec<String>)> = doc
-        .blocks
-        .iter()
-        .map(|b| (b.text(), b.ids.clone()))
-        .collect();
+fn attributes_in_every_form() {
+    let t = tokens(r#"<a HREF=x.html title='it&apos;s' data-x checked>"#);
     assert_eq!(
-        seen,
-        vec![
-            ("One".into(), vec!["one".to_string()]),
-            ("text more".into(), vec!["mid".to_string()]),
-            ("but this".into(), vec!["old".to_string()]),
-            ("Scripts are off".into(), vec![]),
-        ]
+        t[0],
+        Token::Start(
+            "a".into(),
+            vec![
+                ("href".into(), "x.html".into()),
+                ("title".into(), "it's".into()),
+                ("data-x".into(), String::new()),
+                ("checked".into(), String::new())
+            ],
+            false
+        )
     );
 }
 
@@ -390,4 +398,64 @@ fn requests_and_answers_on_a_kept_connection() {
     assert_eq!(named.file_name.as_deref(), Some("a.zip"));
     // Bytes that are not UTF-8, with nothing saying they are: Latin-1.
     assert_eq!(crate::http::text("text/html", b"caf\xe9"), "caf\u{e9}");
+}
+
+#[test]
+fn character_references() {
+    use crate::entities::decode;
+    assert_eq!(
+        decode("a &amp; b &lt;c&gt; &#233; &#x2014; &minus;5 1&thinsp;000 na&iuml;ve"),
+        "a & b <c> é — −5 1\u{2009}000 naïve"
+    );
+    // Not a reference: left as written.
+    assert_eq!(decode("AT&T &nosuch; & &#; &"), "AT&T &nosuch; & &#; &");
+    // Without the semicolon, as old pages have them.
+    assert_eq!(decode("&copy 2026"), "© 2026");
+}
+
+#[test]
+fn the_names_are_in_order_for_the_search() {
+    assert!(crate::entities::names_sorted());
+}
+
+#[test]
+fn formatting_left_open_does_not_pile_up() {
+    // Three alike are opened again in the next paragraph, not more.
+    let doc = crate::parse("<p><b><b><b><b><b>x<p>y");
+    let dom = &doc.dom;
+    let depth = |mut n: usize| {
+        let mut d = 0;
+        while let Some(p) = dom.parent(n) {
+            d += 1;
+            n = p;
+        }
+        d
+    };
+    let deepest = (0..dom.nodes.len()).map(depth).max().unwrap();
+    // html, body, p, five b, the text; in the second p three b.
+    assert_eq!(deepest, 9);
+    let last = dom.nodes.len() - 1;
+    assert_eq!(depth(last), 7);
+    // Thousands of paragraphs that never close their <b> and <i>.
+    let mut html = alloc::string::String::new();
+    for i in 0..4000 {
+        html.push_str("<p>Some <b>bold <i class=c");
+        html.push_str(&alloc::format!("{}", i % 40));
+        html.push_str(">and");
+    }
+    let doc = crate::parse(&html);
+    let dom = &doc.dom;
+    let deepest = (0..dom.nodes.len())
+        .map(|mut n| {
+            let mut d = 0;
+            while let Some(p) = dom.parent(n) {
+                d += 1;
+                n = p;
+            }
+            d
+        })
+        .max()
+        .unwrap();
+    // The page, html, body, p; 24 opened again and the new one; text.
+    assert!(deepest <= 4 + 25 + 1, "{deepest}");
 }

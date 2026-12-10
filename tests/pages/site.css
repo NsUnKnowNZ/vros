@@ -1,0 +1,17 @@
+/* The style sheet the article and the wiki page share. */
+:root { --ink: #1c1c1e; --soft: #6b6b70; --line: #d9d9de; --accent: #0b57d0; }
+body { margin: 0; font-family: sans-serif; color: var(--ink); background: #fafafa; line-height: 1.5 }
+header.site { background: #20232a; color: white; padding: 10px 24px }
+header.site a { color: #9ecbff; text-decoration: none; margin-right: 18px }
+header.site .name { font-weight: bold; font-size: 20px; color: white }
+main { max-width: 720px; margin: 0 auto; padding: 8px 24px 40px; background: white }
+h1 { font-size: 34px; line-height: 1.2; margin: 24px 0 8px }
+h2 { border-bottom: 1px solid var(--line); padding-bottom: 4px; margin-top: 28px }
+.byline { color: var(--soft); font-size: 14px; margin: 0 0 20px }
+a { color: var(--accent) }
+blockquote { margin: 16px 0; padding: 4px 16px; border-left: 4px solid var(--line); color: var(--soft) }
+figure { margin: 20px 0; text-align: center }
+figcaption { font-size: 13px; color: var(--soft) }
+footer { border-top: 1px solid var(--line); margin-top: 32px; padding-top: 12px; font-size: 13px; color: var(--soft) }
+.tag { display: inline-block; background: #e8f0fe; color: #174ea6; border-radius: 10px; padding: 1px 10px; font-size: 12px; margin-right: 4px }
+@media (max-width: 500px) { main { padding: 4px 10px } h1 { font-size: 24px } }

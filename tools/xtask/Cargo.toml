@@ -14,6 +14,8 @@ vros-archive = { path = "../../shared/archive", features = ["alloc"] }
 vros-blake3 = { path = "../../shared/blake3" }
 vros-fat = { path = "../../shared/fat" }
 vros-html = { path = "../../ui/html" }
+vros-css = { path = "../../ui/css" }
+vros-layout = { path = "../../ui/layout" }
 vros-manifest = { path = "../../user/manifest" }
 vros-pkg = { path = "../../shared/pkg" }
 vros-qoi = { path = "../../shared/qoi" }
