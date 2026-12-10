@@ -27,6 +27,7 @@ mod crates;
 mod disk;
 mod fuzz;
 mod image;
+mod keys;
 mod lint;
 mod package;
 mod qemu;

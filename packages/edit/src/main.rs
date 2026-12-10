@@ -40,6 +40,7 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl+S", "save (asks for a name if there is none)"),
     ("Ctrl+O", "open another file"),
     ("Ctrl+Q", "close edit"),
+    ("F1", "this card"),
     ("Ctrl+Z  Ctrl+Y", "undo, redo"),
     (
         "Ctrl+F",
