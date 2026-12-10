@@ -16,6 +16,7 @@
 //! cargo xtask soak [--hours H | --minutes M]  the M13 soak (default 3 hours)
 //! cargo xtask package <dir>...   build a package (packages/<name>) into build/packages
 //! cargo xtask package-base      build the base system package (system/base.toml) into build/packages
+//! cargo xtask roots <pem>        web's trusted roots (packages/web/roots.bin) from Mozilla's list as PEM
 //! cargo xtask sign-index <dir> [--key F]  write index.toml + index.sig for the packages in <dir>
 //! cargo xtask serve <dir> [--port N]  plain HTTP for a package repository
 //! ```
@@ -28,6 +29,7 @@ mod image;
 mod lint;
 mod package;
 mod qemu;
+mod roots;
 mod screen;
 mod sysroot;
 mod test;
@@ -188,6 +190,7 @@ fn main() -> ExitCode {
         Some("package-base") => package::package_base_cmd(&args[1..]),
         Some("sign-index") => package::sign_index_cmd(&args[1..]),
         Some("serve") => package::serve_cmd(&args[1..]),
+        Some("roots") => roots::run(&args[1..]),
         Some("shell-host") => shell_host(),
         Some("theme-check") => theme_check(std::env::args().nth(2)),
         Some("sysroot") => sysroot::prepare().map(|_| ()),

@@ -17,3 +17,9 @@ Notes:
   ROM is present on the bus but OVMF does not execute legacy option ROMs.
 - Real hardware will add vendor firmware here (e.g. CPU microcode, GPU display
   firmware) as each real-hardware milestone needs it.
+
+## Data from outside the project
+
+| Data | Where | Why | Since | Approved |
+|---|---|---|---|---|
+| Mozilla's root certificate list (CA certificates, MPL-2.0), as packaged by `certifi` 2026.10.18 (117 roots) | `packages/web/roots.bin`, made with `cargo xtask roots <cacert.pem>` | `web` checks HTTPS servers' certificates against it (M16, own TLS 1.3 client) | M16 | Andre, 2026-12-10 ("Add both": roots and wall clock) |

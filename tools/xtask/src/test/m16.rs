@@ -160,6 +160,8 @@ fn web_server() -> Result<u16> {
     Ok(port)
 }
 
+/// The real site read when `VROS_M16_INTERNET` is set.
+const REAL_SITE: &str = "https://example.com";
 const COPY_ROOT: &str = "vros copy /media/stick/test-root.der /volume/home/certs/test-root.der";
 const SECURE: &str = "<html><head><title>Secure page</title></head><body>\
 <h1>Over TLS 1.3</h1><p>Read with <code>vros-tls</code>.</p></body></html>";
@@ -390,6 +392,8 @@ fn scenario(image: &build::Image, port: u16, tls: Option<u16>) -> Result<(String
         k
     }));
     let (web3_ppm, web3_dump) = dump("m16-web-https");
+    let internet = std::env::var_os("VROS_M16_INTERNET").is_some();
+    let mut real_ppm = None;
     match &secure {
         Some(url) => {
             steps.push((has(&format!("web: back to {site}/")), {
@@ -399,11 +403,37 @@ fn scenario(image: &build::Image, port: u16, tls: Option<u16>) -> Result<(String
                 k.push(super::qmp_keys(&["ret"], 40));
                 k
             }));
-            steps.push((has(&format!("web: loaded {url} (")), {
-                let mut k = vec!["sleep:1500".into(), web3_dump];
-                k.extend(open_command());
-                k
-            }));
+            if internet {
+                // A real site over the internet, checked against the
+                // built-in roots (CI: VROS_M16_INTERNET=1).
+                steps.push((has(&format!("web: loaded {url} (")), {
+                    let mut k = vec!["sleep:1500".into(), web3_dump];
+                    k.extend(typed("o"));
+                    k.extend(typed(REAL_SITE));
+                    k.push(super::qmp_keys(&["ret"], 40));
+                    k
+                }));
+                let (web4_ppm, web4_dump) = dump("m16-web-internet");
+                real_ppm = Some(web4_ppm);
+                let at = format!("{REAL_SITE}/");
+                steps.push((
+                    Box::new(move |l: &str| {
+                        l.contains(&format!("web: loaded {at} ("))
+                            || l.contains(&format!("web: {at}:"))
+                    }),
+                    {
+                        let mut k = vec!["sleep:2000".into(), web4_dump];
+                        k.extend(open_command());
+                        k
+                    },
+                ));
+            } else {
+                steps.push((has(&format!("web: loaded {url} (")), {
+                    let mut k = vec!["sleep:1500".into(), web3_dump];
+                    k.extend(open_command());
+                    k
+                }));
+            }
         }
         None => steps.push((has(&format!("web: back to {site}/")), {
             let mut k = vec!["sleep:500".into()];
@@ -423,6 +453,9 @@ fn scenario(image: &build::Image, port: u16, tls: Option<u16>) -> Result<(String
         (&web3_ppm, "m16-web-https"),
     ] {
         keep_png(ppm, name);
+    }
+    if let Some(p) = &real_ppm {
+        keep_png(p, "m16-web-internet");
     }
     let mut checks = Vec::new();
     let install = answer(&s, INSTALL);
@@ -499,6 +532,18 @@ fn scenario(image: &build::Image, port: u16, tls: Option<u16>) -> Result<(String
         ok: wc.contains("2       6        29 hello.txt"),
         detail: wc,
     });
+    if internet {
+        let real = lines(&s, &format!("web: loaded {REAL_SITE}/"))
+            .into_iter()
+            .chain(lines(&s, &format!("web: {REAL_SITE}/:")))
+            .collect::<Vec<_>>()
+            .join(" / ");
+        checks.push(Check {
+            name: "web reads a real site over HTTPS (Mozilla's roots, dates checked)",
+            ok: real.contains("web: loaded") && !real.contains("not checked"),
+            detail: real,
+        });
+    }
     let date = t("date");
     let host_now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

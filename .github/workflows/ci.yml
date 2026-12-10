@@ -160,6 +160,9 @@ jobs:
             echo "::endgroup::"
           done
           exit $status
+        env:
+          # M16: web also reads https://example.com over the internet.
+          VROS_M16_INTERNET: "1"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

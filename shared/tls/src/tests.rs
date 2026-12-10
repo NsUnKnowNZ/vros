@@ -186,3 +186,32 @@ fn certificates() {
     bad[at] ^= 1;
     assert!(x509::verify_chain(&[&bad, INTER], "vros.test", Some(NOW), &[ROOT]).is_err());
 }
+
+/// Every root `web` carries (Mozilla's list, packages/web/roots.bin)
+/// reads, has a key this client checks (all but the one P-521 root,
+/// e-Szigno TLS Root CA 2023), and (where its own signature uses a hash
+/// still accepted) verifies its self-signature.
+#[test]
+fn web_roots() {
+    let mut data: &[u8] = include_bytes!("../../../packages/web/roots.bin");
+    let (mut n, mut checked, mut unsupported) = (0, 0, 0);
+    while !data.is_empty() {
+        let e = der::Der::new(data).read().expect("a root does not read");
+        data = &data[e.whole.len()..];
+        let c = x509::parse(e.whole).expect("a root is not a certificate");
+        if matches!(c.key, x509::Key::Unknown) {
+            unsupported += 1;
+        } else if c.sig_alg != x509::SigAlg::Unknown {
+            assert!(
+                x509::verify(&c.key, c.sig_alg, c.tbs, c.signature),
+                "root {n}: self-signature does not verify"
+            );
+            checked += 1;
+        }
+        n += 1;
+    }
+    assert!(
+        n > 100 && checked > 90 && unsupported <= 1,
+        "{n} roots, {checked} checked, {unsupported} unsupported"
+    );
+}
